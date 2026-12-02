@@ -40,11 +40,12 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
-from . import config, db, ingest, runtime, similar
+from . import config, db, ingest, runtime, similar, taste
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,17 @@ WARM_BUDGET = 6 * 60
 WARM_FAILURES = 5
 
 _KEY = re.compile(r"^[0-9a-f]{16}$")
+
+# Популярных на артиста: десять (раньше пять — и умное предлагало одни и те же).
+TOP_LIMIT = 10
+TOP_KIND = similar.top_kind(TOP_LIMIT)
+
+# «Каждый раз свежие» (решение 02.12.2026) — что из нового не предлагать:
+# показанное за SHOWN_REST дней; пропущенное в первые 30 с или убранное из
+# очереди — SKIPPED_REST дней; дослушанное — DONE_REST дней, потом может вернуться.
+SHOWN_REST = 4 * 86400
+SKIPPED_REST = 60 * 86400
+DONE_REST = 7 * 86400
 
 # Слова, которые выдают не ту версию. Проверяются по названию ролика, но
 # только если их нет в названии самого трека: «Live Forever» — не концерт.
@@ -383,10 +395,10 @@ def warm_cache(rows: list[dict], budget: float = WARM_BUDGET) -> dict:
             break
         if kind == "":
             neighbours = similar.similar_artists(name, cache)
-            queue.append((name, "top2:"))
-            queue.extend((other, "top2:") for other in neighbours[:NEIGHBOURS_PER_SEED])
+            queue.append((name, TOP_KIND))
+            queue.extend((other, TOP_KIND) for other in neighbours[:NEIGHBOURS_PER_SEED])
         elif not known:
-            similar.top_tracks(name, cache, limit=5)
+            similar.top_tracks(name, cache, limit=TOP_LIMIT)
         if known:
             continue
         asked += 1
@@ -401,12 +413,71 @@ def warm_cache(rows: list[dict], budget: float = WARM_BUDGET) -> dict:
     return {"asked": asked, "failed": failed, "complete": complete}
 
 
+def _tops(name: str, cache: Path) -> list[dict]:
+    """Десять популярных, а пока их нет в кэше (ночь не прошла, Deezer молчит) — пять."""
+    return similar.top_tracks(name, cache, limit=TOP_LIMIT) or similar.top_tracks(
+        name, cache, limit=5
+    )
+
+
+def mark_shown(keys: list[str], now: float | None = None) -> None:
+    """Эти новые попали в очередь (показаны человеку)."""
+    now = time.time() if now is None else now
+    for key in keys:
+        db.db_exec(
+            "INSERT INTO outside_shown(key, first_at, last_at, times) VALUES (?, ?, ?, 1) "
+            "ON CONFLICT(key) DO UPDATE SET last_at = excluded.last_at, times = times + 1",
+            (key, now, now),
+        )
+
+
+def freshness(now: float | None = None) -> tuple[set[str], dict[str, tuple[int, float]]]:
+    """Что из нового сейчас не предлагать и что уже показывали: (ключи, {ключ: (раз, когда)})."""
+    now = time.time() if now is None else now
+    shown = {
+        row["key"]: (int(row["times"]), float(row["last_at"]))
+        for row in db.db_query("SELECT key, times, last_at FROM outside_shown")
+    }
+    rest = {key for key, (_, last) in shown.items() if now - last < SHOWN_REST}
+    for row in db.db_query(
+        "SELECT key, played_seconds, duration, skipped, heard_at, played_at FROM outside_plays"
+    ):
+        when = row.get("heard_at")
+        if when is None:
+            try:
+                when = datetime.fromisoformat(str(row["played_at"])).timestamp()
+            except (TypeError, ValueError):
+                continue
+        weight = taste.play_weight(
+            row.get("played_seconds"), row.get("duration"), bool(row.get("skipped"))
+        )
+        age = now - float(when)
+        skipped_lately = weight == taste.EARLY_SKIP and age < SKIPPED_REST
+        if skipped_lately or (weight == taste.FINISHED and age < DONE_REST):
+            rest.add(row["key"])
+    for row in db.db_query(
+        "SELECT path FROM queue_removals WHERE path LIKE ? AND at >= ?",
+        (PREFIX + "%", now - SKIPPED_REST),
+    ):
+        key = track_key(row["path"])
+        if key:
+            rest.add(key)
+    return rest, shown
+
+
+def _staleness(shown: dict[str, tuple[int, float]], key: str) -> tuple[int, float]:
+    """Ключ сортировки: чем чаще и позже показан, тем меньше (см. candidates)."""
+    times, last = shown.get(key, (0, 0.0))
+    return (-times, -last)
+
+
 def candidates(
     seed_artists: list[str],
     have: set[tuple[str, str]],
     want: int,
     budget: float = CANDIDATE_BUDGET,
     skip: set[str] | None = None,
+    fresh: bool = False,
 ) -> list[dict]:
     """Треки, которых нет в фонотеке, но которые подходят к этим артистам.
 
@@ -417,11 +488,19 @@ def candidates(
     ``skip`` — ключи, которых не предлагать. Отсекаются до ``want``: иначе
     уже предложенное занимало бы места, и новых доставалось бы меньше. К ним
     всегда добавляются отмеченные «Не предлагать» (``banned``).
+
+    ``fresh`` — умное и радио: каждый раз свежее (см. ``freshness``):
+    недавно показанное и пропущенное не предлагается, а из остального первым
+    идёт ни разу не показанное.
     """
     budget_end = time.monotonic() + budget
     cache = _similar_cache()
     # «Не предлагать» — навсегда, для умного и для радио.
     skip = (skip or set()) | banned()
+    shown: dict[str, tuple[int, float]] = {}
+    if fresh:
+        resting, shown = freshness()
+        skip |= resting
 
     seeds: list[str] = []
     for artist in seed_artists:
@@ -443,7 +522,7 @@ def candidates(
             askers.setdefault(name, [])
             if seed not in askers[name]:
                 askers[name].append(seed)
-    tops = _gather(list(askers), lambda name: similar.top_tracks(name, cache, limit=5), budget_end)
+    tops = _gather(list(askers), lambda name: _tops(name, cache), budget_end)
 
     per_seed: dict[str, list[dict]] = {seed: [] for seed in seeds}
     seen: set[str] = set()
@@ -474,6 +553,10 @@ def candidates(
     rng = random.Random()
     for items in per_seed.values():
         rng.shuffle(items)
+        if shown:
+            # Берут с конца (pop): ни разу не показанное — в конец, давно
+            # показанное — перед ним, показанное много раз — в начало.
+            items.sort(key=lambda item: _staleness(shown, item["key"]))
     # Одна песня — одной версией: 19.11.2026 на живой копии три чужих были
     # «archangel» в разных «slowed». Один трек на чужого артиста — уже в
     # очередях умного и радио (one_per_artist), не здесь: подборке недели

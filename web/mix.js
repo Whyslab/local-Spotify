@@ -397,6 +397,9 @@ async function mixStart(prep) {
     const plan = prep.plan;
     const a = player.audio;
     const run = mix.run = { prep, a, phase: "listen", cancelled: false };
+    if (typeof journal === "function") {
+        journal("mix:start", { case: plan.case, to: prep.to, at: +a.currentTime.toFixed(2), length: plan.length }, prep.from);
+    }
     try {
         const nA = mix.nodes.get(a);
         const tap = await mixTap(nA);
@@ -624,6 +627,7 @@ function mixAdopt(run, docked, delta) {
         else renderPlayer();
         return;
     }
+    if (typeof journal === "function") journal("mix:adopt", { docked, delta, case: prep.plan.case }, prep.to);
     swapDeck(b);
     a.pause();
     a.removeAttribute("src");
@@ -678,6 +682,10 @@ function mixRelease(run) {
 function mixCancel(reason, follow = true) {
     const run = mix.run;
     if (!run) return;
+    if (typeof journal === "function") {
+        journal("mix:cancel", { reason: reason instanceof Error ? reason.message : String(reason || "кнопка"),
+            phase: run.phase, follow, aEnded: Boolean(run.aEnded), hasB: Boolean(run.b) }, run.prep.from);
+    }
     const at = run.zero === undefined ? 0 : mixPositionOfNext(run);
     mixRelease(run);
     if (run.b) {

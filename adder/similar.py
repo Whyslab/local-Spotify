@@ -325,10 +325,15 @@ def artist_picture(artist: str, cache_dir: Path) -> str:
 
 
 def cached(artist: str, cache_dir: Path, kind: str = "") -> bool:
-    """Есть ли ответ в кэше: ``kind`` "" — похожие, "top2:" — популярные треки."""
+    """Есть ли ответ в кэше: ``kind`` "" — похожие, "top2:"/"top10:" — популярные треки."""
     name = primary(artist)
-    field = "tracks" if kind == "top2:" else "names"
+    field = "tracks" if kind.startswith("top") else "names"
     return len(name) >= 2 and _recall(_slot(cache_dir, name, kind=kind), field) is not None
+
+
+def top_kind(limit: int) -> str:
+    """Ключ кэша популярных: до пяти — «top2:» (как было), больше — «top10:»."""
+    return "top2:" if limit <= 5 else "top10:"
 
 
 def top_tracks(artist: str, cache_dir: Path, limit: int = 5) -> list[dict]:
@@ -343,17 +348,20 @@ def top_tracks(artist: str, cache_dir: Path, limit: int = 5) -> list[dict]:
         return []
 
     # «top2:», а не «top:»: в старом кэше нет длительностей, а без них
-    # умное перемешивание не может выбрать версию на YouTube.
-    slot = _slot(cache_dir, name, kind="top2:")
+    # умное перемешивание не может выбрать версию на YouTube. «top10:» —
+    # десять, для нового в умном (каждый раз свежее, 02.12.2026): из пяти
+    # на артиста предлагались одни и те же.
+    kind = top_kind(limit)
+    slot = _slot(cache_dir, name, kind=kind)
     cached = _recall(slot, "tracks")
     if cached is not None:
         return cached
-    if _recently_down("top2:", name):
+    if _recently_down(kind, name):
         return []
 
     tracks = _ask_top(name, limit)
     if tracks is None:
-        _note_down("top2:", name)
+        _note_down(kind, name)
         return []
 
     _remember(slot, cache_dir, name, "tracks", tracks)

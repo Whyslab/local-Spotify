@@ -72,7 +72,7 @@ def reset() -> None:
 
 
 def _row(path: str) -> dict | None:
-    return next((r for r in library.library_index() if r["path"] == path), None)
+    return library.row_for(path)
 
 
 def _relative(path: str) -> str:

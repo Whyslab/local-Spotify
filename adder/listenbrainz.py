@@ -57,7 +57,7 @@ def _describe(path: str) -> dict | None:
             "album": meta.get("album") or "",
             "source": "",
         }
-    row = next((r for r in library.library_index() if r["path"] == path), None)
+    row = library.row_for(path)
     if row is None:
         return None
     return {

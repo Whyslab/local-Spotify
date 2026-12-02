@@ -26,6 +26,9 @@ SONIC_SCHEMA = """CREATE TABLE IF NOT EXISTS sonic(
 logger = __import__("logging").getLogger(__name__)
 
 
+_WAL_DONE: set[str] = set()
+
+
 def connect() -> sqlite3.Connection:
     """Open a connection with the journal mode this service needs.
 
@@ -35,7 +38,12 @@ def connect() -> sqlite3.Connection:
     starts answering 500 while it runs.
     """
     con = sqlite3.connect(runtime.DB_PATH, timeout=30)
-    con.execute("PRAGMA journal_mode=WAL")
+    # Режим WAL хранится в самом файле: включать его на каждом соединении —
+    # лишняя запись (ревью 02.12.2026). Раз на путь за жизнь процесса.
+    key = str(runtime.DB_PATH)
+    if key not in _WAL_DONE:
+        con.execute("PRAGMA journal_mode=WAL")
+        _WAL_DONE.add(key)
     con.execute("PRAGMA busy_timeout=30000")
     return con
 
@@ -207,6 +215,19 @@ def db_init():
         artist TEXT,
         title TEXT,
         at REAL NOT NULL)""")
+    # Убранное из очереди (штраф, adder/taste.py) и показанное новое со
+    # стороны (каждый раз свежее, adder/outside.py).
+    db_exec("""CREATE TABLE IF NOT EXISTS queue_removals(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL,
+        at REAL NOT NULL,
+        mode TEXT)""")
+    db_exec("CREATE INDEX IF NOT EXISTS idx_queue_removals_at ON queue_removals(at)")
+    db_exec("""CREATE TABLE IF NOT EXISTS outside_shown(
+        key TEXT PRIMARY KEY,
+        first_at REAL NOT NULL,
+        last_at REAL NOT NULL,
+        times INTEGER NOT NULL DEFAULT 1)""")
 
     # Measured by scripts/analyze_audio.py. Kept in the same database as the
     # journal so a queue can be built from one connection.

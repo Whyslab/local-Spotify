@@ -71,6 +71,7 @@ const player = {
  * который готовится или доигрывает приглушённым, плеера не касаются. */
 const deck = [player.audio];
 const deckListeners = [];
+if (typeof journalWatchAudio === "function") journalWatchAudio(player.audio, "a");
 
 function onAudio(name, handler) {
     const guarded = (event) => { if (event.target === player.audio) handler(event); };
@@ -85,8 +86,28 @@ function spareDeck() {
         spare = new Audio();
         for (const [name, guarded] of deckListeners) spare.addEventListener(name, guarded);
         deck.push(spare);
+        if (typeof journalWatchAudio === "function") journalWatchAudio(spare, "b");
     }
     return spare;
+}
+
+/* Новый элемент вместо застрявшего (см. LOAD_WATCH_MS в playAt): старый
+ * выбрасывается целиком. 01–02.12.2026 после перехода элементы страницы
+ * перестали ходить за звуком вовсе — ни одного запроса к серверу на смену
+ * трека, а прежний звук играл под новым названием; помогала только
+ * перезагрузка страницы. Свежий элемент — та же перезагрузка, только для звука. */
+let freshDecks = 0;
+function freshDeck(old) {
+    const el = new Audio();
+    for (const [name, guarded] of deckListeners) el.addEventListener(name, guarded);
+    const at = deck.indexOf(old);
+    if (at >= 0) deck[at] = el; else deck.push(el);
+    freshDecks += 1;
+    if (typeof journalWatchAudio === "function") journalWatchAudio(el, "fresh" + freshDecks);
+    el.muted = old.muted;
+    if (player.audio === old) player.audio = el;
+    try { old.pause(); old.removeAttribute("src"); old.load(); } catch (e) { /* уже пуст */ }
+    return el;
 }
 
 /* Сделать el текущим. Состояние «без звука» — кнопка плеера, а не трека. */
@@ -111,6 +132,13 @@ function reportPlay(finished) {
      * как полное прослушивание. */
     if (!current || player.reported || !player.started) return;
     player.reported = true;
+    if (typeof journal === "function") {
+        journal("player:heard", {
+            finished, at: +(player.audio.currentTime || 0).toFixed(1),
+            dur: Number.isFinite(player.audio.duration) ? +player.audio.duration.toFixed(1) : null,
+            mode: player.playingMode || player.queueMode,
+        }, current.path);
+    }
 
     const played = player.audio.currentTime || 0;
     const body = {
@@ -201,7 +229,11 @@ async function streamUrlFor(path, fresh = false) {
     return {
         url: norm ? data.url + "&norm=1" : data.url,
         gain,
-        expires: typeof data.expires_at === "number" ? data.expires_at : 0,
+        /* Срок — по своим часам, от ttl: часы телефона могут расходиться с
+         * сервером, и по expires_at ссылка казалась бы короче или длиннее. */
+        expires: typeof data.ttl === "number" ? Date.now() / 1000 + data.ttl
+            : typeof data.expires_at === "number" ? data.expires_at : 0,
+        ttl: typeof data.ttl === "number" ? data.ttl : 0,
     };
 }
 
@@ -214,7 +246,7 @@ async function streamUrlFor(path, fresh = false) {
  * Ссылка живёт «длина трека + 5 минут»: взятая в начале длинного трека к
  * его концу уже не покрыла бы следующий. Поэтому она проверяется по ходу и
  * берётся заново, когда перестаёт хватать (linkLasts). */
-let nextStream = null;   // {path, url, gain, expires}
+let nextStream = null;   // {path, url, gain, expires (по своим часам), ttl}
 const STREAM_MARGIN_MS = 60 * 1000;
 const PREFETCH_RETRY_MS = 20 * 1000;
 
@@ -283,8 +315,12 @@ function peekPrev() {
 
 /* Хватит ли ссылки на весь трек: браузер дочитывает его кусками до конца. */
 function linkLasts(stream, track) {
-    // Длина неизвестна — 8 минут: сервер даёт такой ссылке не меньше 10.
-    const needed = (Number(track.duration) || 480) * 1000 + STREAM_MARGIN_MS;
+    /* Длина неизвестна — годна первую половину срока. До 02.12.2026 здесь
+     * было «нужно 8 минут» при сроке 10: ссылка «устаревала» через минуту, и
+     * плеер просил новую каждые 20 с (ревью 02.12). */
+    const length = Number(track.duration);
+    const needed = length > 0 ? length * 1000 + STREAM_MARGIN_MS
+        : stream.ttl > 0 ? stream.ttl * 500 : 300 * 1000;
     return stream.expires * 1000 - Date.now() >= needed;
 }
 
@@ -334,8 +370,30 @@ function takePrefetched(track) {
 /* Сколько треков подряд «нет в фонотеке» пропускать, прежде чем сдаться. */
 const GONE_SKIPS_MAX = 20;
 
+/* Почему включается трек — для журнала: кнопка, конец трека, выбор в списке.
+ * Ставит тот, кто зовёт playAt (nextTrack, prevTrack, «ended»), playAt снимает. */
+let playWhy = "";
+/* Сколько ждать, пока новый трек начнёт грузиться, прежде чем счесть
+ * элемент застрявшим (freshDeck). Метаданные приходят за доли секунды, даже
+ * по LTE через Tailscale — секунды; восемь — с запасом. */
+const LOAD_WATCH_MS = 8000;
+const LOAD_WATCH_OUTSIDE_MS = 30000;
+
 async function playAt(position, skipped = 0, direction = 1, options = {}) {
     if (position < 0 || position >= player.queue.length) return false;
+    const why = playWhy || options.why || "";
+    playWhy = "";
+    if (typeof journal === "function") {
+        const before = player.queue[player.index];
+        journal("player:play", {
+            why, pos: position, skipped, dir: direction,
+            from: before ? before.path : "",
+            fromAt: Number.isFinite(player.audio.currentTime) ? +player.audio.currentTime.toFixed(1) : null,
+            mode: player.queueMode, shuffle: player.shuffle || "",
+            startAt: options.startAt || 0, paused: Boolean(options.paused),
+            mix: typeof mix === "object" && mix.run ? mix.run.phase : "",
+        }, player.queue[position] ? player.queue[position].path : "");
+    }
     if (typeof mixCancel === "function") mixCancel(null, false);
     reportPlay(false);
 
@@ -364,14 +422,30 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
      * что его перескочило. */
     renderPlayer();
     markPlayingRow();
+    /* Прежний трек замолкает сразу, а не когда придёт ссылка на новый: иначе
+     * при медленном ответе он играл под новым названием. Громкостью, не
+     * паузой — пауза на айфоне с погашенным экраном отнимает право на play()
+     * (см. prefetchNextStream). fadeTick держит тишину, пока switching. */
+    if (player.volumeAdjustable && player.fadeLevel !== 0) {
+        player.fadeLevel = 0;
+        applyVolume();
+    }
 
     let url;
     let gain;
+    const asked = performance.now();
+    let prefetched = false;
     try {
-        const stream = takePrefetched(track) || await streamUrlFor(track.path);
+        const ready = takePrefetched(track);
+        prefetched = Boolean(ready);
+        const stream = ready || await streamUrlFor(track.path);
         url = stream.url;
         gain = stream.gain;
     } catch (e) {
+        if (typeof journal === "function") {
+            journal("player:url-failed", { message: e.message, status: e.status || 0, unreachable: Boolean(e.unreachable),
+                ms: Math.round(performance.now() - asked), stale: generation !== player.generation }, track.path);
+        }
         if (generation !== player.generation) return false;
         /* Трек заменили, пока он ждал в очереди (сохранённой на телефоне — хоть
          * неделю назад): тот же трек под новым путём во всей очереди, и играем
@@ -439,6 +513,11 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         player.audio.src = url;
         player.switching = false;
         if (midway) player.audio.currentTime = options.startAt;
+        if (typeof journal === "function") {
+            journal("player:src", { url: Math.round(performance.now() - asked), prefetched,
+                offline: url.includes("sig=offline"), el: player.audio.dataset.journal || "" }, track.path);
+        }
+        if (!options.paused) watchLoad(generation, track, url, options);
         if (!options.paused) await player.audio.play();
     } catch (e) {
         player.switching = false;  // и на сбое до src: иначе флаг застрял бы навсегда
@@ -464,6 +543,38 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
     if (generation !== player.generation) return false;
     trackStarted();
     return true;
+}
+
+/* Сторож загрузки: трек выбран, ссылка поставлена, а элемент за LOAD_WATCH_MS
+ * не получил ни кадра — значит, он застрял (см. freshDeck). Тогда — свежий
+ * элемент и ссылка мимо service worker (fresh=1 sw.js пропускает): застревал,
+ * судя по журналу службы, сам запрос звука — до сервера он не доходил.
+ * Скачанный трек (sig=offline) играет только через worker — ему без обхода. */
+function watchLoad(generation, track, url, options) {
+    const el = player.audio;
+    /* Новое со стороны сервер сначала скачивает (до ~20 с) — ему дольше. */
+    const wait = isOutside(track) ? LOAD_WATCH_OUTSIDE_MS : LOAD_WATCH_MS;
+    setTimeout(() => {
+        if (generation !== player.generation || player.audio !== el || el.readyState >= 2) return;
+        /* На паузе — человек сам остановил; уже играл — это не «не пошёл», а
+         * подвисание посреди трека, его ведёт watchForStall (ревью 02.12.2026:
+         * иначе сторож включал музыку после паузы и начинал трек с нуля). */
+        if (el.paused || player.started) return;
+        const state = typeof journalAudioState === "function" ? journalAudioState(el) : {};
+        if (typeof journal === "function") journal("player:load-stuck", state, track.path);
+        playerEvent("load-stuck", `rs=${el.readyState} ns=${el.networkState}`);
+        const fresh = freshDeck(el);
+        if (typeof mixAttach === "function" && mixEnabled()) mixAttach(fresh);
+        applyVolume();
+        fresh.src = url.includes("sig=offline") ? url : url + "&fresh=1";
+        if (options.startAt > 0) fresh.currentTime = options.startAt;
+        fresh.play().then(() => {
+            if (generation === player.generation && player.audio === fresh) trackStarted();
+        }).catch((e) => {
+            if (typeof journal === "function") journal("player:load-retry-failed", { name: e.name, message: e.message }, track.path);
+            renderPlayer();
+        });
+    }, wait);
 }
 
 /* Всё, что следует за сменой трека, — и после playAt, и после перехода «как
@@ -615,7 +726,7 @@ async function banCurrent() {
     player.order = player.order.filter(i => !copy(i));
     player.orderAt = player.order.indexOf(player.index);
     saveQueueSoon();
-    if (player.queue[player.index] === track) nextTrack();
+    if (player.queue[player.index] === track) nextTrack("ban");
     renderQueuePanel();
     setPlayerNote(`«${trackNames(track).title}» больше не будет предлагаться`);
 }
@@ -1858,6 +1969,7 @@ function enqueue(tracks, where) {
  * (умная сборка, возврат прежней). */
 function insertQueued(list, where) {
     if (!list.length) return;
+    if (typeof journal === "function") journal("player:queue-add", { where, n: list.length, paths: list.slice(0, 20).map(t => t.path) });
     const first = player.queue.length;
     player.queue = [...player.queue, ...list];
     const added = list.map((_, i) => first + i);
@@ -1874,10 +1986,35 @@ function insertQueued(list, where) {
 function removeFromQueue(position) {
     if (position < 0 || position >= player.order.length || player.order[position] === player.index) return;
     const [gone] = player.order.splice(position, 1);
+    const goneTrack = player.queue[gone];
+    if (goneTrack) {
+        if (typeof journal === "function") journal("player:queue-remove", { pos: position, mode: player.queueMode }, goneTrack.path);
+        tellFeedback(goneTrack, "removed");
+    }
     player.dropped.add(gone);
     if (position < player.orderAt) player.orderAt -= 1;
     forgetBeforeSmart(player.queue[gone]);
     renderQueuePanel();
+}
+
+/* Убрали из очереди — штраф треку (adder/taste.py): реже в перемешиваниях,
+ * а в колоде обычного — в конец круга. Добавленное руками — нет: убрать
+ * своё же «в очередь» — передумать, а не «не нравится». Без сети — не
+ * страшно: событие есть в журнале, а штраф — не прослушивание. */
+function tellFeedback(track, kind) {
+    if (!track || !track.path || track.queued) return;
+    const body = {
+        path: track.path,
+        kind,
+        mode: String(player.queueMode || "").slice(0, 20),
+        deck: player.deck && player.deck.key ? player.deck.key : "",
+    };
+    fetch("/api/feedback", {
+        method: "POST",
+        headers: { ...headers(), "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        keepalive: true,
+    }).catch(() => { /* без сети — только журнал */ });
 }
 
 /* Убранное из умной очереди убрать и из исходной: «Перемешать заново» и
@@ -1898,6 +2035,7 @@ function moveInQueue(from, to) {
     const at = player.order.indexOf(player.index);
     if (from <= at || to <= at || from >= player.order.length) return;
     const [item] = player.order.splice(from, 1);
+    if (typeof journal === "function" && player.queue[item]) journal("player:queue-move", { from, to }, player.queue[item].path);
     player.order.splice(Math.min(to, player.order.length), 0, item);
     renderQueuePanel();
 }
@@ -2280,6 +2418,10 @@ function flashTrackRow(path, index) {
 }
 
 function playQueue(tracks, startAt = 0, mode = "manual", source = null, options = {}) {
+    if (typeof journal === "function") {
+        journal("player:queue", { mode, n: tracks.length, startAt, source: source && source.name ? source.name : (source || ""),
+            first: tracks.slice(0, 30).map(t => t && t.path) });
+    }
     /* Недоигранный трек — в журнал до смены очереди: playAt записал бы его
      * под путём трека новой очереди с тем же номером (и колода отметила бы
      * сыгранным не тот трек). */
@@ -2402,6 +2544,10 @@ function shuffleTracks(tracks, noteId) {
 
 function togglePlay() {
     if (!player.queue.length) return;
+    if (typeof journal === "function") {
+        const now = player.queue[player.index];
+        journal("player:toggle", { paused: player.audio.paused, src: Boolean(player.audio.getAttribute("src")) }, now ? now.path : "");
+    }
     errorSkips = 0;  // «играть» руками — снова можно пропускать неиграющие
     /* Звучит связка «как диджей», а уходящий трек уже доиграл: «пауза» —
      * остановиться на следующем, там, куда дошёл переход. */
@@ -2435,10 +2581,14 @@ function togglePlay() {
  * Иначе после остановки «подряд 4 не играют» каждый следующий выбранный
  * трек, не заигравший с первого раза, останавливал всё снова, без попытки
  * пропустить (рецензия этапа 8). */
-function nextTrack() {
+function nextTrack(why = "next") {
+    if (typeof why !== "string") why = "next";  // из onclick приходит событие
     errorSkips = 0;
     const next = stepInOrder(1);
+    if (typeof journal === "function") journal("player:next", { why, to: next });
+    playWhy = why;
     if (next >= 0) playAt(next);
+    else playWhy = "";
 }
 function prevTrack() {
     errorSkips = 0;
@@ -2446,9 +2596,16 @@ function prevTrack() {
      * seconds in means "from the top", not "the previous song". */
     /* Пока новый трек грузится, время — прежнего: «назад» тогда значит
      * «предыдущий», как если бы новый только начался. */
-    if (!player.switching && player.audio.currentTime > 3) { player.audio.currentTime = 0; return; }
+    if (!player.switching && player.audio.currentTime > 3) {
+        if (typeof journal === "function") journal("player:restart", { at: +player.audio.currentTime.toFixed(1) });
+        player.audio.currentTime = 0;
+        return;
+    }
     const back = stepInOrder(-1);
+    if (typeof journal === "function") journal("player:prev", { to: back });
+    playWhy = "prev";
     if (back >= 0) playAt(back, 0, -1);
+    else playWhy = "";
 }
 
 onAudio("ended", () => {
@@ -2466,8 +2623,9 @@ onAudio("ended", () => {
         return;
     }
     const next = stepInOrder(1);
+    playWhy = "ended";
     if (next >= 0) playAt(next);
-    else renderPlayer();
+    else { playWhy = ""; renderPlayer(); }
 });
 onAudio("timeupdate", renderProgress);
 onAudio("timeupdate", fadeTick);
@@ -2851,7 +3009,7 @@ function seekBy(seconds) {
         player.pauseReason = "кнопка наушников или системы";
         togglePlay();
     });
-    on("nexttrack", () => nextTrack());
+    on("nexttrack", () => nextTrack("system"));
     on("previoustrack", () => prevTrack());
     on("seekto", (d) => {
         if (typeof d.seekTime === "number") player.audio.currentTime = d.seekTime;
@@ -3434,6 +3592,7 @@ function previewSeek(value) {
 function commitSeek(value) {
     seekDragging = false;
     const total = player.audio.duration;
+    if (typeof journal === "function") journal("player:seek", { from: +(player.audio.currentTime || 0).toFixed(1), to: Number(value) || 0 });
     if (Number.isFinite(total) && total) player.audio.currentTime = Math.min(total, Math.max(0, Number(value) || 0));
     renderProgress();
 }
@@ -6281,7 +6440,7 @@ document.addEventListener("keydown", (event) => {
         const forward = event.code === "ArrowRight";
         if (event.shiftKey) {
             if (event.repeat) return;
-            if (forward) nextTrack(); else prevTrack();
+            if (forward) nextTrack("key"); else prevTrack();
         } else if (Number.isFinite(player.audio.duration)) {
             commitSeek((player.audio.currentTime || 0) + (forward ? 5 : -5));
         }
@@ -6330,7 +6489,10 @@ const FADE_KEY = "playerFade";
 function fadeTick() {
     const a = player.audio;
     let level = 1;
-    if (player.fadeSeconds > 0) {
+    /* Новый трек выбран, а ссылка ещё не пришла — прежний молчит (playAt). */
+    if (player.switching && player.volumeAdjustable) {
+        level = 0;
+    } else if (player.fadeSeconds > 0) {
         const known = Number.isFinite(a.duration);
         if (!known || a.duration > player.fadeSeconds * 2) {
             if (a.currentTime < player.fadeSeconds && !player.mixAdopted) level = a.currentTime / player.fadeSeconds;

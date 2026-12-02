@@ -49,6 +49,7 @@ htmlcov/
 *.so
 .Python
 adder/adder.db
+adder/journal.db
 
 # Runtime / migration state
 *.db-shm

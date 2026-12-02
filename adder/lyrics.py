@@ -342,7 +342,7 @@ def for_track(rel_path: str, row: dict | None = None) -> dict:
             pass  # битый кэш — просто спросим заново
 
     if row is None:
-        row = next((r for r in library.library_index() if r["path"] == rel_path), None)
+        row = library.row_for(rel_path)
     if row is None:
         return {"found": False, "reason": "Трека нет в фонотеке"}
 

@@ -131,9 +131,24 @@ self.addEventListener("fetch", (event) => {
     }
 });
 
+/* Ссылка с подписью сервера играет и без хранилища: копию ищем, но не
+ * дольше STREAM_LOOKUP_MS — дальше сеть. 01–02.12.2026 на ноутбуке звук
+ * после смены трека не запрашивался вовсе (в журнале службы — ссылка есть,
+ * запроса звука нет), а прежний трек играл под новым названием; хранилище,
+ * задумавшееся под нехваткой памяти, держало бы именно так. Скачанный
+ * (sig=offline) — только из хранилища, сервер такую ссылку не примет. */
+const STREAM_LOOKUP_MS = 1500;
+
 async function serveStream(request, url) {
     const path = url.searchParams.get("path") || "";
-    const cached = path ? await (await caches.open(AUDIO)).match(audioKey(path)) : null;
+    if (!path) return fetch(request);
+    const lookup = caches.open(AUDIO).then((cache) => cache.match(audioKey(path)));
+    let cached = null;
+    if (url.searchParams.get("sig") === "offline") {
+        cached = await lookup;
+    } else {
+        cached = await withTimeout(lookup, STREAM_LOOKUP_MS).catch(() => null);
+    }
     if (!cached) return fetch(request);
     return rangeResponse(cached, request.headers.get("range"));
 }

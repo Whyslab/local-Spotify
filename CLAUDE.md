@@ -49,6 +49,12 @@ check has passed.
   of a clip, for links, imports, radio and search; any failure there means "download as before"
 - `adder/thumbs.py` — track cover thumbnails: ffmpeg (two at a time), disk cache by cover hash,
   in-memory file-stamp map so a warm request skips the tag parse; made on ingest and nightly
+- `adder/journal.py` — action journal (`adder/journal.db`, 90 days): every request (ASGI middleware), every
+  log record, every page event (`web/journal.js` → `POST /api/events`). First stop when something
+  misbehaved: `.venv/bin/python scripts/journal.py --last 1h`. Tests must never touch the real file
+  (conftest points `runtime.JOURNAL_PATH` at tmp; `flush()` refuses the real path under test)
+- `adder/taste.py` — per-track score (skips, queue removals, heard-through; ~2-month forgiveness) used by
+  both shuffles: `deck.py` (plain, order within a round) and `shuffle.taste_weight` (smart)
 - `scripts/`, `adder/fix_covers.py` — offline tools; `scripts/README.md` describes them
 - `tests/` — offline pytest suite; `tests/fixtures/tone.m4a` is a real 1-second AAC file
 - `AUDIT.md` — known problems by priority and their status

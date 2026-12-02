@@ -217,7 +217,10 @@ function isWebLink(text) {
 }
 
 function headers() {
-    return { "Authorization": "Bearer " + token() };
+    /* X-Device — для журнала действий: чьи это запросы (journal.js). */
+    const h = { "Authorization": "Bearer " + token() };
+    if (typeof journalDevice === "function") h["X-Device"] = journalDevice();
+    return h;
 }
 
 /* Ключ уходит в заголовок, а там только Latin-1: с кириллицей fetch падал до

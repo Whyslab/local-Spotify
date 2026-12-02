@@ -20,6 +20,8 @@ from .config import TMP_TTL_HOURS
 PROJECT = Path(__file__).resolve().parent
 TMP_DIR = PROJECT / "tmp"
 DB_PATH = PROJECT / "adder.db"
+# Журнал всех действий (adder/journal.py): свой файл, живёт 90 дней.
+JOURNAL_PATH = PROJECT / "journal.db"
 # Deleted tracks land here rather than being unlinked, so a mistaken tap on a
 # phone stays recoverable. It sits at the repository root, not under adder/,
 # which is why the systemd unit needs its own ReadWritePaths entry for it.

@@ -48,7 +48,7 @@ def describe(path: str) -> dict | None:
     absolute = config.LIBRARY / path
     if not absolute.is_file():
         return None
-    row = next((r for r in library.library_index() if r["path"] == path), None) or {}
+    row = library.row_for(path) or {}
     bitrate = codec = None
     try:
         info = mutagen.File(absolute).info

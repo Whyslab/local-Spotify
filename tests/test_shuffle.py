@@ -179,68 +179,108 @@ def test_no_journal_means_no_hour_affinity():
 
 
 def test_recent_skips_penalised():
+    """Свежий пропуск прячет трек сильнее, чем такой же двухмесячной давности
+    (штраф прощается, adder/taste.py)."""
+    now = 1_800_000_000.0
+    day = 86400
     index = [
         {"path": "fresh_skip.m4a", "artist": "A"},
         {"path": "old_skip.m4a", "artist": "B"},
         {"path": "untouched.m4a", "artist": "C"},
     ]
-    filler = [{"path": f"other{i}.m4a", "hour": 12} for i in range(400)]
-    # Newest first: a skip just now, the same skip four hundred plays ago.
+    skip = {"skipped": 1, "played_seconds": 5, "duration": 200}
     plays = [
-        {"path": "fresh_skip.m4a", "hour": 12, "skipped": 1, "played_seconds": 5, "duration": 200},
-        *filler,
-        {"path": "old_skip.m4a", "hour": 12, "skipped": 1, "played_seconds": 5, "duration": 200},
+        {"path": "fresh_skip.m4a", "hour": 12, "at": now - 3600, **skip},
+        {"path": "old_skip.m4a", "hour": 12, "at": now - 60 * day, **skip},
     ]
-    tracks = {t.path: t for t in shuffle.tracks_from_rows(index, [], plays, current_hour=12)}
+    tracks = {
+        t.path: t for t in shuffle.tracks_from_rows(index, [], plays, current_hour=12, now=now)
+    }
 
     fresh, old, untouched = (
         shuffle.taste_weight(tracks[p]) for p in ("fresh_skip.m4a", "old_skip.m4a", "untouched.m4a")
     )
     assert fresh < old < untouched
 
-    # And it reaches the queue: a track skipped three times lately comes up
-    # less often, but still comes up.
+    # And it reaches the queue: a track skipped lately comes up less often,
+    # but still comes up.
     pool = [track(f"t{i}.m4a", f"A{i}", tempo=100) for i in range(20)]
     for t in pool[:10]:
-        t.skip_score = 3.0
+        t.taste = 0.2
     picked = {True: 0, False: 0}
     seen = set()
-    for taste in (True, False):
+    for use in (True, False):
         for seed in range(30):
-            queue = shuffle.build_queue(pool, size=5, seed=seed, use_taste=taste)
-            picked[taste] += sum(1 for t in queue if t.skip_score)
+            queue = shuffle.build_queue(pool, size=5, seed=seed, use_taste=use)
+            picked[use] += sum(1 for t in queue if t.taste < 1)
             seen.update(t.path for t in queue)
     assert picked[True] < picked[False] * 0.6
     assert {t.path for t in pool[:10]} <= seen
 
 
-def test_heard_through_lifts_and_artist_skips_carry_over():
+def test_finished_lifts_skips_lower_and_the_artist_is_not_blamed():
+    """Решение 02.12.2026: дослушал — чаще, пропустил — реже; артисту штраф
+    не переносится."""
+    now = 1_800_000_000.0
     index = [
         {"path": "liked.m4a", "artist": "Liked"},
         {"path": "bad1.m4a", "artist": "Skipped A Lot"},
-        {"path": "bad2.m4a", "artist": "skipped  a lot"},
         {"path": "bad_new.m4a", "artist": "Skipped a lot"},
-        {"path": "neutral.m4a", "artist": "Neutral"},
         {"path": "half.m4a", "artist": "Half"},
+        {"path": "late.m4a", "artist": "Late"},
     ]
-    skip = {"skipped": 1, "played_seconds": 4, "duration": 180}
+    skip = {"skipped": 1, "played_seconds": 4, "duration": 180, "at": now - 600}
     plays = [
-        {"path": "liked.m4a", "hour": 9, "skipped": 0, "played_seconds": 175, "duration": 180},
+        {
+            "path": "liked.m4a",
+            "hour": 9,
+            "skipped": 0,
+            "played_seconds": 175,
+            "duration": 180,
+            "at": now - 600,
+        },
         {"path": "bad1.m4a", "hour": 9, **skip},
-        {"path": "bad2.m4a", "hour": 9, **skip},
         {"path": "bad1.m4a", "hour": 9, **skip},
-        {"path": "neutral.m4a", "hour": 9, "skipped": 0, "played_seconds": 175, "duration": 180},
-        # Not skipped but stopped at a third: not "heard through" either.
-        {"path": "half.m4a", "hour": 9, "skipped": 0, "played_seconds": 60, "duration": 180},
+        # Stopped at a third: a mild penalty, not «heard through».
+        {
+            "path": "half.m4a",
+            "hour": 9,
+            "skipped": 0,
+            "played_seconds": 60,
+            "duration": 180,
+            "at": now - 600,
+        },
+        # Stopped near the end: the weakest penalty.
+        {
+            "path": "late.m4a",
+            "hour": 9,
+            "skipped": 0,
+            "played_seconds": 150,
+            "duration": 180,
+            "at": now - 600,
+        },
     ]
-    tracks = {t.path: t for t in shuffle.tracks_from_rows(index, [], plays, current_hour=9)}
+    tracks = {
+        t.path: t for t in shuffle.tracks_from_rows(index, [], plays, current_hour=9, now=now)
+    }
+    weight = {p: shuffle.taste_weight(t) for p, t in tracks.items()}
 
-    assert tracks["liked.m4a"].heard_score > 0
-    assert tracks["half.m4a"].heard_score == 0 and tracks["half.m4a"].skip_score == 0
-    # Never played itself, but its artist is skipped far more than the journal's average.
-    assert tracks["bad_new.m4a"].artist_skip > 0
-    assert shuffle.taste_weight(tracks["bad_new.m4a"]) < 1.0
-    assert shuffle.taste_weight(tracks["liked.m4a"]) > shuffle.taste_weight(tracks["bad1.m4a"])
+    assert weight["liked.m4a"] > 1.0
+    assert weight["bad1.m4a"] < weight["half.m4a"] < weight["late.m4a"] < 1.0
+    assert weight["bad_new.m4a"] == 1.0
+
+
+def test_removed_from_the_queue_is_penalised():
+    now = 1_800_000_000.0
+    index = [{"path": "a.m4a", "artist": "A"}, {"path": "b.m4a", "artist": "B"}]
+    tracks = {
+        t.path: t
+        for t in shuffle.tracks_from_rows(
+            index, [], [], current_hour=3, removals=[{"path": "a.m4a", "at": now - 60}], now=now
+        )
+    }
+    assert tracks["a.m4a"].taste < 1.0
+    assert tracks["b.m4a"].taste == 1.0
 
 
 def test_no_skip_columns_means_neutral_taste():
@@ -292,6 +332,7 @@ def _synthetic_journal(plays=320, seed=7):
         journal.append(
             {
                 "path": row["path"],
+                "at": 1_800_000_000 + 600 * len(journal),
                 "hour": 20,
                 "skipped": int(skipped),
                 "played_seconds": 6.0 if skipped else 200.0,
@@ -591,7 +632,6 @@ def test_blind_plays_keep_their_label_and_skips_reach_the_queue(client, sound):
     assert db.db_query("SELECT mode FROM plays WHERE path = ?", (path,))[0]["mode"] == "blind"
 
     tracks = {t.path: t for t in app_module._shuffle_tracks()}
-    assert tracks[path].skip_score > 0
     assert shuffle.taste_weight(tracks[path]) < 1.0
 
 

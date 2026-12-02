@@ -80,7 +80,7 @@ def test_warm_cache_asks_once_and_then_only_reads(deezer, tmp_path, monkeypatch)
     rows = [{"artist": "Markul"}, {"artist": "Markul • Guest"}]
     first = outside.warm_cache(rows, budget=60)
     assert first["complete"] and first["asked"] == 3  # похожие Markul, топ Markul, топ Friend
-    assert similar.cached("Friend", tmp_path, "top2:")
+    assert similar.cached("Friend", tmp_path, outside.TOP_KIND)
     calls = len(deezer.calls)
     again = outside.warm_cache(rows, budget=60)
     assert again == {"asked": 0, "failed": 0, "complete": True}

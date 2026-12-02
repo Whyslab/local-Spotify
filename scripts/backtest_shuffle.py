@@ -29,14 +29,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from adder import shuffle  # noqa: E402
+from adder import shuffle, taste  # noqa: E402
 
-# Что подбирает --fit. Остальное в оценке — как в shuffle.py.
+# Что подбирает --fit (параметры adder/taste.py). Остальное — как там.
 GRID = {
-    "SKIP_PENALTY": (0.25, 0.5, 1.0, 2.0),
-    "HEARD_BONUS": (0.5, 1.0, 2.0, 4.0),
-    "ARTIST_PENALTY": (1.5, 3.0, 6.0),
-    "TASTE_HALF_LIFE": (25, 50, 100),
+    "PENALTY_STEEPNESS": (0.35, 0.7, 1.4),
+    "BONUS_MAX": (1.4, 1.8, 2.5),
+    "HALF_LIFE_DAYS": (10.0, 20.0, 40.0),
 }
 # Дольше этой паузы между прослушиваниями — новый заход: игравший до неё трек
 # очередь не продолжает, и первый трек выбирается сам по себе.
@@ -74,7 +73,9 @@ def _ranks(
         if not is_skip and not shuffle._heard_through(play):
             continue
         history = plays[:i][::-1]
-        tracks = shuffle.tracks_from_rows(index_rows, feature_rows, history, int(play["hour"]))
+        tracks = shuffle.tracks_from_rows(
+            index_rows, feature_rows, history, int(play["hour"]), now=play.get("at")
+        )
         by_path = {t.path: t for t in tracks}
         before = None
         if i and _gap(plays[i - 1], play) <= SESSION_GAP:
@@ -161,15 +162,15 @@ def compare(
 
 @contextmanager
 def params(values: dict) -> Iterator[None]:
-    """На время — другие параметры вкуса в ``shuffle``."""
-    saved = {name: getattr(shuffle, name) for name in values}
+    """На время — другие параметры вкуса в ``taste``."""
+    saved = {name: getattr(taste, name) for name in values}
     try:
         for name, value in values.items():
-            setattr(shuffle, name, value)
+            setattr(taste, name, value)
         yield
     finally:
         for name, value in saved.items():
-            setattr(shuffle, name, value)
+            setattr(taste, name, value)
 
 
 def fit(index_rows: list[dict], feature_rows: list[dict], plays: list[dict], stop: int) -> dict:

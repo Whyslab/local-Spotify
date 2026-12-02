@@ -140,6 +140,7 @@ def server(tmp_path_factory):
     mp.setattr(config, "LISTENBRAINZ_TOKEN", "")
     for name, value in {
         "DB_PATH": tmp / "tasks.db",
+        "JOURNAL_PATH": tmp / "journal.db",
         "TMP_DIR": tmp / "tmp",
         "TRASH_DIR": tmp / "trash",
         "OUTSIDE_DIR": tmp / "outside",

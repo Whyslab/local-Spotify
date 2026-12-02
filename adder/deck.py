@@ -195,11 +195,38 @@ def junction_size(n: int) -> int:
     return min(JUNCTION, n // 3)
 
 
+# Вкус в колоде (adder/taste.py): место трека p ∈ [0, 1) в сбалансированной
+# колоде становится p ** множитель. Любимое (множитель > 1) уезжает к началу
+# круга, пропускаемое (< 1) — к концу: при круге в тысячу треков до конца
+# доходят редко, то есть такое звучит реже. Пределы — чтобы один трек не
+# прилипал к самому началу или концу каждого круга.
+WEIGHT_MIN = 0.05
+WEIGHT_MAX = 3.0
+
+Weight = Callable[[str], float]
+
+
+def _by_taste(order: list[str], weight: Weight, rng: random.Random) -> list[str]:
+    n = len(order)
+    keyed = []
+    for i, path in enumerate(order):
+        pos = (i + rng.random()) / n
+        m = min(max(float(weight(path)), WEIGHT_MIN), WEIGHT_MAX)
+        keyed.append((pos**m, path))
+    keyed.sort()
+    return [path for _, path in keyed]
+
+
 def build(
-    paths: Iterable[str], meta: Meta, rng: random.Random, avoid: Iterable[str] = ()
+    paths: Iterable[str],
+    meta: Meta,
+    rng: random.Random,
+    avoid: Iterable[str] = (),
+    weight: Weight | None = None,
 ) -> list[str]:
     """Новая колода из ``paths``: баланс по артисту и альбому, ``avoid``
-    (последние треки прошлой колоды) — не в первых ``junction_size`` местах."""
+    (последние треки прошлой колоды) — не в первых ``junction_size`` местах,
+    ``weight`` — множитель вкуса трека (см. ``_by_taste``)."""
     unique = list(dict.fromkeys(paths))
     if not unique:
         return []
@@ -217,6 +244,8 @@ def build(
         return _balanced(group, album, rng)
 
     order = _balanced(unique, primary, rng, album_order)
+    if weight is not None:
+        order = _by_taste(order, weight, rng)
 
     head = junction_size(len(order))
     blocked = frozenset(avoid) & set(order)
@@ -261,11 +290,12 @@ def _fresh(
     rng: random.Random,
     avoid: Iterable[str],
     now: float,
+    weight: Weight | None = None,
 ) -> dict:
     return {
         "round": round_no,
         "started_at": now,
-        "order": build(members, meta, rng, avoid),
+        "order": build(members, meta, rng, avoid, weight),
         "heard": [],
         "moved": [],
         "next": None,
@@ -278,14 +308,19 @@ def _remaining(state: dict) -> list[str]:
 
 
 def _roll(
-    state: dict, members: list[str] | None, meta: Meta | None, rng: random.Random, now: float
+    state: dict,
+    members: list[str] | None,
+    meta: Meta | None,
+    rng: random.Random,
+    now: float,
+    weight: Weight | None = None,
 ) -> dict:
     """Следующий круг: собранная заранее колода или новая."""
     nxt = state.get("next")
     if nxt is None:
         assert members is not None and meta is not None
         tail = (state["heard"] + _remaining(state))[-junction_size(len(state["order"])) :]
-        return _fresh(state["round"] + 1, members, meta, rng, tail, now)
+        return _fresh(state["round"] + 1, members, meta, rng, tail, now, weight)
     return {
         "round": state["round"] + 1,
         "started_at": now,
@@ -383,6 +418,7 @@ def take(
     only: Iterable[str] | None = None,
     now: float | None = None,
     rng: random.Random | None = None,
+    weight: Weight | None = None,
 ) -> dict[str, Any]:
     """Что играть дальше: несыгранное этого круга по порядку колоды.
 
@@ -397,18 +433,18 @@ def take(
         state = _load(key)
         changed = False
         if state is None:
-            state = _fresh(1, members, meta, rng, (), now)
+            state = _fresh(1, members, meta, rng, (), now, weight)
             changed = True
         else:
             members = _members_for(key, state, members)
             changed = _sync(state, members, rng)
         if state["order"] and not _remaining(state):
-            state = _roll(state, members, meta, rng, now)
+            state = _roll(state, members, meta, rng, now, weight)
             changed = True
         remaining = _remaining(state)
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and members:
             tail = (state["heard"] + remaining)[-junction_size(len(state["order"])) :]
-            state["next"] = build(members, meta, rng, tail)
+            state["next"] = build(members, meta, rng, tail, weight)
             changed = True
         if changed:
             _save(key, state)
@@ -453,6 +489,7 @@ def reshuffle(
     only: Iterable[str] | None = None,
     now: float | None = None,
     rng: random.Random | None = None,
+    weight: Weight | None = None,
 ) -> dict[str, Any]:
     """«Перемешать заново»: новый порядок несыгранной части круга. Сыгранное
     не возвращается до конца круга (решение владельца 19.11.2026)."""
@@ -466,12 +503,28 @@ def reshuffle(
             _sync(state, members, rng)
             heard = set(state["heard"])
             done = [p for p in state["order"] if p in heard]
-            state["order"] = done + build(_remaining(state), meta, rng)
+            state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
             # Следующую колоду не трогаем: другое устройство, может быть, уже
             # играет её начало, и его прослушивания должны начать тот же круг.
             _save(key, state)
         _LEASES.get(key, {}).pop(device, None)
-    return take(key, members, meta, device, only, now, rng)
+    return take(key, members, meta, device, only, now, rng, weight)
+
+
+def _push_back(state: dict, path: str, rng: random.Random) -> None:
+    """Перенести несыгранный ``path`` во вторую половину остатка круга."""
+    state["moved"].append(path)
+    heard = set(state["heard"])
+    rest = [p for p in state["order"] if p not in heard and p != path]
+    mine = [p for p in state["order"] if p not in heard].index(path)
+    half = len(rest) // 2
+    if mine < half:
+        state["order"].remove(path)
+        k = rng.randint(half, len(rest))
+        if k < len(rest):
+            state["order"].insert(state["order"].index(rest[k]), path)
+        else:
+            state["order"].append(path)
 
 
 def _mark(state: dict, path: str, skipped: bool, played_seconds: float, rng: random.Random) -> bool:
@@ -479,21 +532,27 @@ def _mark(state: dict, path: str, skipped: bool, played_seconds: float, rng: ran
         return False
     if skipped and played_seconds < SKIP_SECONDS and path not in state["moved"]:
         # (Сюда доходит только пропуск в этой же колоде — см. heard.)
-        state["moved"].append(path)
-        heard = set(state["heard"])
-        rest = [p for p in state["order"] if p not in heard and p != path]
-        mine = [p for p in state["order"] if p not in heard].index(path)
-        half = len(rest) // 2
-        if mine < half:
-            state["order"].remove(path)
-            k = rng.randint(half, len(rest))
-            if k < len(rest):
-                state["order"].insert(state["order"].index(rest[k]), path)
-            else:
-                state["order"].append(path)
+        _push_back(state, path, rng)
         return True
     state["heard"].append(path)
     return True
+
+
+def removed(path: str, key: str, rng: random.Random | None = None) -> bool:
+    """Трек убрали из очереди этой колоды: во вторую половину остатка круга,
+    как ранний пропуск (штраф — adder/taste.py). Второй раз за круг — уже
+    «сыгран»: убирают дважды — значит, в этом круге он не нужен."""
+    rng = rng or random.Random()
+    with _LOCK:
+        state = _load(key)
+        if state is None or path not in state["order"] or path in state["heard"]:
+            return False
+        if path in state["moved"]:
+            state["heard"].append(path)
+        else:
+            _push_back(state, path, rng)
+        _save(key, state)
+        return True
 
 
 def heard(

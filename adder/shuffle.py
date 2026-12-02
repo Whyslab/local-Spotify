@@ -19,7 +19,10 @@ of the value and needs no history at all.
 import logging
 import math
 import random
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+
+from . import taste
 
 logger = logging.getLogger(__name__)
 
@@ -64,30 +67,8 @@ UNKNOWN_TRANSITION = 0.12
 # треков новых наберётся десяток, то есть незаметно.
 OUTSIDE_SHARE = 0.3
 
-# Вкус — что из журнала видно про сам трек, а не про его место в очереди.
-#
-# Пропуск и дослушивание весят тем меньше, чем дальше в журнале: за пятьдесят
-# прослушиваний их вес падает вдвое. Считаем прослушиваниями, а не днями: месяц
-# без музыки не делает вчерашний пропуск старым — после него ничего и не слушали.
-#
-# Числа ниже подобраны бэктестом (scripts/backtest_shuffle.py --fit) на первой
-# половине журнала 14.10.2026 и проверены на второй: новая оценка опускает
-# пропущенное и поднимает дослушанное в среднем на 0.015 перцентиля, 95 % —
-# от 0.007 до 0.025. Эффект слабый, но не шум. Сетку шире подбор тянет к краям
-# (штраф артисту 6, прибавка дослушанному 4), а интервал там задевает ноль:
-# 542 прослушиваний на четыре числа мало, и умеренные значения честнее.
-TASTE_HALF_LIFE = 50
-# Дослушанным считается трек, сыгранный хотя бы на столько от длины.
-HEARD_SHARE = 0.9
-# Насколько свежий пропуск прячет трек: exp(-SKIP_PENALTY) после одного.
-SKIP_PENALTY = 0.5
-# Насколько свежее дослушивание поднимает трек: до 1 + HEARD_BONUS.
-HEARD_BONUS = 1.0
-# Артист: доля пропусков у него против доли по всему журналу, сглаженная
-# ARTIST_PRIOR воображаемыми прослушиваниями со средней долей, — один пропуск
-# у нового артиста ещё ничего не говорит.
-ARTIST_PENALTY = 3.0
-ARTIST_PRIOR = 3.0
+# Вкус — штрафы и поощрения трека (пропуски, убранное из очереди,
+# дослушанное): adder/taste.py. Здесь он только множитель веса (Track.taste).
 
 
 @dataclass
@@ -104,11 +85,9 @@ class Track:
     # How often this track was played in the current hour of the day, over the
     # whole journal. The "context of the moment", once there is one.
     hour_affinity: float = 0.0
-    # Пропуски и дослушивания этого трека, свежие весят больше (TASTE_HALF_LIFE).
-    skip_score: float = 0.0
-    heard_score: float = 0.0
-    # Насколько артиста пропускают чаще (> 0) или реже (< 0), чем всех.
-    artist_skip: float = 0.0
+    # Множитель вкуса (taste.multiplier): < 1 — пропускали или убирали,
+    # > 1 — дослушивали; 1 — ничего не известно.
+    taste: float = 1.0
     extra: dict = field(default_factory=dict)
 
 
@@ -141,15 +120,12 @@ def _coverage_weight(track: Track) -> float:
 
 
 def taste_weight(track: Track) -> float:
-    """Ниже для того, что недавно пропускали, выше для дослушанного.
+    """Ниже для того, что пропускали и убирали из очереди, выше для дослушанного.
 
-    Это множитель, а не запрет: пропущенный однажды трек становится реже, но
-    не исчезает — пропускают и под настроение.
+    Это множитель, а не запрет: пропущенный трек становится реже, но не
+    исчезает — пропускают и под настроение (см. adder/taste.py).
     """
-    weight = math.exp(-SKIP_PENALTY * track.skip_score)
-    weight *= 1.0 + HEARD_BONUS * min(track.heard_score, 1.0)
-    weight *= math.exp(-ARTIST_PENALTY * track.artist_skip)
-    return weight
+    return track.taste
 
 
 def candidate_weight(
@@ -371,6 +347,9 @@ def tracks_from_rows(
     feature_rows: list[dict],
     play_rows: list[dict],
     current_hour: int,
+    taste_rows: list[dict] | None = None,
+    removals: Iterable[dict] = (),
+    now: float | None = None,
 ) -> list[Track]:
     """Assemble what the builder needs out of the three tables that hold it.
 
@@ -378,20 +357,15 @@ def tracks_from_rows(
     hour affinity are derived, and that should be testable without a database.
 
     ``play_rows`` must be newest first -- the position in that list is what
-    "recently" means here. ``skipped``, ``played_seconds`` and ``duration`` в
-    строках — для вкуса (``taste_weight``); без них вкус нейтрален.
+    "recently" means here. Вкус (``Track.taste``) считается по ``taste_rows``
+    (прослушивания со временем, см. ``taste.scores``; без них — по
+    ``play_rows``) и убранному из очереди ``removals`` на момент ``now``.
     """
     features = {row["path"]: row for row in feature_rows}
-    artist_of = {row["path"]: _artist_key(row.get("artist") or "") for row in index_rows}
 
     last_rank: dict[str, int] = {}
     hour_counts: dict[str, int] = {}
     total_at_hour = 0
-    skip_score: dict[str, float] = {}
-    heard_score: dict[str, float] = {}
-    artist_plays: dict[str, float] = {}
-    artist_skips: dict[str, float] = {}
-    all_plays = all_skips = 0.0
     for rank, play in enumerate(play_rows):
         path = play["path"]
         last_rank.setdefault(path, rank)
@@ -400,28 +374,7 @@ def tracks_from_rows(
             hour_counts[path] = hour_counts.get(path, 0) + 1
             total_at_hour += 1
 
-        fade = 0.5 ** (rank / TASTE_HALF_LIFE)
-        skipped = bool(play.get("skipped"))
-        if skipped:
-            skip_score[path] = skip_score.get(path, 0.0) + fade
-        elif _heard_through(play):
-            heard_score[path] = heard_score.get(path, 0.0) + fade
-        all_plays += fade
-        all_skips += fade if skipped else 0.0
-        artist = artist_of.get(path)
-        if artist:
-            artist_plays[artist] = artist_plays.get(artist, 0.0) + fade
-            artist_skips[artist] = artist_skips.get(artist, 0.0) + (fade if skipped else 0.0)
-
-    overall = all_skips / all_plays if all_plays else 0.0
-
-    def artist_skip(artist: str) -> float:
-        if not artist or artist not in artist_plays:
-            return 0.0
-        rate = (artist_skips[artist] + ARTIST_PRIOR * overall) / (
-            artist_plays[artist] + ARTIST_PRIOR
-        )
-        return rate - overall
+    scores = taste.scores(play_rows if taste_rows is None else taste_rows, removals, now)
 
     tracks = []
     for row in index_rows:
@@ -441,21 +394,15 @@ def tracks_from_rows(
                 music_key=feature.get("music_key") or "",
                 last_play_rank=last_rank.get(path),
                 hour_affinity=min(affinity * 5.0, 1.0),
-                skip_score=skip_score.get(path, 0.0),
-                heard_score=heard_score.get(path, 0.0),
-                artist_skip=artist_skip(artist_of[path]),
+                taste=taste.multiplier(scores[path]) if path in scores else 1.0,
             )
         )
     return tracks
 
 
-def _artist_key(artist: str) -> str:
-    return " ".join(artist.lower().split())
-
-
 def _heard_through(play: dict) -> bool:
     played, duration = play.get("played_seconds"), play.get("duration")
-    return bool(played and duration and played >= HEARD_SHARE * duration)
+    return bool(played and duration and played >= taste.HEARD_SHARE * duration)
 
 
 def plain_shuffle(tracks: list[Track], size: int = 50, seed: int | None = None) -> list[Track]:

@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import random
 import time
 from collections.abc import Callable
@@ -121,16 +120,6 @@ def build(
     ``outside.candidates``; ``None`` — со стороны не брать.
     """
     rng = random.Random(seed)
-    # Радио артиста включили нарочно: то, что его вообще пропускают чаще
-    # других, не должно уводить станцию к соседям. Его недавно пропущенные
-    # треки и так не играют (``skipped``).
-    seed_name = _name(seed_artist)
-    tracks = [
-        dataclasses.replace(t, artist_skip=0.0)
-        if t.artist_skip > 0 and _name(t.artist) == seed_name
-        else t
-        for t in tracks
-    ]
     banned = set(recent[-WINDOW:]) | (skipped or set())
     if previous:
         banned.add(previous)
@@ -186,7 +175,9 @@ def build(
     if want:
         gone = {outside.track_key(p) for p in banned if outside.is_outside(p)}
         artists = [seed_artist, *(t.artist for t in local)]
-        asked = outside.one_per_artist(outside.candidates(artists, have or set(), want * 3))
+        asked = outside.one_per_artist(
+            outside.candidates(artists, have or set(), want * 3, fresh=True)
+        )
         found = [c for c in asked if c["key"] not in gone][:want]
         if len(found) < want:
             # Нашлось меньше, чем мест под новое, — своих больше, чтобы порция

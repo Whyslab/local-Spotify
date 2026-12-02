@@ -476,7 +476,7 @@ def client(tmp_path, monkeypatch):
 def plenty(monkeypatch):
     """Deezer всегда находит, что подмешать."""
 
-    def fake(seed_artists, have, want, budget=0):
+    def fake(seed_artists, have, want, budget=0, fresh=False):
         return [
             {
                 "key": f"{i:016x}",
@@ -620,7 +620,7 @@ def test_keep_says_when_youtube_did_not_have_it(client):
 
 
 def test_a_short_find_does_not_shorten_the_queue(client, monkeypatch):
-    def few(seed_artists, have, want, budget=0):
+    def few(seed_artists, have, want, budget=0, fresh=False):
         return [
             {
                 "key": f"{i:016x}",

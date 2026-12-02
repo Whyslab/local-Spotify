@@ -47,6 +47,8 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
     from adder import discography, outside, runtime
 
     monkeypatch.setattr(runtime, "OUTSIDE_DIR", tmp_path / "outside-cache")
+    # Журнал действий — у каждого теста свой (настоящий journal.py и так не тронет).
+    monkeypatch.setattr(runtime, "JOURNAL_PATH", tmp_path / "journal.db")
     monkeypatch.setattr(runtime, "THUMB_DIR", tmp_path / "thumb-cache")
     monkeypatch.setattr(runtime, "WEB_COVERS_DIR", tmp_path / "web-covers")
     monkeypatch.setattr(runtime, "ARTIST_PHOTOS_DIR", tmp_path / "artist-photos")

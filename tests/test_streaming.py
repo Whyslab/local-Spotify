@@ -129,6 +129,14 @@ def test_lifetime_covers_the_whole_track(client):
     assert signing.lifetime_for(3600) == 3600 + signing.GRACE_SECONDS
 
 
+def test_the_link_says_how_long_it_lives():
+    """Плеер считает срок от своих часов (часы телефона могут спешить): ему
+    нужен ttl, а не только expires_at (ревью 02.12.2026)."""
+    got = signing.stream_url("a.m4a", 200, now=1_000_000)
+    assert got["ttl"] == signing.lifetime_for(200)
+    assert got["expires_at"] == 1_000_000 + got["ttl"]
+
+
 def test_a_link_never_lives_longer_than_six_hours():
     """Длительность берётся из тегов файла, а файл может прислать кто угодно
     (загрузка): «трек» длиной в год давал ссылку, живущую год."""

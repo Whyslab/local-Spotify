@@ -120,7 +120,7 @@ def _stamp(file: Path) -> str:
 def _library_row(path: str) -> dict | None:
     from . import library
 
-    return next((r for r in library.library_index() if r.get("path") == path), None)
+    return library.row_for(path)
 
 
 def _video_id(url: str) -> str:

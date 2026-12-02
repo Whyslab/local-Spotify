@@ -1804,7 +1804,7 @@ def _chapter_names(
     old = (rows[0]["replace_of"] if rows else None) or ""
     if old:
         old_path = Path(old)
-        row = next((r for r in library.library_index() if r.get("path") == old), None) or {}
+        row = library.row_for(old) or {}
         if len(old_path.parts) >= 2:
             fs_artist = old_path.parts[0]
         # В списке фонотеки соавторы склеены « • », а split_artists делит по

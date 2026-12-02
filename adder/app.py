@@ -54,6 +54,7 @@ from . import (
     duplicates,
     handoff,
     ingest,
+    journal,
     library,
     library_health,
     listenbrainz,
@@ -77,6 +78,7 @@ from . import (
     sources,
     stats,
     sync,
+    taste,
     thumbs,
     transitions,
     webcovers,
@@ -143,6 +145,9 @@ async def lifespan(app: FastAPI):
     runtime.TMP_DIR.mkdir(parents=True, exist_ok=True)
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     db.db_init()
+    # Журнал всех действий: сообщения службы — туда же, что и запросы и нажатия.
+    journal.install()
+    journal.record("log", "service", level="INFO", detail="Служба запускается")
 
     # Start background workers.
     # Each worker consumes tasks from the shared queue and processes them.
@@ -228,6 +233,8 @@ async def lifespan(app: FastAPI):
 
     # Whatever the last seconds gathered is shown rather than lost.
     notify.flush_now()
+    journal.record("log", "service", level="INFO", detail="Служба остановлена")
+    journal.flush()
 
     # Cleanup temporary files after workers have stopped.
     if runtime.TMP_DIR.exists():
@@ -487,6 +494,8 @@ class TextCompression:
 
 
 app.add_middleware(TextCompression)
+# Последним — значит снаружи всех: видит каждый запрос, даже отказанный раньше.
+app.add_middleware(journal.RequestJournal)
 
 
 class PublicStaticFiles(StaticFiles):
@@ -559,6 +568,8 @@ class PlayerEvent(BaseModel):
         "mix",
         "mix-fail",
         "startup",
+        # load-stuck — трек выбран, а элемент за 8 с не получил ни кадра (player.js, watchLoad).
+        "load-stuck",
     ]
     path: str = Field(default="", max_length=4096)
     at: float | None = Field(default=None, ge=0, le=86400, allow_inf_nan=False)
@@ -918,7 +929,7 @@ def track_details(path: str, authenticated: bool = Depends(verify_token)):
     # trusting the string that arrived.
     absolute = library.library_track(path)
     relative = str(absolute.relative_to(config.LIBRARY.resolve()))
-    row = next((r for r in library.library_index() if r["path"] == relative), None)
+    row = library.row_for(relative)
     if row is None:
         raise HTTPException(status_code=404, detail="Track not found")
     measured = db.db_query(
@@ -1031,7 +1042,7 @@ def edit_track(req: TrackEdit, authenticated: bool = Depends(verify_token)):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     relative = str(absolute.relative_to(config.LIBRARY.resolve()))
-    row = next((r for r in library.library_index() if r["path"] == relative), {})
+    row = library.row_for(relative) or {}
     logger.info("Edited tags of %s", relative, extra={"task_id": "system"})
     return {
         **{key: value for key, value in row.items() if key != "haystack"},
@@ -1065,7 +1076,7 @@ def _lyrics_row(path: str) -> dict:
             raise HTTPException(status_code=404, detail="Track not found")
         return {**meta, "path": path}
     library.library_track(path)  # отказ всему, что вне фонотеки
-    row = next((r for r in library.library_index() if r["path"] == path), None)
+    row = library.row_for(path)
     if row is None:
         raise HTTPException(status_code=404, detail="Track not found")
     return row
@@ -1523,7 +1534,7 @@ def replace_preview(path: str, url: str, authenticated: bool = Depends(verify_to
         raise HTTPException(
             status_code=502, detail=f"YouTube не ответил: {_one_line(str(exc))[:200]}"
         ) from exc
-    row = next((r for r in library.library_index() if r.get("path") == replace_of), {}) or {}
+    row = library.row_for(replace_of) or {}
     found = ingest.chapters(meta)
     chapter = ingest.pick_chapter(found, at, row.get("title") or "") if found else None
     kind = _video_kind(meta, found)
@@ -1643,7 +1654,7 @@ def _already_have(link: str) -> str | None:
     path = done.get("result_path") if done else None
     if not path or not (config.LIBRARY / path).is_file():
         return None
-    row = next((r for r in library.library_index() if r.get("path") == path), None)
+    row = library.row_for(path)
     source = row.get("source") if row else None
     return path if not source or source == link else None
 
@@ -1948,13 +1959,9 @@ def get_stream_url(path: str, authenticated: bool = Depends(verify_token)):
         if new is None:
             raise
         return JSONResponse(status_code=404, content={"detail": exc.detail, "replaced_by": new})
-    duration = None
-    gain = None
-    for row in library.library_index():
-        if row["path"] == path:
-            duration = row.get("duration")
-            gain = row.get("gain")
-            break
+    row = library.row_for(path) or {}
+    duration = row.get("duration")
+    gain = row.get("gain")
     if duration is None:
         from mutagen.mp4 import MP4
 
@@ -1984,7 +1991,7 @@ def stream(request: Request, path: str, exp: str = "", sig: str = "", norm: str 
     track = _audio_file(path)
     media_type = STREAM_TYPES.get(track.suffix.lower(), "audio/mp4")
     if norm == "1" and track.suffix.lower() == ".m4a" and not outside.is_outside(path):
-        gain = next((r.get("gain") for r in library.library_index() if r["path"] == path), None)
+        gain = (library.row_for(path) or {}).get("gain")
         if isinstance(gain, (int, float)) and gain < 0 and opusgain.gain_offset(track) is not None:
             return opusgain.response(track, gain, media_type, request.headers.get("range"))
     # FileResponse handles Range itself, which is what makes seeking work:
@@ -2239,8 +2246,15 @@ def _shuffle_tracks() -> list[shuffle.Track]:
         "skipped, played_seconds, duration "
         "FROM plays ORDER BY played_at DESC, id DESC LIMIT 2000"
     )
+    now = time.time()
     return shuffle.tracks_from_rows(
-        library.library_index(), features, plays, int(time.strftime("%H"))
+        library.library_index(),
+        features,
+        plays,
+        int(time.strftime("%H")),
+        taste_rows=taste.recent_plays(now),
+        removals=taste.recent_removals(now),
+        now=now,
     )
 
 
@@ -2724,6 +2738,7 @@ def _smart_queue(
         [track.artist for track in local],
         outside.library_keys(library.library_index()),
         want,
+        fresh=True,
     )
     found = outside.one_per_artist(found)
     if not found:
@@ -2743,7 +2758,9 @@ def _smart_queue(
     payload = outside.weave(
         _queue_payload(local, core), found, len(found), slots=slots, language=language
     )
-    outside.remember(_woven(found, payload))
+    woven = _woven(found, payload)
+    outside.remember(woven)
+    outside.mark_shown([item["key"] for item in woven])
     payload, more = _top_up(payload, local, tracks, size, core)
     return local + more, payload
 
@@ -2935,14 +2952,53 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """Обычное перемешивание подборки или фонотеки: что играть дальше по
     общей колоде (adder/deck.py). Курсор двигают прослушивания, не этот запрос."""
     key, members, meta = _deck_set(req.playlist)
-    return deck.take(key, members, meta, req.device, req.paths)
+    return deck.take(key, members, meta, req.device, req.paths, weight=_taste_weight())
+
+
+def _taste_weight():
+    """Множитель вкуса трека для колоды (adder/taste.py); неизвестный — 1.
+    Считается при первом обращении: колода строится заново редко, а take
+    зовут на каждый трек (ревью 02.12.2026)."""
+    known: dict[str, float] | None = None
+
+    def weight(path: str) -> float:
+        nonlocal known
+        if known is None:
+            known = taste.current_multipliers()
+        return known.get(path, 1.0)
+
+    return weight
 
 
 @app.post("/api/deck/reshuffle")
 def deck_reshuffle(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """«Перемешать заново»: новый порядок несыгранной части круга."""
     key, members, meta = _deck_set(req.playlist)
-    return deck.reshuffle(key, members, meta, req.device, req.paths)
+    return deck.reshuffle(key, members, meta, req.device, req.paths, weight=_taste_weight())
+
+
+class FeedbackRequest(BaseModel):
+    """Что человек сделал с треком в очереди, кроме прослушивания."""
+
+    path: str = Field(min_length=1, max_length=4096)
+    kind: Literal["removed"]
+    mode: str = Field(default="", max_length=20)
+    # Колода, из которой трек стоял в очереди: убранный уезжает в её конец.
+    deck: str = Field(default="", max_length=1100)
+
+
+@app.post("/api/feedback")
+def feedback(req: FeedbackRequest, authenticated: bool = Depends(verify_token)):
+    """Убрали из очереди — штраф треку (adder/taste.py) и место в конце круга колоды."""
+    taste.record_removed(req.path, req.mode)
+    moved = deck.removed(req.path, req.deck) if req.deck else False
+    logger.info(
+        "Убран из очереди (%s): %s",
+        req.mode or "?",
+        _one_line(req.path),
+        extra={"task_id": "taste"},
+    )
+    return {"ok": True, "deck_moved": moved}
 
 
 @app.post("/api/shuffle/smart")
@@ -3057,7 +3113,9 @@ def radio_portion(req: RadioRequest, authenticated: bool = Depends(verify_token)
     payload = outside.weave(
         _queue_payload(local), found, len(found), slots=slots, language=language
     )
-    outside.remember(_woven(found, payload))
+    woven = _woven(found, payload)
+    outside.remember(woven)
+    outside.mark_shown([item["key"] for item in woven])
     if local:
         # Добор — с теми же исключениями, что у радио: уже игравшее и недавно
         # пропущенное, и с весом похожести на артиста станции.
@@ -3270,6 +3328,75 @@ def player_event(req: PlayerEvent, authenticated: bool = Depends(verify_token)):
         extra={"task_id": "player"},
     )
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Журнал действий страницы (adder/journal.py)
+# ---------------------------------------------------------------------------
+
+_UI_EVENTS_WINDOW: list[float] = []
+UI_EVENTS_PER_MINUTE = 3000
+
+
+class UiEvent(BaseModel):
+    """Одно действие на странице: нажатие, переход, событие звука."""
+
+    t: float = Field(allow_inf_nan=False)  # время на часах страницы, мс Unix
+    a: str = Field(max_length=200)  # что: «click», «next», «audio:waiting»…
+    p: str = Field(default="", max_length=4096)  # трек, если о треке
+    d: Any = None  # подробности (объект или текст)
+    i: str = Field(default="", max_length=80)  # номер события на устройстве: повтор не пишется
+
+
+class UiEvents(BaseModel):
+    events: list[UiEvent] = Field(max_length=500)
+
+
+@app.post("/api/events")
+def ui_events(req: UiEvents, request: Request, authenticated: bool = Depends(verify_token)):
+    """Пачка действий со страницы — в журнал. Ничего не возвращает, кроме числа."""
+    now = time.monotonic()
+    with _PLAYS_LOCK:
+        _UI_EVENTS_WINDOW[:] = [t for t in _UI_EVENTS_WINDOW if now - t < 60]
+        if len(_UI_EVENTS_WINDOW) + len(req.events) > UI_EVENTS_PER_MINUTE:
+            raise HTTPException(status_code=429, detail="Too many events")
+        _UI_EVENTS_WINDOW.extend([now] * len(req.events))
+    device = request.headers.get("x-device", "")[:64] or None
+    wall = time.time()
+    for event in req.events:
+        ts = event.t / 1000
+        # Часы устройства, сбитые больше чем на сутки, — время получения.
+        if abs(ts - wall) > 86400:
+            ts = wall
+        journal.record(
+            "ui",
+            _one_line(event.a),
+            ts=ts,
+            device=device,
+            track=event.p or None,
+            detail=event.d,
+            uid=f"{device or '-'}:{event.i}" if event.i else None,
+        )
+    return {"ok": True, "n": len(req.events)}
+
+
+@app.get("/api/events")
+def read_events(
+    since: float | None = None,
+    until: float | None = None,
+    src: str = "",
+    q: str = Query(default="", max_length=200),
+    track: str = Query(default="", max_length=1000),
+    device: str = Query(default="", max_length=64),
+    limit: int = 1000,
+    authenticated: bool = Depends(verify_token),
+):
+    """Журнал действий за промежуток (секунды Unix). ``src`` — через запятую."""
+    sources = [s for s in src.split(",") if s] or None
+    return {
+        "events": journal.query(since, until, sources, q, track, device, limit),
+        "journal": journal.stats(),
+    }
 
 
 @app.post("/api/plays")
@@ -3634,6 +3761,7 @@ def index():
     html = (web / "index.html").read_text(encoding="utf-8")
     for name in (
         "style.css",
+        "journal.js",
         "app.js",
         "player.js",
         "mix.js",

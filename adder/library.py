@@ -181,6 +181,9 @@ UNREADABLE: list[str] = []
 _FILE_ROWS: dict[str, tuple[tuple[int, int, int], dict]] = {}
 _LIBRARY_INDEX: dict[str, Any] = {"at": 0.0, "rows": [], "generation": 0}
 _LIBRARY_INDEX_LOCK = threading.Lock()
+# Словарь путь → строка для row_for: (список строк, по которому построен, словарь).
+# Меняется одним присваиванием кортежа — читатель не увидит пол-обновления.
+_BY_PATH: tuple[list[dict] | None, dict[str, dict]] = (None, {})
 
 
 def library_index() -> list[dict]:
@@ -191,92 +194,122 @@ def library_index() -> list[dict]:
     changes made outside this process; anything this process does to the
     library calls invalidate_library_index() and takes effect at once.
     """
-    with _LIBRARY_INDEX_LOCK:
-        if time.time() - float(_LIBRARY_INDEX["at"]) < LIBRARY_INDEX_TTL:
+    if time.time() - float(_LIBRARY_INDEX["at"]) < LIBRARY_INDEX_TTL:
+        return list(_LIBRARY_INDEX["rows"])
+    # Список просто устарел по времени (не изменён службой: тогда at = 0) —
+    # пока один поток его перестраивает, остальные получают прежний, а не
+    # ждут обхода всей фонотеки (ревью 02.12.2026: ждала и ссылка на трек).
+    if float(_LIBRARY_INDEX["at"]) > 0 and _LIBRARY_INDEX["rows"]:
+        if not _LIBRARY_INDEX_LOCK.acquire(blocking=False):
             return list(_LIBRARY_INDEX["rows"])
-        generation = _LIBRARY_INDEX["generation"]
+    else:
+        _LIBRARY_INDEX_LOCK.acquire()
+    try:
+        return _rebuild_index()
+    finally:
+        _LIBRARY_INDEX_LOCK.release()
 
-        root = config.LIBRARY.resolve()
-        rows = []
-        # is_file() matters here: an artist folder can be named after a file.
-        # This library has one called "nyan.mp3", and a glob for *.mp3 finds it.
-        files = sorted(
-            p for suffix in AUDIO_SUFFIXES for p in root.rglob(f"*{suffix}") if p.is_file()
+
+def row_for(path: str) -> dict | None:
+    """Строка индекса по пути — словарём, а не перебором всей фонотеки."""
+    global _BY_PATH
+    rows = library_index()
+    cached = _LIBRARY_INDEX["rows"]
+    # Индекс подменён (тесты) — перебором, как раньше.
+    if not (rows and cached and len(rows) == len(cached) and rows[0] is cached[0]):
+        return next((r for r in rows if r.get("path") == path), None)
+    built_from, by_path = _BY_PATH
+    if built_from is not cached:
+        by_path = {r["path"]: r for r in cached}
+        _BY_PATH = (cached, by_path)
+    return by_path.get(path)
+
+
+def _rebuild_index() -> list[dict]:
+    """Тело library_index: зовётся под _LIBRARY_INDEX_LOCK."""
+    if time.time() - float(_LIBRARY_INDEX["at"]) < LIBRARY_INDEX_TTL:
+        return list(_LIBRARY_INDEX["rows"])
+    generation = _LIBRARY_INDEX["generation"]
+
+    root = config.LIBRARY.resolve()
+    rows = []
+    # is_file() matters here: an artist folder can be named after a file.
+    # This library has one called "nyan.mp3", and a glob for *.mp3 finds it.
+    files = sorted(p for suffix in AUDIO_SUFFIXES for p in root.rglob(f"*{suffix}") if p.is_file())
+    seen = set()
+    unreadable: list[str] = []
+    for f in files:
+        try:
+            stat = f.stat()
+        except OSError:
+            continue
+        key = str(f)
+        seen.add(key)
+        # ctime as well as mtime: tag edits and ReplayGain keep mtime on
+        # purpose (it is the "added" date), but no write can keep ctime.
+        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+        cached = _FILE_ROWS.get(key)
+        if cached and cached[0] == stamp:
+            # Unchanged since the last pass: reading its tags again is what
+            # made every rebuild (each add, each delete, /health once a
+            # minute) cost a full pass over the library.
+            rows.append(cached[1])
+            continue
+        try:
+            # Duration comes from here too. Three things need it -- the
+            # #EXTINF line of a playlist, the search results that let you
+            # choose between two uploads of the same song, and the duration
+            # window that matches a playlist entry to a YouTube result --
+            # and reading it now costs one already-open file rather than a
+            # second pass over the library.
+            meta = read_tags(f)
+            # stat — тоже здесь: файл, удалённый посреди перестройки,
+            # иначе ронял весь список ошибкой 500.
+            added = int(stat.st_mtime)
+        except Exception:
+            # Left out of the index, but remembered: the health report
+            # lists files that cannot be read instead of hiding them.
+            unreadable.append(str(f.relative_to(root)))
+            continue
+        artist, title, album = meta["artist"], meta["title"], meta["album"]
+        rows.append(
+            {
+                "path": str(f.relative_to(root)),
+                "artist": artist,
+                "title": title,
+                "album": album,
+                "track": meta["track"],
+                "albumartist": meta["albumartist"],
+                "duration": round(meta["duration"], 3) if meta["duration"] else None,
+                # Когда трек появился здесь. Своей даты добавления у файла
+                # нет, а тегам верить нельзя: год издания к «когда я это
+                # скачал» отношения не имеет. mtime ставится в момент, когда
+                # ингест дописывает теги, — это и есть «появился в фонотеке».
+                # Сдвигается при перетегировании, и это честнее, чем ничего:
+                # иначе свежие треки не отличить от собранных в августе.
+                "added": added,
+                "source": meta.get("source") or "",
+                "gain": meta.get("gain"),
+                "has_cover": meta.get("has_cover", False),
+                # Для телефона: сколько места займёт и изменился ли файл с
+                # тех пор, как его скачали (тот же отпечаток, что у кэша).
+                "size": stat.st_size,
+                "stamp": "-".join(f"{n:x}" for n in stamp),
+                "haystack": fold(f"{artist} {title} {album}"),
+            }
         )
-        seen = set()
-        unreadable: list[str] = []
-        for f in files:
-            try:
-                stat = f.stat()
-            except OSError:
-                continue
-            key = str(f)
-            seen.add(key)
-            # ctime as well as mtime: tag edits and ReplayGain keep mtime on
-            # purpose (it is the "added" date), but no write can keep ctime.
-            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
-            cached = _FILE_ROWS.get(key)
-            if cached and cached[0] == stamp:
-                # Unchanged since the last pass: reading its tags again is what
-                # made every rebuild (each add, each delete, /health once a
-                # minute) cost a full pass over the library.
-                rows.append(cached[1])
-                continue
-            try:
-                # Duration comes from here too. Three things need it -- the
-                # #EXTINF line of a playlist, the search results that let you
-                # choose between two uploads of the same song, and the duration
-                # window that matches a playlist entry to a YouTube result --
-                # and reading it now costs one already-open file rather than a
-                # second pass over the library.
-                meta = read_tags(f)
-                # stat — тоже здесь: файл, удалённый посреди перестройки,
-                # иначе ронял весь список ошибкой 500.
-                added = int(stat.st_mtime)
-            except Exception:
-                # Left out of the index, but remembered: the health report
-                # lists files that cannot be read instead of hiding them.
-                unreadable.append(str(f.relative_to(root)))
-                continue
-            artist, title, album = meta["artist"], meta["title"], meta["album"]
-            rows.append(
-                {
-                    "path": str(f.relative_to(root)),
-                    "artist": artist,
-                    "title": title,
-                    "album": album,
-                    "track": meta["track"],
-                    "albumartist": meta["albumartist"],
-                    "duration": round(meta["duration"], 3) if meta["duration"] else None,
-                    # Когда трек появился здесь. Своей даты добавления у файла
-                    # нет, а тегам верить нельзя: год издания к «когда я это
-                    # скачал» отношения не имеет. mtime ставится в момент, когда
-                    # ингест дописывает теги, — это и есть «появился в фонотеке».
-                    # Сдвигается при перетегировании, и это честнее, чем ничего:
-                    # иначе свежие треки не отличить от собранных в августе.
-                    "added": added,
-                    "source": meta.get("source") or "",
-                    "gain": meta.get("gain"),
-                    "has_cover": meta.get("has_cover", False),
-                    # Для телефона: сколько места займёт и изменился ли файл с
-                    # тех пор, как его скачали (тот же отпечаток, что у кэша).
-                    "size": stat.st_size,
-                    "stamp": "-".join(f"{n:x}" for n in stamp),
-                    "haystack": fold(f"{artist} {title} {album}"),
-                }
-            )
-            _FILE_ROWS[key] = (stamp, rows[-1])
+        _FILE_ROWS[key] = (stamp, rows[-1])
 
-        for gone in set(_FILE_ROWS) - seen:
-            del _FILE_ROWS[gone]
-        UNREADABLE[:] = unreadable
+    for gone in set(_FILE_ROWS) - seen:
+        del _FILE_ROWS[gone]
+    UNREADABLE[:] = unreadable
 
-        # An invalidation that arrived while this pass was reading the disk
-        # means some of what it read is already stale: keep the rows, but do
-        # not mark them fresh, or the change would stay invisible for a TTL.
-        fresh = _LIBRARY_INDEX["generation"] == generation
-        _LIBRARY_INDEX.update({"at": time.time() if fresh else 0.0, "rows": rows})
-        return list(rows)
+    # An invalidation that arrived while this pass was reading the disk
+    # means some of what it read is already stale: keep the rows, but do
+    # not mark them fresh, or the change would stay invisible for a TTL.
+    fresh = _LIBRARY_INDEX["generation"] == generation
+    _LIBRARY_INDEX.update({"at": time.time() if fresh else 0.0, "rows": rows})
+    return list(rows)
 
 
 def index_generation() -> int:

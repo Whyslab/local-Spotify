@@ -67,10 +67,14 @@ def lifetime_for(duration: float | None) -> int:
 
 def stream_url(path: str, duration: float | None = None, now: float | None = None) -> dict:
     """Build a playable URL for one track."""
-    expires_at = int((now if now is not None else time.time()) + lifetime_for(duration))
+    ttl = lifetime_for(duration)
+    expires_at = int((now if now is not None else time.time()) + ttl)
     return {
         "url": f"/api/stream?path={quote(path)}&exp={expires_at}&sig={sign(path, expires_at)}",
         "expires_at": expires_at,
+        # Сколько ссылка живёт: плеер считает срок от своих часов — часы
+        # телефона могут спешить, и expires_at по ним обманывал бы (02.12.2026).
+        "ttl": ttl,
     }
 
 

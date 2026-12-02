@@ -438,7 +438,7 @@ const SKIP_SWIPE_PX = 70;
             }
             return;
         }
-        const skip = () => { if (way < 0) nextTrack(); else prevTrack(); };
+        const skip = () => { if (way < 0) nextTrack("swipe"); else prevTrack(); };
         /* «Назад» дальше трёх секунд — тот же трек с начала: улетать и
          * влетать обратно названию незачем. */
         const restart = way > 0 && !player.switching && player.audio.currentTime > 3;

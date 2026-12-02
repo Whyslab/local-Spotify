@@ -99,6 +99,7 @@ def server(tmp_path_factory):
     mp.setattr(config, "LISTENBRAINZ_TOKEN", "")
     for name, value in {
         "DB_PATH": tmp / "tasks.db",
+        "JOURNAL_PATH": tmp / "journal.db",
         "TMP_DIR": tmp / "tmp",
         "TRASH_DIR": tmp / "trash",
         "OUTSIDE_DIR": tmp / "outside",
@@ -4076,7 +4077,7 @@ def test_new_finds_on_every_visit_home(page, monkeypatch):
 
     # Только полка «Новое для вас»: обложку находки носят и релизы, и подборка недели.
     titles = """[...document.querySelectorAll('#homeBody .o-section')]
-        .filter((s) => s.querySelector('h2').textContent === 'Новое для вас')
+        .filter((s) => s.querySelector('h2')?.textContent === 'Новое для вас')
         .flatMap((s) => [...s.querySelectorAll('.o-card-title')].map((t) => t.textContent))"""
     # Главная, открытая при загрузке, ещё могла быть в пути: её ответ рисует
     # полку заново. Ждём её и заготовку следующего набора до подмены.
