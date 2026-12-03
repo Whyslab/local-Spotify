@@ -24,10 +24,9 @@ spec.loader.exec_module(audit)
 def _no_real_folders(monkeypatch, tmp_path):
     """Every folder of the run is a real one by default; tests write to tmp."""
     for name in ("DATA", "STATE", "BACKUP", "WORK", "KEEP", "CLIPS", "LRC", "CACHE", "REPORT",
-                 "LOCK", "RESCAN_PENDING"):  # fmt: skip
+                 "LOCK"):  # fmt: skip
         monkeypatch.setattr(audit, name, tmp_path / "real-guard" / name.lower())
     monkeypatch.setattr(audit.ua, "BACKUP", tmp_path / "ua-backup")
-    monkeypatch.setattr(audit.ua, "RESCAN_PENDING", tmp_path / "ua-rescan")
     monkeypatch.setattr(audit.lyrics, "CACHE_DIR", tmp_path / "lyrics-cache")
 
 

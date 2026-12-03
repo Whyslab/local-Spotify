@@ -890,7 +890,7 @@ def _swap_in_place(rel: str, new: Path, url: str, expected_stamp: str) -> None:
 
 def _after_swap(rel: str) -> None:
     """Всё, что держалось за старый звук того же пути."""
-    from . import library, lyrics, navidrome, playlists
+    from . import library, lyrics, playlists
 
     for step, call in (
         ("разбор звука", lambda: db.db_exec("DELETE FROM audio_features WHERE path = ?", (rel,))),
@@ -903,7 +903,6 @@ def _after_swap(rel: str) -> None:
                 (rel, time.time()),
             ),
         ),
-        ("Navidrome", navidrome.request_full_scan),
     ):
         try:
             call()

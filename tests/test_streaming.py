@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, library, navidrome, playlists, runtime, signing
+from adder import config, covers, library, playlists, runtime, signing
 
 
 def _write_m4a(path, seconds=2):
@@ -43,7 +43,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "TRASH_DIR", tmp_path / "trash")
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     _write_m4a(config.LIBRARY / "Артист" / "Singles" / "Трек, часть 2.m4a")
     library.invalidate_library_index()

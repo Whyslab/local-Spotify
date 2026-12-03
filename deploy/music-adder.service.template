@@ -1,5 +1,5 @@
 [Unit]
-Description=YouTube to Navidrome adder
+Description=local-Spotify music service
 
 [Service]
 WorkingDirectory=%REPO%

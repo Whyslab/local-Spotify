@@ -44,9 +44,9 @@ mkdir -p "$HOME/.config/systemd/user"
 # && keeps env_value's failure the substitution's, so set -e still stops here.
 LIBRARY_PATH_VALUE="$(env_value LIBRARY_PATH && printf x)"
 LIBRARY_PATH_VALUE="${LIBRARY_PATH_VALUE%x}"
-# The path goes into unit files and, with sudo, into Navidrome's config: a quote,
-# a percent sign or a control character (dotenv turns "\n" into a newline) could
-# add lines to them, and a backslash is an escape in both.
+# The path goes into unit files: a quote, a percent sign or a control character
+# (dotenv turns "\n" into a newline) could add lines to them, and a backslash is
+# an escape there.
 if [[ "$LIBRARY_PATH_VALUE" =~ [[:cntrl:]\"%\\] ]]; then
   echo "ERROR: LIBRARY_PATH in adder/.env contains a quote, %, a backslash or a control character." >&2
   exit 1
@@ -108,70 +108,9 @@ loginctl enable-linger "$USER"
 PORT_VALUE="$(env_value PORT)"
 PORT_VALUE="${PORT_VALUE:-8787}"
 
-# The steps below need root. Here sudo has no terminal to ask on, and under
-# set -e its failure used to end the script halfway; they are skipped with
-# the commands printed instead.
-if ! sudo -n true 2>/dev/null; then
-  echo "NOTE: no passwordless sudo; skipped the Navidrome and firewall steps."
-  echo "  Run them as root, or run this script again from a terminal where sudo works."
-  echo "OK (user units): adder http://localhost:${PORT_VALUE:-8787}"
-  exit 0
-fi
-
-# Navidrome — только если служба им пользуется (логин в adder/.env). С
-# 24.11.2026 он выключен: Amperfy удалён, слушают в своём плеере. Установщик
-# не должен включать и перезапускать его обратно.
-if command -v navidrome >/dev/null && [[ -n "$(env_value NAVIDROME_USER)" ]]; then
-  sudo install -d /etc/navidrome
-  # Только если настроек ещё нет: повторный запуск установщика молча
-  # затирал живые (например, Subsonic.ArtistParticipations — без неё Amperfy
-  # перестаёт показывать альбомы с фитами).
-  # MusicFolder — тот же LIBRARY_PATH, что у службы: раньше подставлялся
-  # $HOME/Music/Normalized Library, и при своём пути Navidrome смотрел не туда.
-  if [[ ! -f /etc/navidrome/navidrome.toml ]]; then
-    NAVIDROME_TEMPLATE="$(cat "$REPO/deploy/navidrome.toml.example")"
-    NAVIDROME_CONTENT="${NAVIDROME_TEMPLATE//\/home\/USER\/Music\/Normalized Library/"$LIBRARY_PATH_VALUE"}"
-    printf '%s\n' "$NAVIDROME_CONTENT" | sudo tee /etc/navidrome/navidrome.toml >/dev/null
-    echo "Wrote /etc/navidrome/navidrome.toml (MusicFolder = $LIBRARY_PATH_VALUE)"
-  else
-    echo "Keeping existing /etc/navidrome/navidrome.toml (compare with deploy/navidrome.toml.example)"
-    echo "  Check that it contains: MusicFolder = \"$LIBRARY_PATH_VALUE\""
-  fi
-  sudo install -d /etc/systemd/system/navidrome.service.d
-  # Restart only when the override actually changed: every re-run of the
-  # installer used to interrupt whatever Navidrome was streaming.
-  OVERRIDE=/etc/systemd/system/navidrome.service.d/override.conf
-  if ! sudo cmp -s "$REPO/deploy/navidrome-override.conf" "$OVERRIDE"; then
-    sudo cp "$REPO/deploy/navidrome-override.conf" "$OVERRIDE"
-    sudo systemctl daemon-reload
-    sudo systemctl restart navidrome
-  fi
-fi
-
-# Firewall rules are intentionally explicit and failure is not hidden.
-# Status read first, then matched: "ufw status | grep -q" under pipefail can
-# fail on SIGPIPE when grep exits early, which silently skipped the rules.
-UFW_STATUS=""
-if command -v ufw >/dev/null; then
-  UFW_STATUS="$(sudo ufw status || true)"
-fi
-if [[ "$UFW_STATUS" == *"Status: active"* ]]; then
-  LAN_SUBNET="${LAN_SUBNET:-}"
-  if [[ -z "$LAN_SUBNET" ]]; then
-    LAN_SUBNET="$(ip -4 route show scope link | awk '$1 !~ /^127\./ && $1 ~ /^[0-9]+\./ {print $1; exit}')"
-  fi
-  if [[ -z "$LAN_SUBNET" ]]; then
-    echo "ERROR: Could not determine LAN subnet. Set LAN_SUBNET explicitly." >&2
-    exit 1
-  fi
-  if [[ -n "$(env_value NAVIDROME_USER)" ]]; then
-    sudo ufw allow from "$LAN_SUBNET" to any port 4533 proto tcp comment "Navidrome LAN"
-  fi
-  sudo ufw allow from "$LAN_SUBNET" to any port "$PORT_VALUE" proto tcp comment "Adder LAN"
-fi
-
-if [[ -n "$(env_value NAVIDROME_USER)" ]]; then
-  echo "OK: adder http://localhost:$PORT_VALUE | navidrome http://localhost:4533"
-else
-  echo "OK: adder http://localhost:$PORT_VALUE"
-fi
+# Сеть: снаружи службу видно через Tailscale (телефон и ноутбук ходят на адрес
+# tailnet и на tailscale serve :9443). Порт домашней сети установщик больше не
+# открывает (решение 02.12.2026). Правило «Adder LAN» от прошлых установок
+# убирается руками: sudo ufw status numbered, затем sudo ufw delete <номер>.
+# Navidrome служба больше не использует (отвязан 24.11, код удалён 02.12.2026).
+echo "OK: adder http://localhost:$PORT_VALUE"

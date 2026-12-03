@@ -63,7 +63,6 @@ LRC = DATA / "lyrics"
 CACHE = DATA / "source"
 REPORT = DATA / "report.html"
 LOCK = DATA / "lock"
-RESCAN_PENDING = DATA / "rescan-pending"
 
 LIST_URL = (
     "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json"
@@ -703,7 +702,7 @@ def apply(root: Path, state: dict, args: argparse.Namespace) -> int:
 
     A track named with --only is the owner's decision after listening and is
     swapped whatever its group, as long as its uncensored copy was kept."""
-    ua.BACKUP, ua.RESCAN_PENDING = BACKUP, RESCAN_PENDING
+    ua.BACKUP = BACKUP
     skip = set(args.skip or [])
     changed = 0
     for relative, entry in sorted(state.items()):
@@ -745,8 +744,6 @@ def apply(root: Path, state: dict, args: argparse.Namespace) -> int:
         if kept.stem not in needed:
             kept.unlink(missing_ok=True)
     logger.info("Swapped %d", changed)
-    if changed:
-        ua.rescan_navidrome()
     return 0
 
 

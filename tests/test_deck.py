@@ -6,7 +6,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, deck, library, navidrome
+from adder import config, db, deck, library
 
 
 def _rows(artists: int = 12, per: int = 10, collabs: int = 6) -> list[dict]:
@@ -115,7 +115,6 @@ def test_a_small_set_keeps_a_third_apart():
 def client(monkeypatch):
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     library.invalidate_library_index()
     rows = [dict(r) for r in ROWS]

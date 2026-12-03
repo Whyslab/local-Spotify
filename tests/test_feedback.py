@@ -8,7 +8,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, deck, journal, library, navidrome, outside, runtime, taste
+from adder import config, db, deck, journal, library, outside, runtime, taste
 
 DAY = 86400.0
 ROWS = [
@@ -26,7 +26,6 @@ REAL_CANDIDATES = outside.candidates
 def client(monkeypatch):
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     library.invalidate_library_index()
     monkeypatch.setattr(library, "library_index", lambda: [dict(r) for r in ROWS])

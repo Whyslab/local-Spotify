@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4, MP4FreeForm
 
-from adder import config, covers, library, navidrome, opusgain, playlists, runtime
+from adder import config, covers, library, opusgain, playlists, runtime
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tone.m4a"
 
@@ -64,7 +64,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "TRASH_DIR", tmp_path / "trash")
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     _opus_m4a(config.LIBRARY / "A" / "Singles" / "Loud.m4a", "-6.00 dB")
     _opus_m4a(config.LIBRARY / "A" / "Singles" / "Quiet.m4a", "+3.00 dB")

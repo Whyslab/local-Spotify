@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
-from adder import config, covers, db, library, lyrics, navidrome, playlists, runtime, transitions
+from adder import config, covers, db, library, lyrics, playlists, runtime, transitions
 
 
 def _write_m4a(path, seconds=70, album="", number=None, title=None, gain=None):
@@ -57,7 +57,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
     monkeypatch.setattr(lyrics, "CACHE_DIR", tmp_path / "lyrics-cache")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     _write_m4a(config.LIBRARY / A, gain=-4.0)
     _write_m4a(config.LIBRARY / B)

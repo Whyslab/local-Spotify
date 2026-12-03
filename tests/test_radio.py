@@ -11,7 +11,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, library, navidrome, outside, radio, runtime, shuffle, similar
+from adder import config, db, library, outside, radio, runtime, shuffle, similar
 
 KEY = "0123456789abcdef"
 
@@ -346,7 +346,6 @@ def test_too_few_new_tracks_are_made_up_with_our_own(deezer, monkeypatch):
 def client(tmp_path, monkeypatch, deezer):
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(library, "library_index", lambda: LIBRARY_ROWS)
 

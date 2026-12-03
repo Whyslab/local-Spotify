@@ -155,11 +155,9 @@ def test_studio_audit_apply_follows_todays_rules(tmp_path, monkeypatch):
     monkeypatch.setattr(studio_audit.ua, "swap", lambda *a, **k: swapped.append(a))
     # Все папки аудита — во временную: apply пишет state.json и бэкапы, а по
     # умолчанию это настоящие файлы (19.11.2026 так затёрся state.json).
-    for name in ("KEEP", "WORK", "STATE", "BACKUP", "RESCAN_PENDING"):
+    for name in ("KEEP", "WORK", "STATE", "BACKUP"):
         monkeypatch.setattr(studio_audit, name, tmp_path / "audit" / name.lower())
     monkeypatch.setattr(studio_audit.ua, "BACKUP", tmp_path / "ua-backup")
-    monkeypatch.setattr(studio_audit.ua, "RESCAN_PENDING", tmp_path / "ua-rescan")
-    monkeypatch.setattr(studio_audit.ua, "rescan_navidrome", lambda *a, **k: None)
     studio_audit.KEEP.mkdir(parents=True)
     (studio_audit.KEEP / "vid.m4a").write_bytes(b"x")
     (tmp_path / "A").mkdir()
@@ -181,7 +179,7 @@ def _audit(monkeypatch, tmp_path):
 
     from adder import studio
 
-    for name in ("KEEP", "WORK", "STATE", "BACKUP", "RESCAN_PENDING"):
+    for name in ("KEEP", "WORK", "STATE", "BACKUP"):
         monkeypatch.setattr(studio_audit, name, tmp_path / "audit" / name.lower())
     song = studio.Song(video_id="vid", title="S", artists=("A",), duration=160, explicit=True)
     found = {"song": song, "video_type": studio.OFFICIAL_VIDEO, "video_title": "A - S"}

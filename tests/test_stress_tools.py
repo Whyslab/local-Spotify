@@ -542,25 +542,6 @@ def test_residue_flags_track_task_row_and_missing_increase(paths):
     assert "Navidrome missing files: 3 before, 4 now" in problems
 
 
-def test_residue_flags_navidrome_queue_and_probe_sync(paths):
-    snapshot = state_of(paths, ["A/Singles/a.m4a"], 3)
-    before = set(snapshot["library_paths"])
-    clean_sync = [{"playlist": "Mix", "reason": "updated on the phone"}]
-    clean = state_of(paths, ["A/Singles/a.m4a"], 3, {"probes": []}, before, sync_rows=clean_sync)
-    assert stress.residue_problems(snapshot, clean) == []
-
-    probe_sync = [{"playlist": stress.PROBE_PLAYLIST, "reason": "updated on the phone"}]
-    busy = state_of(
-        paths, ["A/Singles/a.m4a"], 3, {"probes": []}, before, pending=2, sync_rows=probe_sync
-    )
-    problems = "\n".join(stress.residue_problems(snapshot, busy))
-    assert "navidrome_pending is 2" in problems
-    assert f"/api/sync: {stress.PROBE_PLAYLIST!r}" in problems
-
-    unknown = state_of(paths, ["A/Singles/a.m4a"], 3, {"probes": []}, before, pending=None)
-    assert "navidrome_pending unknown" in "\n".join(stress.residue_problems(snapshot, unknown))
-
-
 def test_residue_skips_home_shelves_rebuilt_every_night(paths):
     from adder import shelves
 
@@ -581,6 +562,15 @@ def test_residue_is_red_when_navidrome_count_is_unknown(paths):
     assert len(problems) == 1
     assert "unknown" in problems[0]
     assert "check by hand" in problems[0]
+
+
+def test_residue_skips_navidrome_when_it_is_not_used(paths):
+    """С 02.12.2026 Navidrome не используется: без его логина residue не краснеет."""
+    snapshot = state_of(paths, ["A/Singles/a.m4a"], None)
+    current = state_of(paths, ["A/Singles/a.m4a"], None, {"probes": []}, set())
+    current["navidrome_playlists"] = None
+    current["navidrome_note"] = stress.NAVIDROME_UNUSED
+    assert stress.residue_problems(snapshot, current) == []
 
 
 def test_nightly_snapshot_check_finds_probe_and_leaves_no_files(paths):
@@ -665,8 +655,7 @@ def test_isolated_instance_starts_no_threads(tmp_path, monkeypatch):
         (live / relative).mkdir(parents=True)
         (live / relative / "old").write_bytes(b"live")
     (live / "artist-import.json").write_text("[]")
-    monkeypatch.setattr(config, "NAVIDROME_USER", "someone")
-    monkeypatch.setattr(config, "NAVIDROME_PASSWORD", "pw")
+    monkeypatch.setattr(config, "LISTENBRAINZ_TOKEN", "lb-secret")
 
     def where() -> dict[str, Path]:
         found = {name: getattr(runtime, name) for name in stress.RUNTIME_PATHS}
@@ -682,7 +671,7 @@ def test_isolated_instance_starts_no_threads(tmp_path, monkeypatch):
     with stress.IsolatedInstance(root) as instance:
         for name, path in where().items():
             assert path.is_relative_to(root), name
-        assert (config.NAVIDROME_USER, config.NAVIDROME_PASSWORD) == ("", "")
+        assert config.LISTENBRAINZ_TOKEN == ""
 
         with httpx.Client(base_url=instance.url, trust_env=False, timeout=30) as client:
             auth = {"Authorization": f"Bearer {instance.token}"}
@@ -702,11 +691,13 @@ def test_isolated_instance_starts_no_threads(tmp_path, monkeypatch):
         assert stress.SERVER_THREAD in names
         # Только сервер и пул запросов anyio: ни воркеров, ни синхронизации,
         # ни текстов, ни ListenBrainz, ни «Артиста целиком».
-        assert names <= {stress.SERVER_THREAD, "AnyIO worker thread"}, names
+        # Поток журнала пишет в файл изолированного экземпляра (путь подменён).
+        assert names <= {stress.SERVER_THREAD, "AnyIO worker thread", "journal"}, names
+        assert runtime.JOURNAL_PATH.is_relative_to(root)
 
     assert not any(t.name == stress.SERVER_THREAD for t in threading.enumerate())
     assert where() == before_paths
-    assert (config.NAVIDROME_USER, config.NAVIDROME_PASSWORD) == ("someone", "pw")
+    assert config.LISTENBRAINZ_TOKEN == "lb-secret"
     assert library == config.LIBRARY
     assert {"live": _tree(live), "library": _tree(library)} == before_trees
 
@@ -992,9 +983,15 @@ def test_cleanup_is_marked_clean_only_after_navidrome_forgot_the_probes(paths):
     def saved():
         return json.loads(paths.manifest.read_text())
 
+    # Без логина Navidrome не используется: уборка в нём не нужна и не мешает.
+    untouched = paths.manifest.read_text()
+    kept = json.loads(json.dumps(manifest))
     errors, purged = asyncio.run(go(None))
-    assert any("Navidrome credentials" in e for e in errors)
-    assert saved()["cleaned_at"] is None
+    assert not any("Navidrome" in e for e in errors), errors
+    assert purged == []
+    paths.manifest.write_text(untouched)
+    manifest.clear()
+    manifest.update(kept)
 
     # Сканер ещё не заметил удаления: «отсутствующего» нет, уборка не окончена.
     errors, purged = asyncio.run(go(nd))

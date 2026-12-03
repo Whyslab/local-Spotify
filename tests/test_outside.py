@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4Cover
 
-from adder import config, covers, library, navidrome, outside, playlists, runtime, similar
+from adder import config, covers, library, outside, playlists, runtime, similar
 
 REAL_CANDIDATES = outside.candidates
 KEY = "0123456789abcdef"
@@ -461,7 +461,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "TRASH_DIR", tmp_path / "trash")
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     monkeypatch.setattr(library, "library_index", lambda: LIBRARY_ROWS)
 

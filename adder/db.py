@@ -114,23 +114,9 @@ def db_init():
 
     db_exec("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
 
-    # Work owed to Navidrome. A cover upload or a playlist deletion cannot be
-    # made atomic with the file operation it accompanies, and Navidrome may be
-    # down, so failures land here and are retried instead of being lost.
-    db_exec("""CREATE TABLE IF NOT EXISTS navidrome_ops(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        op TEXT NOT NULL, name TEXT NOT NULL, payload TEXT,
-        created_at TEXT, attempts INTEGER DEFAULT 0, last_error TEXT)""")
-    # When a failed op may be tried again (epoch seconds): see navidrome.drain.
-    try:
-        db_exec("ALTER TABLE navidrome_ops ADD COLUMN next_at REAL")
-    except sqlite3.OperationalError:
-        pass  # колонка уже есть
-    else:
-        # Прежний код прибавлял попытку каждые 30 с: операция, ждавшая дольше
-        # десяти минут, уже «исчерпала» двадцать и была бы выброшена на
-        # первой же неудаче. Отсчёт — заново, по новым правилам.
-        db_exec("UPDATE navidrome_ops SET attempts = 0")
+    # Таблица navidrome_ops (очередь дел для Navidrome) больше не создаётся:
+    # Navidrome отвязан 24.11.2026, код удалён 02.12.2026. В старой базе она
+    # остаётся пустым хвостом — никто её не читает.
 
     # The play journal. Navidrome keeps a play count and the date of the last
     # play, not a log, so "what was playing on Wednesday evenings" cannot be

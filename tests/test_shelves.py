@@ -180,10 +180,8 @@ def test_home_answers_over_http_with_moods_discover_and_albums(shelf_library, mo
     from fastapi.testclient import TestClient
 
     from adder import app as app_module
-    from adder import navidrome
 
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     client = TestClient(app_module.app)
 
     assert client.get("/api/home").status_code == 401
@@ -213,10 +211,9 @@ def test_home_has_new_releases(shelf_library, monkeypatch):
     from fastapi.testclient import TestClient
 
     from adder import app as app_module
-    from adder import navidrome, runtime, similar
+    from adder import runtime, similar
 
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     monkeypatch.setattr(similar, "_get", lambda *a, **k: pytest.fail("home asked Deezer"))
     found = {
         "id": "11",

@@ -71,9 +71,13 @@ async function journalFlush(leaving = false) {
         while (journalState.buffer.length) {
             /* keepalive-запрос при уходе со страницы ограничен 64 КБ — пачки меньше. */
             const size = leaving ? 60 : JOURNAL_BATCH;
-            const batch = journalState.buffer.slice(0, size);
+            let batch = journalState.buffer.slice(0, size);
             let body = JSON.stringify({ events: batch });
-            if (leaving && body.length > 60000) body = JSON.stringify({ events: batch.slice(0, 10) });
+            /* Крупная пачка не влезла бы: уходит 10, остальные ждут в буфере. */
+            if (leaving && body.length > 60000) {
+                batch = batch.slice(0, 10);
+                body = JSON.stringify({ events: batch });
+            }
             const response = await fetch("/api/events", {
                 method: "POST",
                 headers: {

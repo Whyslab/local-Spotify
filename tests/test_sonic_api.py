@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import analysis, config, db, library, navidrome, runtime, sonic, stats
+from adder import analysis, config, db, library, runtime, sonic, stats
 
 DIM = 8
 
@@ -67,7 +67,6 @@ def _store_sound(paths=None):
 def client(monkeypatch):
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     library.invalidate_library_index()
     monkeypatch.setattr(library, "library_index", lambda: [dict(r) for r in INDEX])

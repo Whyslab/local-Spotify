@@ -6,9 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](adder/requirements.txt)
 
-**A self-hosted music library: drop in a YouTube link, get back a tagged track with cover art in a personal library you can stream to your phone through Navidrome.**
+**A self-hosted music library: drop in a YouTube link, get back a tagged track with cover art in a personal library you can stream to your phone through the project's own web player.**
 
-`local-Spotify` is a small home-network service. It pulls audio from YouTube, normalises it into a consistent shape — clean filenames, ID3/MP4 tags, HD cover art — and files it into a library served by [Navidrome](https://www.navidrome.org/) over the Subsonic API. On a phone it behaves like your own Spotify: [Amperfy](https://github.com/BLL-Games/Amperfy), play\:Sub, DSub and any other Subsonic client connect to it as they would to a commercial streaming service.
+`local-Spotify` is a small home-network service. It pulls audio from YouTube, normalises it into a consistent shape — clean filenames, ID3/MP4 tags, HD cover art — and files it into a library that the service itself streams. On a phone it behaves like your own Spotify: the player in `web/` runs as a home-screen shortcut on an iPhone or in a laptop browser, with its own queue, shuffles, radio, DJ transitions and offline downloads.
 
 It is not built to be a public SaaS or to work around YouTube's restrictions — it is a tool for one person or household on a trusted network.
 
@@ -40,7 +40,7 @@ It is not built to be a public SaaS or to work around YouTube's restrictions —
 * **Automatic metadata cleanup** — `Song (Official Video) [4K]` becomes a clean `Artist / Song`, while genuine variants like `(Live)` or `(Remix)` are preserved in the tags.
 * **Fades** — track changes can fade out and in over 3 or 6 seconds, or blend beat to beat «как диджей» (on an iPhone only where the page can set volume, iOS 26). The sleep timer was removed on 2026-11-15.
 * **DJ transitions** (laptop; iPhone where the page sets the volume) — with «Как диджей» chosen, the service mixes the end of one track into the start of the next, like a DJ: matched tempo where the tempos are close, the outgoing track fading over the incoming one's intro, or a quick cut when the singing starts at once. The mix is made ahead of time on the server (`scripts/render_transition.py`, needs the analysis packages) and the player switches to it and back sample for sample. Album neighbours, tracks from outside the library and short tracks keep the plain fade.
-* **Even loudness (ReplayGain)** — every track is measured with ffmpeg (EBU R 128) and tagged; Navidrome, Subsonic clients that honour ReplayGain and the built-in desktop player play everything at the same level. On an iPhone before iOS 26 the browser does not let a page change volume, so there it is up to the Subsonic client.
+* **Even loudness (ReplayGain)** — every track is measured with ffmpeg (EBU R 128) and tagged; the player applies ReplayGain so everything plays at the same level, and on an iPhone the gain is also written into the Opus stream header.
 * **Real album data** — album, track number, release date and every credited artist come from Deezer, and from MusicBrainz (with the Cover Art Archive) when Deezer does not know the track; only when both miss is a track filed as its own single.
 * **HD cover art** — iTunes Search API with a fallback to the YouTube thumbnail; a separate script (`fix_covers.py`) backfills missing artwork afterwards via iTunes → Deezer, and replaces a cover that is not a real JPEG or PNG (or re-encodes it when nothing is found).
 * **Content-based deduplication** — each track is hashed (SHA-256) and compared against what is already in the library, rather than matched on filename.
@@ -50,15 +50,14 @@ It is not built to be a public SaaS or to work around YouTube's restrictions —
 * **Resource limits** — caps on queue size, links per request, and free disk space required before a download starts.
 * **Bearer-token auth on the API**; without a token the health check answers only whether the service is up.
 * **Web interface** — a minimal single-page UI for adding links and watching the queue (`web/`).
-* **Playlists as files** — every playlist is an `.m3u` in the library root, edited by rewriting it; Navidrome re-reads it within about six seconds.
-* **An edit made on the phone is not lost** — Navidrome accepts a reorder sent by a client but never writes the `.m3u`, and its own watcher discards that edit the next time the file changes. Every thirty seconds the service looks for a playlist whose database was edited past its file and writes the order into the file. Measured: the edit reaches the `.m3u` in ten seconds.
+* **Playlists as files** — every playlist is an `.m3u` in the library root, edited by rewriting it.
 * **Reordering that survives duplicates** — a line is identified by its index, not its path. `Monday.m3u` holds nineteen tracks that appear twice.
-* **Concurrent edits are refused, not merged** — every read hands out a hash of the file and every write must present it; a stale edit gets `409` instead of quietly overwriting one made from the phone.
-* **Playlist covers** — stored locally and replicated to Navidrome, so a rename is a re-upload rather than a loss. The type is decided by the bytes, not by the file name.
+* **Concurrent edits are refused, not merged** — every read hands out a hash of the file and every write must present it; a stale edit gets `409` instead of quietly overwriting a newer one.
+* **Playlist covers** — stored as files by the service (`adder/covers.py`) and shown in the player. The type is decided by the bytes, not by the file name.
 * **A player** — the same page in two widths, with playback served through short-lived signed URLs, so an `<audio>` element can seek without the API token ever entering a URL.
-* **Play journal** — Navidrome keeps a play count and a last-played date, not a log. This one records track, time, how far it got and whether it was skipped.
+* **Play journal** — a log of plays, not just a counter: it records track, time, how far it got and whether it was skipped.
 * **Queue, ♥ and playlist views in the player** — «Play next» and «Add to queue»; the queue can be edited (remove, drag, «Shuffle again») and survives a restart. On the phone the mini-player swipes to the next or previous track, and the lock screen offers previous/next. ♥ puts a track into the Monday playlist. A playlist can be shown by title, artist, album or length, in either direction (⇅), or only what is downloaded; the playlist file itself does not change. «Stats» and the «Recently heard» shelf are counted from the play journal.
-* **Shuffling that has a shape** — the library has no genre or BPM tags at all, so `scripts/analyze_audio.py` measures tempo, energy, brightness and key from the audio itself, and queues are walked rather than sampled: neighbours are close in tempo, the same artist does not follow itself, and a track heard recently is unlikely to come back. Both shuffles keep a score per track (`adder/taste.py`): a skip in the first 30 seconds is a strong penalty, a later skip a weak one, removing a track from the queue a penalty, hearing it through a reward; plays in order count too, the artist is never blamed, and everything is forgiven over about two months. In the plain shuffle the score moves a track earlier or later in its round; in the smart one it is the track's weight (checked against the journal by `scripts/backtest_shuffle.py`). New tracks in the smart shuffle are fresh each time: nothing shown in the last four days, nothing skipped early or removed in the last two months, the never-shown first. «Какое перемешивание лучше» in «Сервис» compares it blind with a plain shuffle. See `scripts/README.md`.
+* **Shuffling that has a shape** — the library has no genre or BPM tags at all, so `scripts/analyze_audio.py` measures tempo, energy, brightness and key from the audio itself, and queues are walked rather than sampled: neighbours are close in tempo, the same artist does not follow itself, and a track heard recently is unlikely to come back. Both shuffles keep a score per track (`adder/taste.py`): a skip in the first 30 seconds is a strong penalty, a later skip a weak one, removing a track from the queue a penalty, hearing it through a reward; plays in order count too, the artist is never blamed, and everything is forgiven over about two months. In the plain shuffle the score moves a track earlier or later in its round (an early skip and a removal act at once, the rest from the next round or «Shuffle again»); in the smart one it is the track's weight (checked against the journal by `scripts/backtest_shuffle.py`). New tracks in the smart shuffle are fresh each time: nothing shown in the last four days, nothing skipped early or removed in the last two months, nothing heard through in the last week, the never-shown first. «Какое перемешивание лучше» in «Сервис» compares it blind with a plain shuffle. See `scripts/README.md`.
 * **Radio** — «Радио» in a track's or an artist's «⋯» starts an endless queue: the artist, the artists Deezer calls similar that are in the library, and about one track in three from outside it. It comes in portions of 20, the next one asked for when fewer than five are left; the last 50 tracks and anything recently skipped are left out. Downloads from outside are capped at 20 an hour (and «В фонотеку» at 10 of its own) and wait while the add queue is busy.
 * **New releases** — every night, for the 150 biggest library artists Deezer knows by the same name, albums, EPs and singles of the last 60 days that are not in the library yet go to a «Новые релизы» shelf on the home page, with a desktop notification for the ones seen for the first time. A card opens the artist's discography with ticks. Downloading them by itself is a setting, `NEW_RELEASES_AUTO`, off by default; what was found while it was off is not downloaded later.
 * **Weekly selection** — once a week (the night to Monday) 25 tracks not in the library, picked from the artists listened to over the last four weeks and the ones Deezer calls similar, at most two per artist and nothing offered in the last six months while there are fresh ones (when the circle runs out, the tracks offered longest ago come back first). They play like the smart shuffle's new tracks: downloaded on request to a cache, «В фонотеку» in the player keeps one. «Слушать» starts from a track already downloaded.
@@ -69,17 +68,13 @@ It is not built to be a public SaaS or to work around YouTube's restrictions —
 ## 🏗️ Architecture
 
 ```text
-                    ┌──────────────┐
-                    │   iPhone /    │
-                    │   Android     │
-                    │   (Amperfy)   │
-                    └──────┬───────┘
-                           │ Subsonic API
-                           ▼
-                    ┌──────────────┐        reads files
-                    │  Navidrome   │───────────────────────┐
-                    └──────────────┘                       │
-                                                             ▼
+                         ┌──────────────┐
+                         │ iPhone /     │
+                         │ laptop       │
+                         │ (web player) │
+                         └──────┬───────┘
+                                │ signed /api/stream URLs
+                                ▼
 ┌──────────┐   POST /api/add   ┌──────────────┐   ┌──────────────────┐
 │  client  │ ─────────────────▶│  adder API   │   │ Normalized Library│
 │ (curl/UI)│                   │  (FastAPI)   │   │  Artist/Singles/  │
@@ -105,7 +100,7 @@ Tested on Debian/Ubuntu. Every step ends with a command that proves it worked �
 
 | Needed | Why | Check |
 | --- | --- | --- |
-| Linux with systemd | the production unit (step 7) | `systemctl --user status` |
+| Linux with systemd | the production unit (step 6) | `systemctl --user status` |
 | Python **3.12+** with `venv` | the service | `python3 --version` |
 | **FFmpeg** (with `ffprobe`) | yt-dlp extracts the audio with it; without it every download fails | `ffmpeg -version && ffprobe -version` |
 | **Deno** | yt-dlp needs a JavaScript runtime to solve YouTube's player challenges; Deno is the one it uses by default | `deno --version` |
@@ -163,7 +158,7 @@ That is the only required setting. The service refuses to start with an empty to
 
 Optional, in `adder/.env`:
 
-* `LIBRARY_PATH` — where the music goes. Default: `~/Music/Normalized Library`. To change it, uncomment the line and give an absolute path **without quotes**. Navidrome must read the same folder (step 6).
+* `LIBRARY_PATH` — where the music goes. Default: `~/Music/Normalized Library`. To change it, uncomment the line and give an absolute path **without quotes**.
 * `COOKIES_FROM_BROWSER` — only if YouTube starts answering "Sign in to confirm you're not a bot" (see [Troubleshooting](#-troubleshooting)).
 
 The full list is under [Configuration](#️-configuration).
@@ -200,19 +195,9 @@ The file appears as `<LIBRARY_PATH>/<Artist>/Singles/<Title>.m4a`. The log line 
 
 The web interface is at `http://<host>:8787/`: paste the token once, then add links and watch the queue from a phone. On an iPhone, a Shortcuts action puts **Share → local-Spotify** straight into the YouTube app: see [docs/iphone-shortcut.md](docs/iphone-shortcut.md) (in Russian). What to check by hand on an iPhone after a change to the offline player: [docs/iphone-checklist.md](docs/iphone-checklist.md) (in Russian).
 
-Stop the service with `Ctrl+C` before step 7.
+Stop the service with `Ctrl+C` before step 6.
 
-### 6. Navidrome
-
-`local-Spotify` only fills a folder; [Navidrome](https://www.navidrome.org/) streams it. Install it by following [the official Linux guide](https://www.navidrome.org/docs/installation/linux/) (a `.deb`/`.rpm` package or the release tarball; the service must be called `navidrome`).
-
-Then point Navidrome's `MusicFolder` at your `LIBRARY_PATH`. Step 7 does this for you if Navidrome has no config yet: it writes `/etc/navidrome/navidrome.toml` from `deploy/navidrome.toml.example` and adds `deploy/navidrome-override.conf`, which lets the Navidrome service read a folder under `/home`. An existing config is never overwritten — the script prints the `MusicFolder` line to check instead.
-
-For playlist covers, and to remove a playlist from Navidrome when its `.m3u` is deleted, also set `NAVIDROME_USER` and `NAVIDROME_PASSWORD` (a Navidrome user) in `adder/.env`. Without them the service works and queues that part until they appear.
-
-Check: open `http://<host>:4533`, create the admin user, and the track from step 5 shows up after the scan (Navidrome watches the folder; a full rescan is under *Settings → Scan*).
-
-### 7. Run permanently (systemd)
+### 6. Run permanently (systemd)
 
 ```bash
 ./deploy/install.sh
@@ -231,8 +216,9 @@ Everything is read from `adder/.env` (see `.env.example`); real environment vari
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `API_TOKEN` | *(required)* | Bearer token for API access. Empty or the `.env.example` placeholder is rejected |
-| `LIBRARY_PATH` | `~/Music/Normalized Library` | Where the music library lives; must match Navidrome's `MusicFolder`. Absolute path, no quotes |
+| `LIBRARY_PATH` | `~/Music/Normalized Library` | Where the music library lives. Absolute path, no quotes |
 | `PORT` / `HOST` | `8787` / `0.0.0.0` | Listen address |
+| `ALLOWED_NETS` | this machine and Tailscale | Who gets an answer; everyone else (the home LAN) gets 403. `*` lets everyone in |
 | `MAX_WORKERS` | `2` | Parallel download workers |
 | `MAX_LINKS_PER_REQUEST` | `100` | Link cap for one `/api/add` call |
 | `MAX_QUEUE_SIZE` | `5000` | Maximum queued tasks |
@@ -247,8 +233,6 @@ Everything is read from `adder/.env` (see `.env.example`); real environment vari
 | `MIN_FREE_SPACE_MB` | `2048` | Free disk space required before downloading |
 | `TMP_TTL_HOURS` | `24` | Age at which stranded temp files are cleaned up |
 | `COOKIES_FROM_BROWSER` | *(empty)* | yt-dlp `--cookies-from-browser` value: `firefox`, `chrome`, or `firefox:/path/to/profile` |
-| `NAVIDROME_URL` | `http://127.0.0.1:4533` | Navidrome, for playlist covers and deleting playlists there |
-| `NAVIDROME_USER` / `NAVIDROME_PASSWORD` | *(empty)* | A Navidrome user; optional, that work is queued until they are set |
 | `MAX_COVER_BYTES` | `8388608` | Largest accepted playlist cover upload |
 | `PLAY_HISTORY_DAYS` | `400` | How long the play journal is kept |
 | `DELAY_BETWEEN_TRACKS` | `1.1` | Pause between tracks in the offline scripts, not the service |
@@ -275,7 +259,7 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `GET` | `/api/playlists` | List playlists |
 | `POST` | `/api/playlists` | Create a playlist |
 | `PATCH` | `/api/playlists/{name}` | Rename a playlist |
-| `DELETE` | `/api/playlists/{name}` | Delete a playlist (file to `trash/`, and removed from Navidrome) |
+| `DELETE` | `/api/playlists/{name}` | Delete a playlist (the file goes to `trash/`) |
 | `GET` | `/api/playlists/{name}/tracks` | A playlist's tracks, with the revision needed to edit it |
 | `PUT` | `/api/playlists/{name}/tracks` | Replace order and contents; `409` if the revision is stale |
 | `POST` `GET` `DELETE` | `/api/playlists/{name}/cover` | Upload, fetch or remove a playlist cover |
@@ -292,8 +276,6 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `POST` | `/api/shuffle/blind` | Two queues, one of each kind, unlabelled |
 | `POST` | `/api/shuffle/blind/{id}` | Record which one was preferred |
 | `GET` | `/api/shuffle/blind/results` | How the comparison stands |
-| `GET` | `/api/sync` | What the last synchronisation pass found |
-| `POST` | `/api/sync` | Run a pass now; `?apply=false` reports only |
 | `GET` | `/api/track` | A track's tags plus its tempo, key and energy |
 | `PATCH` | `/api/track` | Correct title, artists and album; `refetch_cover` looks the cover up again |
 | `GET` | `/api/cover` | The artwork inside the file; `?size=96\|300\|600` for a cached thumbnail |
@@ -383,13 +365,13 @@ If the database is unreachable, the library directory is missing or ffmpeg/ffpro
 
 ## 🖥 Production: systemd
 
-For continuous background operation the service runs as a systemd user unit. The install script checks that `.venv` exists and `API_TOKEN` is filled in, generates the unit, and optionally configures Navidrome and `ufw` rules for the LAN:
+For continuous background operation the service runs as a systemd user unit. The install script checks that `.venv` exists and `API_TOKEN` is filled in, and generates the unit:
 
 ```bash
 ./deploy/install.sh
 ```
 
-The script refuses to continue without `.venv` or with an unset/placeholder `API_TOKEN`; writes the unit for `LIBRARY_PATH` and enables lingering; installs three timers — nightly ReplayGain tagging and audio analysis, nightly shelf export, and a weekly yt-dlp update that rolls itself back if the new version cannot read YouTube; if `navidrome` is installed and has no config yet, writes `/etc/navidrome/navidrome.toml` with the same `MusicFolder` (an existing config is left alone); and, if `ufw` is active, opens Navidrome and the service to the LAN subnet (`LAN_SUBNET=192.168.1.0/24` to choose it).
+The script refuses to continue without `.venv` or with an unset/placeholder `API_TOKEN`; writes the unit for `LIBRARY_PATH` and enables lingering; and installs three timers — nightly ReplayGain tagging and audio analysis, nightly shelf export, and a weekly yt-dlp update that rolls itself back if the new version cannot read YouTube. It needs no `sudo` and opens no firewall port. Phones and laptops reach the service only through Tailscale: the tailnet address, or `tailscale serve`. The service listens on all addresses but answers only this machine and Tailscale addresses (`ALLOWED_NETS`); the home LAN gets 403. The old «Adder LAN» firewall rule from earlier installs is no longer needed: delete it by hand (`sudo ufw status numbered`, then `sudo ufw delete <number>`).
 
 ```bash
 systemctl --user status music-adder
@@ -432,7 +414,7 @@ The suite runs fully offline and needs no real `.env`; the import and streaming 
 * **writing into the library** — `process()` end to end on a real one-second AAC file (`tests/fixtures/tone.m4a`): tags read back with mutagen, the `Artist/Singles/Title.m4a` layout, cover fallback, corrupt downloads, content deduplication;
 * the API: authorisation, link validation and canonicalisation, deletion and path traversal, `/health`, task recovery after a restart, graceful shutdown, and an XSS regression in the frontend;
 * **the panel and player in a real browser** (`tests/test_ui.py`, Playwright + Chromium): tag editing, ReplayGain volume, fades, the DJ transition's handover (`tests/test_ui_mix.py`), retry, library health, album choice, duplicates, and titles rendered as text;
-* playlists, Navidrome synchronisation, streaming signatures, file import, lyrics, shuffles, the radio and the smart-shuffle downloads.
+* playlists, streaming signatures, file import, lyrics, shuffles, the radio and the smart-shuffle downloads.
 
 CI (`.github/workflows/ci.yml`) runs `ruff check`, `ruff format --check`, `mypy`, `compileall` and the full suite on a clean environment for every push and pull request.
 
@@ -451,7 +433,6 @@ Start with `curl -s http://127.0.0.1:8787/health -H "Authorization: Bearer $TOKE
 | `youtube_auth_required`: "Sign in to confirm you're not a bot" | YouTube distrusts this IP. Log in to YouTube in a browser on the same machine and set `COOKIES_FROM_BROWSER=firefox` (or `chrome`, or `firefox:/path/to/profile`) in `adder/.env`, restart, re-submit the link. |
 | Many `rate_limited` errors | YouTube is throttling; the service already pauses all downloads for `RATE_LIMIT_BACKOFF` seconds per attempt. If it persists, lower `MAX_WORKERS` to `1`, wait an hour and re-submit the failed links. |
 | Downloads that used to work start failing | YouTube changed something. yt-dlp updates itself weekly; to update now run `.venv/bin/python scripts/update_ytdlp.py` (no restart needed). `journalctl --user -u music-ytdlp-update` shows past runs. |
-| Task is `done` but Navidrome doesn't show the track | Navidrome reads another folder: its `MusicFolder` (`/etc/navidrome/navidrome.toml`) must equal `library_path` from `/health`. Check that the Navidrome user can read it: `sudo -u navidrome ls "<library_path>"`. Then *Settings → Scan* in Navidrome. |
 | Deleting a track from the web interface fails | Deleted files go to `trash/` in the repository root. After `git pull`, re-run `./deploy/install.sh` so the unit has `ReadWritePaths` for it. |
 | Web interface says the token is wrong | Paste the value of `API_TOKEN` from `adder/.env`, without `API_TOKEN=`. |
 
@@ -482,7 +463,7 @@ local-Spotify/
 ├── web/                    # Static web interface (vanilla JS)
 ├── scripts/                # Offline tools: library audit, duplicate finder, playlist migration
 ├── tests/                  # pytest
-├── deploy/                 # systemd unit, install/backup scripts, Navidrome config
+├── deploy/                 # systemd unit, install/backup scripts
 └── .env.example
 ```
 
@@ -498,7 +479,6 @@ This is a self-hosted home project. It is not intended for:
 
 Before downloading third-party content, make sure you have the right to do so.
 
-One thing about the phone. Amperfy 2.1 **does not show a playlist's own cover**: its response parser does not read the `coverArt` field at all and draws a collage from the first tracks' album art instead. Verified against its source (`SsPlaylistParserDelegate`, `Playlist.updateArtworkItems`). A cover set here shows up in Navidrome's own web UI and in this player; it will not show up in Amperfy. Track order, by contrast, it re-reads every time a playlist is opened.
 
 ---
 

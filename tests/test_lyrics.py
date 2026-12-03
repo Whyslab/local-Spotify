@@ -514,7 +514,7 @@ def test_own_text_with_timestamps_is_synced_and_without_is_plain():
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from adder import config, covers, navidrome, playlists, runtime
+    from adder import config, covers, playlists, runtime
 
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
@@ -523,7 +523,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "TMP_DIR", tmp_path / "tmp")
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     (config.LIBRARY / "A" / "B").mkdir(parents=True)
     (config.LIBRARY / "A" / "B" / "t.m4a").write_bytes(b"x")
     monkeypatch.setattr(library, "library_index", lambda: [ROW])

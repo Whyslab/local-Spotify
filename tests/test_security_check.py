@@ -22,8 +22,8 @@ def test_ports_open_beyond_this_machine_point_at_ufw():
     found = {f.check: f for f in sc.check_ports(SS)}
     assert found["service_port"].state == sc.MANUAL
     assert "ufw" in found["service_port"].detail
-    assert found["navidrome_port"].state == sc.MANUAL
-    loopback = "LISTEN 0 1 127.0.0.1:8787 0.0.0.0:*\nLISTEN 0 1 127.0.0.1:4533 0.0.0.0:*\n"
+    assert "navidrome_port" not in found
+    loopback = "LISTEN 0 1 127.0.0.1:8787 0.0.0.0:*\n"
     assert {f.state for f in sc.check_ports(loopback)} == {sc.OK}
     assert sc.check_ports("")[0].state == sc.FAIL
 
@@ -42,40 +42,6 @@ def test_secret_files_must_be_private(tmp_path):
     assert sc.check_secret_files([env])[0].state == sc.OK
     env.chmod(0o644)
     assert sc.check_secret_files([env])[0].state == sc.FAIL
-
-
-def test_security_check_flags_default_navidrome_password(monkeypatch):
-    monkeypatch.setattr(sc, "subsonic_ping", lambda base, user, password: True)
-    # Accepted by the user: reported, not a failure.
-    assert sc.check_navidrome_password("http://nd").state == sc.ACCEPT
-    monkeypatch.setattr(sc, "ACCEPTED", {})
-    assert sc.check_navidrome_password("http://nd").state == sc.FAIL
-    monkeypatch.setattr(sc, "subsonic_ping", lambda base, user, password: False)
-    assert sc.check_navidrome_password("http://nd").state == sc.OK
-
-
-def test_the_subsonic_token_is_md5_of_password_and_salt(monkeypatch):
-    seen = {}
-
-    class Answer:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self, *a):
-            return b'{"subsonic-response": {"status": "ok"}}'
-
-    def fake_urlopen(url, timeout):
-        seen["url"] = url
-        return Answer()
-
-    monkeypatch.setattr(sc.urllib.request, "urlopen", fake_urlopen)
-    assert sc.subsonic_ping("http://nd", "admin", "admin") is True
-    import hashlib
-
-    assert f"t={hashlib.md5(b'adminlsSecCheck').hexdigest()}" in seen["url"]
 
 
 def test_health_without_a_token_must_say_only_status(monkeypatch):

@@ -4,10 +4,12 @@
 
 `local-Spotify` is a self-hosted music library for one household. A YouTube link (or a Spotify
 playlist, a search, an uploaded file) goes in; a tagged audio file with cover art comes out in a
-folder that [Navidrome](https://www.navidrome.org/) serves to phones over the Subsonic API. The
-same service also has its own web player with playlists, lyrics and "smart" shuffles, plus a
-desktop window around that page (`desktop/`). It runs as a systemd user unit on a home Linux
-machine, on a trusted LAN.
+library folder. The same service streams it to its own web player (playlists, lyrics, "smart"
+shuffles, radio, DJ transitions, offline on the phone), plus a desktop window around that page
+(`desktop/`). Navidrome/Subsonic support was removed on 2026-12-02 (unused since 2026-11-24). It runs as a systemd user unit on a home Linux
+machine; phones and laptops reach it only through Tailscale. It binds 0.0.0.0 (tailscale serve
+comes from 127.0.0.1, devices also hit the tailnet address directly), and `OnlyAllowedNets` in
+`app.py` answers 403 to anything outside `config.ALLOWED_NETS` (loopback + Tailscale ranges).
 
 Ingest flow: `POST /api/add` → SQLite task + in-memory queue → worker thread (`queue.process`) →
 `ingest.download_to_temp` (`yt-dlp -J`, then `yt-dlp -x --audio-format best` into `adder/tmp/` and
@@ -26,7 +28,7 @@ check has passed.
 - Vanilla JS UI in `web/` (`app.js` panel, `player.js` player, `offline.js` downloads, `look.js`
   the «Обложка» look: cover-colour tint and the phone's full-screen player), served by the same app;
   the Onest font is self-hosted in `web/fonts/`
-- systemd user unit (`deploy/`); Navidrome as a separate system service
+- systemd user unit (`deploy/`); outside access through Tailscale only
 - pytest, ruff; CI in `.github/workflows/ci.yml` (installs ffmpeg)
 
 ## Layout
@@ -40,8 +42,7 @@ check has passed.
 - `adder/ingest.py` — naming, yt-dlp calls, `classify_error`, tagging, filing into the library
 - `adder/enrich.py` — Deezer metadata; every failure returns `None`, never raises
 - `adder/library.py` — library index, path resolution, deletion to `trash/`
-- `adder/playlists.py`, `sync.py`, `navidrome.py`, `covers.py` — `.m3u` playlists and their
-  two-way sync with Navidrome
+- `adder/playlists.py`, `covers.py` — `.m3u` playlists and their covers
 - `adder/shuffle.py`, `outside.py`, `similar.py`, `moods.py`, `shelves.py`, `analysis.py` —
   shuffles, home shelves, tracks from outside the library, audio analysis scheduling
 - `adder/lyrics.py`, `signing.py` (signed stream URLs), `sources.py` (search, playlist import)

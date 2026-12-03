@@ -1,4 +1,4 @@
-"""YouTube -> Navidrome: HTTP surface. Everything else lives in its own module.
+"""local-Spotify: HTTP surface. Everything else lives in its own module.
 
 This file is deliberately thin: it wires FastAPI to the pieces and does no work
 of its own. The library lives in :mod:`adder.library`, the processing pipeline
@@ -34,7 +34,7 @@ from fastapi import (
 )
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
 from fastapi.staticfiles import StaticFiles
@@ -60,7 +60,6 @@ from . import (
     listenbrainz,
     lyrics,
     moods,
-    navidrome,
     notify,
     opusgain,
     outside,
@@ -77,7 +76,6 @@ from . import (
     sonic,
     sources,
     stats,
-    sync,
     taste,
     thumbs,
     transitions,
@@ -164,23 +162,6 @@ async def lifespan(app: FastAPI):
     _housekeeping()
     outside.cleanup_now_and_then()
 
-    # Settle up with Navidrome: deliver whatever was queued while it was
-    # unreachable, and look for playlists it is still showing after their .m3u
-    # went away. Not allowed to stop startup -- the service has to come up
-    # with Navidrome switched off.
-    if navidrome.configured():
-        try:
-            navidrome.drain()
-            navidrome.reconcile()
-        except Exception as exc:
-            logger.info("Navidrome not reachable at startup: %s", exc, extra={"task_id": "system"})
-
-    # Watch for playlist edits made anywhere but here. Navidrome accepts a
-    # reorder from a phone into its own database and never writes it to the
-    # .m3u, so the edit lives only until the next time this service touches
-    # that file. See adder/sync.py.
-    sync.start()
-
     # Тексты ищутся заранее, для всей фонотеки: иначе у трека, который ещё не
     # включали, текста нет, а промах не перепроверяется. См. lyrics.backfill.
     lyrics.start_backfill()
@@ -221,7 +202,6 @@ async def lifespan(app: FastAPI):
     # Uvicorn handles SIGTERM and enters the lifespan shutdown phase.
     # Stop workers without blocking indefinitely.
     runtime.shutdown_event.set()
-    sync.stop()
 
     if runtime.active_workers:
         deadline = time.monotonic() + config.SHUTDOWN_TIMEOUT
@@ -494,6 +474,48 @@ class TextCompression:
 
 
 app.add_middleware(TextCompression)
+
+
+class OnlyAllowedNets:
+    """403 всем, кто не с этой машины и не из tailnet (config.ALLOWED_NETWORKS).
+
+    Адрес — от uvicorn: за tailscale serve (127.0.0.1) он берёт его из
+    X-Forwarded-For, а подделать заголовок можно только с самой машины.
+    Список читается на каждый запрос (тесты его подменяют)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    @staticmethod
+    def allowed(host: str | None, server: object = None) -> bool:
+        import ipaddress
+
+        nets = config.ALLOWED_NETWORKS
+        if nets is None:
+            return True
+        if host is None:
+            # Без адреса — только unix-сокет (у него и server нет). У TCP адреса
+            # нет, если клиент сбросил соединение (RST) раньше, чем uvicorn
+            # спросил getpeername, — а запрос при этом доходит: не пускать.
+            return server is None
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if ip.version == 6 and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return any(ip in net for net in nets if net.version == ip.version)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            client = scope.get("client")
+            if not self.allowed(client[0] if client else None, scope.get("server")):
+                answer = PlainTextResponse("Forbidden: only this machine and Tailscale", 403)
+                return await answer(scope, receive, send)
+        return await self.inner(scope, receive, send)
+
+
+app.add_middleware(OnlyAllowedNets)
 # Последним — значит снаружи всех: видит каждый запрос, даже отказанный раньше.
 app.add_middleware(journal.RequestJournal)
 
@@ -2027,7 +2049,6 @@ def get_playlists(authenticated: bool = Depends(verify_token)):
 @app.post("/api/playlists")
 def create_playlist(req: PlaylistCreateRequest, authenticated: bool = Depends(verify_token)):
     playlist = playlists.create(req.name, req.paths)
-    navidrome.cancel("delete", playlist.name)
     return _playlist_payload(playlist)
 
 
@@ -2088,37 +2109,23 @@ def rename_playlist(
     req: PlaylistRenameRequest,
     authenticated: bool = Depends(verify_token),
 ):
-    """Rename a playlist, and clean up after Navidrome.
-
-    Navidrome does not follow a rename: it adds the new file as a second
-    playlist and keeps the first one, cover and all. So the old one is deleted
-    through its API and the cover is re-uploaded onto the new one.
-    """
+    """Rename a playlist: the file, its cover and its deck."""
     playlist = playlists.rename(name, req.name)
     try:
         deck.rename_playlist(name, playlist.name)
     except Exception as exc:  # колода — удобство: переименование уже сделано
         logger.warning("Deck of %r not moved to %r: %s", name, playlist.name, exc)
-    navidrome.cancel("delete", playlist.name)
     covers.rename(name, req.name)
-    _sync_navidrome("delete", name)
-    if covers.cover_file(req.name) is not None:
-        _sync_navidrome("cover", req.name)
     return _playlist_payload(playlist)
 
 
 @app.delete("/api/playlists/{name}")
 def delete_playlist(name: str, authenticated: bool = Depends(verify_token)):
-    """Delete a playlist here and in Navidrome.
-
-    Removing the file is not enough: Navidrome keeps showing a playlist whose
-    .m3u is gone, so without the second half this leaves a corpse behind.
-    """
+    """Delete a playlist and its cover."""
     result = playlists.delete(name)
     covers.delete(name)
     # Удалённая «★»-полка не должна вернуться следующей ночью.
     shelves.note_deleted(name)
-    result["navidrome"] = _sync_navidrome("delete", name)
     return result
 
 
@@ -2141,24 +2148,6 @@ def _playlist_payload(playlist: playlists.Playlist) -> dict:
     }
 
 
-def _sync_navidrome(op: str, name: str) -> str:
-    """Do the Navidrome half now, or queue it for when Navidrome is back."""
-    if not navidrome.configured():
-        return "not configured"
-    try:
-        if op == "delete":
-            navidrome.delete_playlist(name)
-        elif op == "cover":
-            image = covers.read_cover(name)
-            if image is not None:
-                navidrome.upload_cover(name, image[0], image[1])
-        return "done"
-    except Exception as exc:
-        logger.warning("Navidrome %s for %r deferred: %s", op, name, exc)
-        navidrome.enqueue(op, name)
-        return "queued"
-
-
 @app.post("/api/playlists/{name}/cover")
 def upload_playlist_cover(
     name: str,
@@ -2167,16 +2156,11 @@ def upload_playlist_cover(
 ):
     """Give a playlist its own picture.
 
-    Stored locally first and replicated to Navidrome second. Navidrome is where
-    a Subsonic client reads the cover from, but it ties one to a playlist id,
-    and an id is born from a file -- rename the .m3u and the cover stays with
-    the playlist that no longer exists. Keeping the original here makes that a
-    re-upload rather than a loss, and lets the phone see the new cover straight
-    away instead of waiting for a round trip through Navidrome.
+    Stored as a file next to the playlists (adder/covers.py).
     """
     playlists.read(name)  # 404 for a playlist that does not exist
-    # Обычная def, не async: запись файла и запросы к Navidrome (до десятков
-    # секунд) иначе держали весь цикл событий — и поток звука вместе с ним.
+    # Обычная def, не async: запись файла иначе держала бы цикл событий — и
+    # поток звука вместе с ним.
     # Читаем не больше лимита плюс байт: store() сам скажет «слишком большая».
     data = image.file.read(config.MAX_COVER_BYTES + 1)
     media = covers.store(name, data)
@@ -2184,13 +2168,12 @@ def upload_playlist_cover(
         "playlist": name,
         "media_type": media,
         "bytes": len(data),
-        "navidrome": _sync_navidrome("cover", name),
     }
 
 
 @app.get("/api/playlists/{name}/cover")
 def get_playlist_cover(name: str, authenticated: bool = Depends(verify_token)):
-    """Serve the stored cover, so the panel can show it without Navidrome."""
+    """Serve the stored cover."""
     image = covers.read_cover(name)
     if image is None:
         raise HTTPException(status_code=404, detail="No cover for this playlist")
@@ -2201,36 +2184,6 @@ def get_playlist_cover(name: str, authenticated: bool = Depends(verify_token)):
 def delete_playlist_cover(name: str, authenticated: bool = Depends(verify_token)):
     covers.delete(name)
     return {"playlist": name, "cover": "removed"}
-
-
-# ---------------------------------------------------------------------------
-# Two-way sync with the phone
-# ---------------------------------------------------------------------------
-
-
-@app.get("/api/sync")
-def sync_status(authenticated: bool = Depends(verify_token)):
-    """What the background pull-back loop last found.
-
-    The panel shows this so that "the phone and the laptop agree" is something
-    you can look at rather than hope for.
-    """
-    return sync.status()
-
-
-@app.post("/api/sync")
-def sync_now(apply: bool = True, authenticated: bool = Depends(verify_token)):
-    """Run a pass now instead of waiting for the timer.
-
-    ``apply=false`` reports what it would rewrite and rewrites nothing.
-    """
-    try:
-        # Под тем же замком, что и фоновый проход: два прохода разом писали
-        # одну подборку наперегонки.
-        with sync._CHECK_LOCK:
-            return sync.check(apply=apply)
-    except navidrome.NavidromeUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -2845,7 +2798,6 @@ def _drop_shelf_playlists() -> list[str]:
         except HTTPException:
             continue  # уже убрали с другого устройства
         covers.delete(name)
-        _sync_navidrome("delete", name)
         gone.append(name)
     return gone
 
@@ -3672,9 +3624,6 @@ def health(credentials: HTTPAuthorizationCredentials = Security(security)):
         "tracks": tracks,
         "albums": albums,
         "playlists": len(playlists.listing()) if library_status == "ok" else 0,
-        "navidrome": "configured" if navidrome.configured() else "not configured",
-        # Отключён (24.11.2026) — и спрашивать базу на каждый опрос незачем.
-        "navidrome_pending": navidrome.pending_count() if navidrome.configured() else 0,
         # Что в работе прямо сейчас, а не только что ждёт своей очереди:
         # queue_size выше — это длина очереди, и пока качается единственный трек,
         # она равна нулю. Панель показывает этот список в рельсе, поэтому он
@@ -3696,7 +3645,6 @@ def health(credentials: HTTPAuthorizationCredentials = Security(security)):
             if db_status == "ok"
             else []
         ),
-        "sync_last_check_seconds_ago": sync.status()["last_check_seconds_ago"],
         "plays_logged": (
             db.db_query("SELECT COUNT(*) AS n FROM plays")[0]["n"] if db_status == "ok" else 0
         ),

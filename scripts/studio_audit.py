@@ -78,7 +78,6 @@ WORK = DATA / "work"
 KEEP = DATA / "keep"  # studio recordings waiting for --apply
 REPORT = DATA / "report.html"
 LOCK = DATA / "lock"
-RESCAN_PENDING = DATA / "rescan-pending"
 
 RATE = censor.RATE  # the comparison itself lives in adder.censor
 SAME_OVERALL = 0.97
@@ -372,9 +371,9 @@ def audit(root: Path, state: dict, args: argparse.Namespace) -> int:
 
 def apply(root: Path, state: dict, args: argparse.Namespace) -> int:
     """Swap every "replace" verdict, except the ones named with --skip."""
-    # upgrade_audio's swap backs up and marks the rescan in its own folder;
+    # upgrade_audio's swap backs up into its own folder;
     # this run keeps its own, so its originals are never mixed with those.
-    ua.BACKUP, ua.RESCAN_PENDING = BACKUP, RESCAN_PENDING
+    ua.BACKUP = BACKUP
     skip = set(args.skip or [])
     groups = set(args.groups.split(",")) if args.groups else None
     changed = 0
@@ -429,8 +428,6 @@ def apply(root: Path, state: dict, args: argparse.Namespace) -> int:
     for kept in spent:
         kept.unlink(missing_ok=True)
     logger.info("Swapped %d", changed)
-    if changed:
-        ua.rescan_navidrome()
     return 0
 
 

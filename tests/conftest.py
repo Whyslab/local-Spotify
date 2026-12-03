@@ -152,10 +152,8 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
         monkeypatch.setattr(config, "LIBRARY", tmp_path / "library")
         monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "playlist-covers")
         monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "playlist-history")
-    # И настоящий Navidrome: его логин лежит в adder/.env, а 127.0.0.1 сетевой
-    # сторож пропускает — запуск приложения логинился туда по 30 раз.
-    monkeypatch.setattr(config, "NAVIDROME_USER", "")
-    monkeypatch.setattr(config, "NAVIDROME_PASSWORD", "")
+    # TestClient приходит с адресом «testclient»: фильтр сетей — в своих тестах.
+    monkeypatch.setattr(config, "ALLOWED_NETWORKS", None)
     # Текст для нового трека ищется в своём потоке, и тот переживал тест:
     # просыпался после снятия заглушек, звал настоящий LRCLIB, и сторож
     # ронял уже следующий, ни в чём не виноватый тест (плавающая ошибка
@@ -169,7 +167,7 @@ _real_connect_ex = socket.socket.connect_ex
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    """Tests must never reach YouTube, Deezer, iTunes, LRCLIB or Navidrome.
+    """Tests must never reach YouTube, Deezer, iTunes, or LRCLIB.
 
     The service swallows network errors on purpose (a failed cover lookup must
     not fail a download), so simply blocking sockets would hide a test that

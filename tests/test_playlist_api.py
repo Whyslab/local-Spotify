@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, db, library, navidrome, playlists, runtime
+from adder import config, covers, db, library, playlists, runtime
 
 
 @pytest.fixture()
@@ -17,7 +17,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
     # No credentials in a test run, so nothing reaches out over the network.
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     library.invalidate_library_index()
     monkeypatch.setattr(library, "library_index", lambda: [])
@@ -118,7 +117,7 @@ def test_health_reports_playlists_and_journal(client):
 
     assert payload["playlists"] == 1
     assert payload["plays_logged"] == 0
-    assert payload["navidrome_pending"] == 0
+    assert "navidrome_pending" not in payload
 
 
 def test_play_journal_records_and_summarises(client):
@@ -144,7 +143,7 @@ def test_a_play_sent_twice_is_recorded_once(client, monkeypatch):
     import time
 
     from adder import app as app_module
-    from adder import db, listenbrainz
+    from adder import listenbrainz
 
     app_module._PLAYS_WINDOW.clear()
     monkeypatch.setattr(app_module.config, "LISTENBRAINZ_TOKEN", "lb-token")
@@ -187,16 +186,6 @@ def test_play_journal_is_rate_limited(client, monkeypatch):
     assert refused.status_code == 429
     # The phone's queue waits exactly until a slot frees up, not a blind minute.
     assert 1 <= int(refused.headers["Retry-After"]) <= 60
-
-
-def test_recreating_a_playlist_cancels_its_queued_delete(client):
-    """«delete» ищет подборку в Navidrome по файлу: пришёл бы он после
-    пересоздания — снёс бы новую."""
-    navidrome.enqueue("delete", "Gym")
-    navidrome.enqueue("delete", "Gym ")  # the same file
-    navidrome.enqueue("delete", "Other")
-    assert client.post("/api/playlists", json={"name": "Gym", "paths": []}).status_code == 200
-    assert [r["name"] for r in db.db_query("SELECT name FROM navidrome_ops")] == ["Other"]
 
 
 def test_the_list_says_which_playlists_have_a_cover_and_their_first_track(client):

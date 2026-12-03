@@ -35,8 +35,7 @@ path, so any track can be put back by hand.
 Progress lives in STATE and each track is written as soon as it is decided,
 so the run can be stopped and started again. It stops on its own when YouTube
 starts asking for a sign-in or rate-limits: pressing on would only lengthen
-the ban. At the end Navidrome is asked for a full rescan: the kept mtime
-would otherwise let its quick scan skip the new files.
+the ban.
 
     .venv/bin/python scripts/upgrade_audio.py --limit 5        # a first taste
     .venv/bin/python scripts/upgrade_audio.py --dry-run        # check, change nothing
@@ -75,7 +74,6 @@ BACKUP = DATA / "backup"
 STATE = DATA / "state.json"
 DRY_STATE = DATA / "state-dry-run.json"
 LOCK = DATA / "lock"
-RESCAN_PENDING = DATA / "rescan-pending"
 WORK = DATA / "work"
 # Links from the Spotify import that no tag or finished task holds.
 KNOWN_LINKS = REPO / "adder" / "known-links.csv"
@@ -420,8 +418,6 @@ def swap(
     os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns))
     staged = old.with_name(f".{old.name}.upgrading")
     shutil.move(str(new), staged)
-    RESCAN_PENDING.parent.mkdir(parents=True, exist_ok=True)
-    RESCAN_PENDING.touch()  # before the replace: a kill right after it must not lose the rescan
     os.replace(staged, old)
     try:
         _move_analysis(
@@ -459,25 +455,6 @@ def sweep_leftovers(root: Path) -> None:
     for stale in WORK.glob("*"):
         if stale.is_file():
             stale.unlink(missing_ok=True)
-
-
-def rescan_navidrome() -> None:
-    """Pending since the first swap, cleared only once Navidrome has agreed:
-    a run stopped with Ctrl+C still gets its rescan on the next start."""
-    from adder import navidrome
-
-    try:
-        navidrome.full_scan()
-    except Exception as exc:
-        logger.warning("Navidrome rescan not started (%s); start one from its web page", exc)
-        return
-    RESCAN_PENDING.unlink(missing_ok=True)
-    logger.info("Navidrome: full rescan started")
-
-
-# ---------------------------------------------------------------------------
-# The run
-# ---------------------------------------------------------------------------
 
 
 def load_state(path: Path) -> dict:
@@ -621,8 +598,6 @@ def main() -> int:
     root = args.library or config.LIBRARY
     WORK.mkdir(parents=True, exist_ok=True)
     sweep_leftovers(root)
-    if RESCAN_PENDING.exists() and not args.dry_run:
-        rescan_navidrome()  # left over from a run that was stopped
     links, uploads = known_links(args.db)
     if not KNOWN_LINKS.exists():
         logger.warning("No %s: those tracks are looked for by name.", KNOWN_LINKS)
@@ -709,8 +684,6 @@ def main() -> int:
     for item in state.values():
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     logger.info("Totals: %s", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
-    if RESCAN_PENDING.exists() and not args.dry_run:
-        rescan_navidrome()
     return stopped
 
 

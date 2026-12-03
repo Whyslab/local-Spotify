@@ -372,23 +372,3 @@ def test_warming_the_home_page_downloads_nothing(monkeypatch):
     monkeypatch.setattr(app_module, "_home_payload", lambda prefetch: prefetched.append(prefetch))
     app_module._warm_home()
     assert prefetched == [False]
-
-
-def test_health_does_not_ask_about_a_switched_off_navidrome(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
-
-    monkeypatch.setattr(config, "API_TOKEN", "test-secret")
-    monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "tasks.db")
-    monkeypatch.setattr(runtime, "TMP_DIR", tmp_path / "tmp")
-    monkeypatch.setattr(config, "LIBRARY", tmp_path / "lib")
-    (tmp_path / "lib").mkdir()
-    (tmp_path / "tmp").mkdir()
-    monkeypatch.setattr(app_module.navidrome, "configured", lambda: False)
-    asked = []
-    monkeypatch.setattr(app_module.navidrome, "pending_count", lambda: asked.append(1) or 5)
-    with TestClient(app_module.app) as client:
-        before = len(asked)
-        body = client.get("/health", headers={"Authorization": "Bearer test-secret"}).json()
-        assert len(asked) == before
-    assert body["navidrome_pending"] == 0

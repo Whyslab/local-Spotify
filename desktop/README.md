@@ -22,7 +22,7 @@ update-desktop-database ~/.local/share/applications
 ./desktop/local-spotify.py
 ```
 
-Адрес сервиса можно переопределить: `LOCAL_SPOTIFY_URL=http://192.168.1.5:8787`.
+Адрес сервиса можно переопределить: `LOCAL_SPOTIFY_URL=http://100.96.179.45:8787` (адрес Tailscale: адресам домашней сети служба отвечает 403).
 
 ## Токен
 

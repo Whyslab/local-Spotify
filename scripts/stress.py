@@ -603,6 +603,9 @@ class Navidrome:
         return cls(url, user, password) if url else None
 
 
+NAVIDROME_UNUSED = "Navidrome credentials are not in adder/.env"
+
+
 async def navidrome_state(client: httpx.AsyncClient, nd: Navidrome | None) -> dict:
     """Missing-file count (admin "Missing Files", /api/missing) and playlist names.
 
@@ -611,7 +614,7 @@ async def navidrome_state(client: httpx.AsyncClient, nd: Navidrome | None) -> di
     """
     state: dict[str, Any] = {"missing": None, "playlists": None, "note": None}
     if nd is None:
-        state["note"] = "Navidrome credentials are not in adder/.env"
+        state["note"] = NAVIDROME_UNUSED
         return state
     try:
         login = await client.post(
@@ -742,35 +745,10 @@ async def collect_state(
     }
     if manifest is not None:
         before = library_before or set()
-        state.update(await service_queue_state(client))
         state["probe_rows"] = probe_rows(paths.db, manifest, before)
         state["leftover_files"] = leftover_files(paths, manifest, before)
         state["db_snapshot"] = db_snapshot_check(paths, manifest, before)
     return state
-
-
-async def service_queue_state(client: httpx.AsyncClient) -> dict:
-    """7.4.6, the cheap part: /health's navidrome_pending and /api/sync rows of the probe.
-
-    GET /api/sync only reads what the last pass found; POST would run one.
-    Each value is None when it cannot be read.
-    """
-    out: dict[str, Any] = {"navidrome_pending": None, "sync_probe": None}
-    try:
-        response = await client.get("/health")
-        response.raise_for_status()
-        pending = response.json().get("navidrome_pending")
-        out["navidrome_pending"] = int(pending) if pending is not None else None
-    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-        pass
-    try:
-        response = await client.get("/api/sync")
-        response.raise_for_status()
-        rows = (response.json().get("last_result") or {}).get("playlists") or []
-        out["sync_probe"] = [r for r in rows if r.get("playlist") == PROBE_PLAYLIST]
-    except (httpx.HTTPError, ValueError, AttributeError):
-        pass
-    return out
 
 
 def valid_thumb_keys(entry: dict) -> tuple[list[str], list[str]]:
@@ -831,7 +809,11 @@ def residue_problems(snapshot: dict, current: dict) -> list[str]:
         was, is_now = snapshot["playlists"].get(name), current["playlists"].get(name)
         if was != is_now:
             problems.append(f"playlist {name!r}: revision {was} -> {is_now}")
-    if current["navidrome_playlists"] is None:
+    # Navidrome не настроен (нет логина) — его шаги не проверяются вовсе.
+    unused = str(current.get("navidrome_note") or "").startswith(NAVIDROME_UNUSED)
+    if unused:
+        pass
+    elif current["navidrome_playlists"] is None:
         problems.append(
             f"Navidrome playlists unknown ({current.get('navidrome_note')}): "
             f"check by hand that {PROBE_PLAYLIST!r} is gone"
@@ -846,7 +828,9 @@ def residue_problems(snapshot: dict, current: dict) -> list[str]:
         if count:
             problems.append(f"table {table}: {count} row(s) of the probes")
     was, is_now = snapshot.get("navidrome_missing"), current.get("navidrome_missing")
-    if was is None or is_now is None:
+    if unused:
+        pass
+    elif was is None or is_now is None:
         problems.append(
             "Navidrome missing-file count unknown "
             f"(snapshot {was}, now {is_now}; {current.get('navidrome_note')}): "
@@ -859,17 +843,6 @@ def residue_problems(snapshot: dict, current: dict) -> list[str]:
         )
     for path in current.get("leftover_files") or []:
         problems.append(f"file left behind: {path}")
-    if "navidrome_pending" in current:
-        pending = current["navidrome_pending"]
-        if pending is None:
-            problems.append("navidrome_pending unknown: /health did not say")
-        elif pending:
-            problems.append(f"/health navidrome_pending is {pending}: Navidrome work still queued")
-    if "sync_probe" in current:
-        if current["sync_probe"] is None:
-            problems.append("GET /api/sync unreadable: check the sync state by hand")
-        for row in current["sync_probe"] or []:
-            problems.append(f"/api/sync: {PROBE_PLAYLIST!r} diverged ({row.get('reason')})")
     check = current.get("db_snapshot") or {}
     for table, count in (check.get("rows") or {}).items():
         if count:
@@ -1416,6 +1389,8 @@ RUNTIME_PATHS = {
     "ARTIST_PHOTOS_DIR": "artist-photos",
     "ARTIST_IMPORT_FILE": "artist-import.json",
     "CACHE_DIR": "cache",
+    # Журнал действий: события изолированного экземпляра — не в живой журнал.
+    "JOURNAL_PATH": "journal.db",
 }
 # Пути, которые модули сняли с runtime при импорте: переназначение runtime их не задевает.
 MODULE_COPIES = {
@@ -1458,9 +1433,6 @@ class IsolatedInstance:
             # трогается — ноль config запрещает, а воркеры запускает lifespan.
             fresh = {
                 "API_TOKEN": secrets.token_urlsafe(32),
-                "NAVIDROME_URL": "",
-                "NAVIDROME_USER": "",
-                "NAVIDROME_PASSWORD": "",
                 "LISTENBRAINZ_TOKEN": "",
             }
             for key, value in fresh.items():
@@ -1481,7 +1453,7 @@ class IsolatedInstance:
                 self._set(runtime, name, self.root / relative)
             for (module, name), relative in MODULE_COPIES.items():
                 self._set(importlib.import_module(f"adder.{module}"), name, self.root / relative)
-            for name in ("NAVIDROME_USER", "NAVIDROME_PASSWORD", "LISTENBRAINZ_TOKEN"):
+            for name in ("LISTENBRAINZ_TOKEN",):
                 self._set(config, name, "")
             if self.library is not None:
                 self._set(config, "LIBRARY", self.library)
@@ -1531,6 +1503,11 @@ class IsolatedInstance:
                 message = "the isolated server is still running; live paths NOT restored"
                 print(f"stress: {message}", file=sys.stderr)
                 raise RuntimeError(message)
+        # Хвост очереди журнала — в свой файл, пока путь ещё временный: иначе
+        # фоновый поток записал бы его в живой журнал после возврата путей.
+        journal = sys.modules.get("adder.journal")
+        if journal is not None:
+            journal.flush()
         for owner, name, value in reversed(self._saved):
             setattr(owner, name, value)
         self._saved.clear()
@@ -2004,12 +1981,9 @@ async def finish_cleanup(
     errors = await cleanup(client, paths, manifest, snapshot)
     pending = deleted_probe_paths(manifest, snapshot)
     purged: list[str] = []
-    if pending and nd is None:
-        errors.append(
-            "Navidrome credentials are not in adder/.env: purge the probes' missing "
-            f"entries by hand (7.4 step 6): {sorted(pending)}"
-        )
-    elif pending and nd is not None:
+    # Без логина Navidrome в adder/.env — Navidrome не используется (служба
+    # отвязана 24.11, код удалён 02.12.2026): чистить в нём нечего.
+    if pending and nd is not None:
         try:
             purged = await purge_navidrome_probes(nd_client, nd, pending, wait, step)
         except (httpx.HTTPError, KeyError, ValueError) as exc:

@@ -1,12 +1,7 @@
-"""Playlist covers, kept as files first and replicated to Navidrome second.
+"""Playlist covers, kept as files next to the playlists.
 
-Navidrome is where a Subsonic client reads a playlist cover from, so the
-picture has to end up there. It must not be the only place it exists, though:
-Navidrome ties a cover to a playlist id, and a playlist id is born from a file.
-Rename the .m3u and Navidrome sees a different playlist -- the old one keeps the
-cover and the new one arrives blank. Keeping the original here means that is a
-re-upload rather than a loss, and it keeps the module honest about the rule the
-rest of the project follows: the file is the truth, the database is a view.
+The player shows them; a rename moves the file along with the .m3u. (Until
+02.12.2026 they were also replicated to Navidrome.)
 """
 
 import logging

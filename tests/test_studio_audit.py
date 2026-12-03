@@ -27,10 +27,9 @@ RATE = audit.RATE
 def _no_real_audit_folders(monkeypatch, tmp_path):
     """apply пишет state.json, бэкапы и пометку пересканирования; по умолчанию
     это настоящие файлы (19.11.2026 тест так затёр state.json)."""
-    for name in ("STATE", "BACKUP", "RESCAN_PENDING", "KEEP", "WORK"):
+    for name in ("STATE", "BACKUP", "KEEP", "WORK"):
         monkeypatch.setattr(audit, name, tmp_path / "audit-real-guard" / name.lower())
     monkeypatch.setattr(audit.ua, "BACKUP", tmp_path / "ua-backup")
-    monkeypatch.setattr(audit.ua, "RESCAN_PENDING", tmp_path / "ua-rescan")
 
 
 def song(seconds=30.0, seed=1):
@@ -193,7 +192,6 @@ def test_apply_leaves_other_peoples_uploads_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(audit, "WORK", tmp_path / "work")
     monkeypatch.setattr(audit, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(audit.ua, "swap", lambda path, *a, **k: swapped.append(path.name))
-    monkeypatch.setattr(audit.ua, "rescan_navidrome", lambda: None)
     args = argparse.Namespace(skip=None, groups=None, only=None, db=None, uploads_too=False)
 
     audit.apply(root, state, args)
@@ -228,7 +226,6 @@ def test_apply_swaps_both_duplicates_of_one_studio_recording(monkeypatch, tmp_pa
     monkeypatch.setattr(audit, "WORK", tmp_path / "work")
     monkeypatch.setattr(audit, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(audit.ua, "swap", lambda path, *a, **k: swapped.append(path.name))
-    monkeypatch.setattr(audit.ua, "rescan_navidrome", lambda: None)
     args = argparse.Namespace(skip=None, groups=None, only=None, db=None, uploads_too=False)
 
     audit.apply(root, state, args)

@@ -45,12 +45,10 @@ from adder import (  # noqa: E402
     listenbrainz,
     loudness,
     lyrics,
-    navidrome,
     outside,
     playlists,
     runtime,
     similar,
-    sync,
 )
 
 # «Продолжить на другом устройстве»: сервер один на модуль, и каждый тест —
@@ -116,8 +114,6 @@ def server(tmp_path_factory):
     mp.setattr(covers, "COVERS_DIR", tmp / "covers")
     mp.setattr(lyrics, "CACHE_DIR", tmp / "lyrics")
     # Everything that would reach the network or another process at startup.
-    mp.setattr(navidrome, "configured", lambda: False)
-    mp.setattr(sync, "start", lambda: None)
     mp.setattr(handoff, "current", lambda: None)
     # Предел «60 событий плеера в минуту» — на весь сервер, а сервер здесь
     # один на модуль: события сотни тестов подряд упирались в 429 (CI плавал).

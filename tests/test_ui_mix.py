@@ -34,12 +34,10 @@ from adder import (  # noqa: E402
     library,
     listenbrainz,
     lyrics,
-    navidrome,
     outside,
     playlists,
     runtime,
     similar,
-    sync,
     transitions,
 )
 
@@ -155,8 +153,6 @@ def server(tmp_path_factory):
     mp.setattr(playlists, "HISTORY_DIR", tmp / "history")
     mp.setattr(covers, "COVERS_DIR", tmp / "covers")
     mp.setattr(lyrics, "CACHE_DIR", tmp / "lyrics")
-    mp.setattr(navidrome, "configured", lambda: False)
-    mp.setattr(sync, "start", lambda: None)
     # Предел «60 событий плеера в минуту» — на весь сервер, а сервер здесь
     # один на модуль: события сотни тестов подряд упирались в 429 (CI плавал).
     mp.setattr(app_module, "EVENTS_PER_MINUTE", 10**6)

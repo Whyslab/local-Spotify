@@ -5,7 +5,7 @@ import datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, library, navidrome, shelves, stats
+from adder import config, db, library, shelves, stats
 
 ROWS = [
     {"path": "A/a1.m4a", "artist": "Аня", "title": "Первая", "album": "X", "duration": 200.0},
@@ -26,7 +26,6 @@ ROWS = [
 def client(monkeypatch):
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True, exist_ok=True)
     library.invalidate_library_index()
     monkeypatch.setattr(library, "library_index", lambda: [dict(r) for r in ROWS])

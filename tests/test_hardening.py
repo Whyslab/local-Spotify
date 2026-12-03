@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, enrich, ingest, library, navidrome, playlists, runtime, signing
+from adder import config, covers, enrich, ingest, library, playlists, runtime, signing
 
 
 @pytest.fixture()
@@ -23,7 +23,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "TRASH_DIR", tmp_path / "trash")
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     library.invalidate_library_index()
 
@@ -591,14 +590,74 @@ def test_every_journal_message_stays_on_one_line():
     assert formatter.format(plain) == "Ок\u00a0тут"
 
 
-def test_install_leaves_navidrome_alone_when_the_service_does_not_use_it():
-    """С 24.11.2026 Navidrome выключен (пустой NAVIDROME_USER): установщик не
-    должен ставить ему настройки, перезапускать его и открывать его порт."""
+def test_install_opens_no_ports_and_leaves_navidrome_alone():
+    """С 02.12.2026 установщик не открывает порт домашней сети (снаружи — только
+    Tailscale) и не трогает Navidrome: служба им больше не пользуется."""
     install = (Path(__file__).resolve().parent.parent / "deploy" / "install.sh").read_text()
-    assert (
-        'if command -v navidrome >/dev/null && [[ -n "$(env_value NAVIDROME_USER)" ]]; then'
-        in install
-    )
-    port_rule = install.index('port 4533 proto tcp comment "Navidrome LAN"')
-    guard = install.rindex('if [[ -n "$(env_value NAVIDROME_USER)" ]]; then', 0, port_rule)
-    assert install[guard:port_rule].count("fi\n") == 0
+    code = "\n".join(line for line in install.splitlines() if not line.lstrip().startswith("#"))
+    assert "ufw allow" not in code
+    assert "navidrome" not in code.lower()
+    assert "sudo " not in code
+
+
+def test_only_this_machine_and_tailscale_get_an_answer(monkeypatch):
+    """02.12.2026: «слушать только через Tailscale» — домашней сети 403."""
+    from adder import app as app_module
+
+    monkeypatch.setattr(config, "ALLOWED_NETWORKS", config.parse_nets(""))
+    allowed = app_module.OnlyAllowedNets.allowed
+    for host in ("127.0.0.1", "::1", "100.96.179.45", "fd7a:115c:a1e0::1", "::ffff:127.0.0.1"):
+        assert allowed(host, ("127.0.0.1", 8787)), host
+    for host in ("10.0.0.36", "192.168.1.20", "8.8.8.8", "::ffff:10.0.0.36", "fe80::1", "junk"):
+        assert not allowed(host, ("0.0.0.0", 8787)), host
+    # Без адреса: сброшенное (RST) TCP-соединение — нет, unix-сокет — да.
+    assert not allowed(None, ("127.0.0.1", 8787))
+    assert allowed(None, None)
+    assert not allowed("testclient", ("127.0.0.1", 8787))
+
+
+def test_the_lan_gets_403_before_anything_else(monkeypatch):
+    import asyncio
+    import ipaddress
+
+    from adder import app as app_module
+
+    monkeypatch.setattr(config, "ALLOWED_NETWORKS", [ipaddress.ip_network("100.64.0.0/10")])
+    reached = []
+
+    async def inner(scope, receive, send):
+        reached.append(scope["path"])
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    guard = app_module.OnlyAllowedNets(inner)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/health",
+        "headers": [],
+        "client": ("10.0.0.36", 5000),
+        "server": ("10.0.0.26", 8787),
+        "query_string": b"",
+    }
+    asyncio.run(guard(scope, receive, send))
+    assert reached == [] and sent[0]["status"] == 403
+    sent.clear()
+    asyncio.run(guard(dict(scope, client=None), receive, send))
+    assert reached == [] and sent[0]["status"] == 403
+    asyncio.run(guard(dict(scope, client=("100.96.179.45", 5000)), receive, send))
+    assert reached == ["/health"]
+
+
+def test_allowed_nets_empty_is_the_default_and_junk_stops_the_start():
+    assert config.parse_nets("") == config.parse_nets(config._DEFAULT_NETS)
+    assert config.parse_nets(" * ") is None
+    for junk in ("bogus", "10.0.0.0/33", ","):
+        with pytest.raises(ValueError):
+            config.parse_nets(junk)

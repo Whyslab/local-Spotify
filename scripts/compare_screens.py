@@ -149,12 +149,10 @@ def serve(tree: Path, port: int, tmp: Path) -> None:
         listenbrainz,
         loudness,
         lyrics,
-        navidrome,
         outside,
         playlists,
         runtime,
         similar,
-        sync,
     )
 
     assert Path(runtime.__file__).is_relative_to(tree), runtime.__file__
@@ -182,8 +180,6 @@ def serve(tree: Path, port: int, tmp: Path) -> None:
     lyrics.CACHE_DIR = tmp / "lyrics"
     # Всё, что при старте или на экранах пошло бы в сеть или в другой процесс.
     stubs = [
-        (navidrome, "configured", lambda: False),
-        (sync, "start", lambda: None),
         (lyrics, "start_backfill", lambda: None),
         (lyrics, "_ask", lambda *a, **k: {}),
         (lyrics, "_search", lambda *a, **k: {}),

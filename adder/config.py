@@ -4,6 +4,7 @@ Loads environment variables from .env file and provides type-safe access
 to configuration values with sensible defaults.
 """
 
+import ipaddress
 import os
 from pathlib import Path
 
@@ -43,6 +44,27 @@ LIBRARY = Path(os.environ.get("LIBRARY_PATH") or Path.home() / "Music" / "Normal
 PORT = _positive_int("PORT", "8787")
 
 HOST = os.environ.get("HOST", "0.0.0.0")
+
+# Кому служба вообще отвечает (решение 02.12.2026: «слушать только через
+# Tailscale»). Слушает она все адреса — tailscale serve приходит с 127.0.0.1,
+# а ноутбук и телефон ходят на адрес tailnet напрямую, — поэтому домашнюю сеть
+# отсекает этот список, а не файрвол. «*» — пускать всех; пусто — как не задано.
+# Неверная запись роняет службу при старте (лучше, чем жить и отвечать 500).
+_DEFAULT_NETS = "127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48"
+
+
+def parse_nets(text: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network] | None:
+    """ALLOWED_NETS как сети; None — пускать всех. Неверная запись — ValueError."""
+    text = text.strip() or _DEFAULT_NETS
+    if text == "*":
+        return None
+    nets = [ipaddress.ip_network(p.strip(), strict=False) for p in text.split(",") if p.strip()]
+    if not nets:
+        raise ValueError(f"ALLOWED_NETS: ни одной сети в {text!r}")
+    return nets
+
+
+ALLOWED_NETWORKS = parse_nets(os.environ.get("ALLOWED_NETS", ""))
 
 MAX_WORKERS = _positive_int("MAX_WORKERS", "2")
 
@@ -108,20 +130,7 @@ TMP_TTL_HOURS = _positive_int("TMP_TTL_HOURS", "24")
 # Empty means no cookies, which is the right default for anyone not hitting it.
 COOKIES_FROM_BROWSER = os.environ.get("COOKIES_FROM_BROWSER", "").strip()
 
-# Navidrome, for the things only it can hold.
-#
-# Playlist covers live in its database -- there is nowhere else to put them
-# that a Subsonic client will read -- and a playlist whose .m3u disappears has
-# to be deleted through its API, because it does not notice the file is gone.
-# Both are optional: without credentials the service still runs, playlists
-# still work, and the Navidrome side of the work is queued until it can be
-# delivered. Losing covers is not a reason to refuse to start.
-NAVIDROME_URL = os.environ.get("NAVIDROME_URL", "http://127.0.0.1:4533").rstrip("/")
-NAVIDROME_USER = os.environ.get("NAVIDROME_USER", "").strip()
-NAVIDROME_PASSWORD = os.environ.get("NAVIDROME_PASSWORD", "")
-
-# Playlist cover uploads. 8 MB clears a phone photo comfortably, and Navidrome
-# re-encodes anyway under its own coverArtQuality setting.
+# Playlist cover uploads. 8 MB clears a phone photo comfortably.
 MAX_COVER_BYTES = _positive_int("MAX_COVER_BYTES", str(8 * 1024 * 1024))
 
 # How long the play journal is kept. A year plus a margin, so a year-on-year

@@ -1,11 +1,6 @@
 """Playlists as .m3u files in the library root.
 
-The file is the source of truth, not Navidrome's database. Navidrome will
-accept a reorder issued against a file-backed playlist through its API, but it
-does not write the .m3u, and its own watcher throws that edit away the next
-time the file's mtime changes. Rewriting the file is the only durable way to
-move a track; Navidrome mirrors the new file in about six seconds. An edit that
-did arrive through the API is picked up and written here by adder.sync.
+The file is the source of truth; the database is only a view of it.
 
 Two consequences shape this module.
 
@@ -25,6 +20,7 @@ import re
 import shutil
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -277,40 +273,22 @@ def write(name: str, paths: list[str], expected_revision: str | None) -> Playlis
         _archive(path)
         _atomic_write(path, render(paths))
         logger.info("Playlist %r written: %d entries", name, len(paths))
-        if on_disk and not paths:
-            _emptied(name)
     return read(name)
 
 
-def _emptied(name: str) -> None:
-    """Файл подборки стал пустым — Navidrome этого не увидит.
-
-    Пустой .m3u он читает, но старые треки не стирает (0.64.2, persistence/
-    playlist_repository.go: Put обновляет треки, только если список не пуст),
-    а править треки подборки из файла не даёт. Так 19.11.2026 опустошённые
-    «Клипы» остались в Navidrome с 9 треками, и adder.sync вписал их обратно.
-    Очистить можно, только удалив подборку там; файл она прочтёт заново, когда
-    в нём что-то появится. Сама запись уже сделана — сбой здесь не ошибка.
-    """
-    from . import navidrome
-
-    if not navidrome.configured():
-        return
-    try:
-        navidrome.enqueue("clear", name)
-    except Exception:
-        logger.exception("Navidrome: очистка подборки %r не поставлена в очередь", name)
+def _path_key(path: str) -> str:
+    """A path as .m3u lines are compared with files: case and Unicode form aside."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def _same_track(line: str, old_path: str) -> bool:
-    """Does this .m3u line name ``old_path``, the way Navidrome reads it?
+    """Does this .m3u line name ``old_path``?
 
-    Navidrome matches lines to files ignoring case and Unicode form (see
-    sync._path_key), so "OLD.m4a" in a playlist is old.m4a. Unless a file of
-    exactly that name exists apart from it: then the line is that other track.
+    Lines match files ignoring case and Unicode form (``_path_key``), so
+    "OLD.m4a" in a playlist is old.m4a — a playlist written on a Mac or by hand
+    spells it so. Unless a file of exactly that name exists apart from it: then
+    the line is that other track.
     """
-    from .sync import _path_key
-
     if line == old_path:
         return True
     if _path_key(line) != _path_key(old_path):
@@ -401,8 +379,6 @@ def _rewrite_everywhere(old_path: str, new_path: str | None) -> int:
                     continue
                 _archive(path)
                 _atomic_write(path, render(rewritten))
-            if paths and not rewritten:
-                _emptied(name)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Playlist %r: правка строки %s не записана: %s", name, old_path, exc)
             continue
@@ -447,12 +423,7 @@ def create(name: str, paths: list[str] | None = None) -> Playlist:
 
 
 def rename(name: str, new_name: str) -> Playlist:
-    """Rename the file. The caller is responsible for Navidrome's side of it.
-
-    Navidrome treats the new file as a new playlist and leaves the old one
-    behind, so renaming is a file move plus a delete against its API plus a
-    re-upload of the cover -- see adder.navidrome.
-    """
+    """Rename the file. The caller moves the cover and the deck."""
     source, target = playlist_path(name), playlist_path(new_name)
     if not source.is_file():
         raise HTTPException(status_code=404, detail="Playlist not found")

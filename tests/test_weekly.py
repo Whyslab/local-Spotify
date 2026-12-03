@@ -259,10 +259,9 @@ def test_home_gives_the_selection_and_asks_for_its_first_tracks(deezer, monkeypa
     from fastapi.testclient import TestClient
 
     from adder import app as app_module
-    from adder import config, library, navidrome, shelves
+    from adder import config, library, shelves
 
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     monkeypatch.setattr(library, "library_index", lambda: LIBRARY)
     # «Похоже на любимое» спрашивает Deezer — здесь не про неё.
     monkeypatch.setattr(shelves, "discover", lambda rows, seed=None: {"tracks": [], "based_on": []})

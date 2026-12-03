@@ -32,7 +32,6 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(upgrade, "LOCK", tmp_path / "data" / "lock")
     # Everything under DATA, or a test run touches the real upgrade's folder.
     monkeypatch.setattr(upgrade, "DRY_STATE", tmp_path / "data" / "state-dry-run.json")
-    monkeypatch.setattr(upgrade, "RESCAN_PENDING", tmp_path / "data" / "rescan-pending")
     root = tmp_path / "library"
     (root / "Artist" / "Singles").mkdir(parents=True)
     return root
@@ -406,21 +405,8 @@ def test_the_same_recording_matches_and_others_do_not(tmp_path):
     assert overall < upgrade.MIN_CORRELATION
 
 
-def test_a_failed_navidrome_scan_does_not_leak_the_credential(monkeypatch):
-    from adder import config, navidrome
-
-    monkeypatch.setattr(config, "NAVIDROME_URL", "http://127.0.0.1:9")
-    monkeypatch.setattr(config, "NAVIDROME_USER", "someone")
-    monkeypatch.setattr(config, "NAVIDROME_PASSWORD", "secret")
-    with pytest.raises(navidrome.NavidromeUnavailable) as excinfo:
-        navidrome.full_scan()
-    text = str(excinfo.value)
-    assert "t=" not in text and "s=" not in text and "someone" not in text
-    assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
-
-
 def test_no_path_under_data_is_left_unpatched(dirs):
-    for name in ("DATA", "BACKUP", "STATE", "DRY_STATE", "WORK", "LOCK", "RESCAN_PENDING"):
+    for name in ("DATA", "BACKUP", "STATE", "DRY_STATE", "WORK", "LOCK"):
         assert str(getattr(upgrade, name)).startswith(str(dirs.parent)), name
 
 

@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from adder import config, covers, library, navidrome, playlists, runtime
+from adder import config, covers, library, playlists, runtime
 
 PNG = (
     b"\x89PNG\r\n\x1a\n"
@@ -106,7 +106,6 @@ def client(temp_env, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
     monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(runtime, "TMP_DIR", tmp_path / "tmp")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
 
     from adder import app as app_module
 

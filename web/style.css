@@ -1995,11 +1995,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
        надо заметить, не вчитываясь. */
     .rail-job.is-error b { color: var(--danger); }
 
-    .rail-jobs {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
     /* The slow numbers. They move about once a day and belong at the bottom of
        the rail, not in a panel that asks to be read. */
     .rail-foot {

@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, db, library, navidrome, outside, playlists, runtime, shuffle
+from adder import config, covers, db, library, outside, playlists, runtime, shuffle
 
 
 def track(path, artist, tempo=None, energy=0.5, rank=None, affinity=0.0):
@@ -483,7 +483,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "TRASH_DIR", tmp_path / "trash")
     monkeypatch.setattr(playlists, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(covers, "COVERS_DIR", tmp_path / "covers")
-    monkeypatch.setattr(navidrome, "configured", lambda: False)
     config.LIBRARY.mkdir(parents=True)
     monkeypatch.setattr(
         library,

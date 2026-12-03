@@ -900,7 +900,7 @@ async function health() {
         /* The living numbers, which move while you watch: what is downloading
          * and what is waiting to reach the phone. Kept apart from the counts
          * above, which change about once a day. */
-        renderRailQueue(data.active_tasks, data.navidrome_pending);
+        renderRailQueue(data.active_tasks);
         downloadsActive = (data.active_tasks || []).length > 0 || (data.queue_size || 0) > 0;
 
         box.replaceChildren();
@@ -1182,7 +1182,7 @@ const TASK_STAGE = {
     done: "готово",
 };
 
-function renderRailQueue(tasks, pending) {
+function renderRailQueue(tasks) {
     const box = document.getElementById("railWork");
     if (!box) return;
     box.replaceChildren();
@@ -1200,15 +1200,6 @@ function renderRailQueue(tasks, pending) {
 
         row.append(what, stage);
         box.appendChild(row);
-    }
-
-    /* Строка про Navidrome — не про загрузки, но про то же ожидание: сколько
-       готовых треков ещё не доехало до телефона. */
-    if (pending) {
-        const wait = document.createElement("div");
-        wait.className = "rail-jobs";
-        wait.textContent = pending + " ждёт Navidrome";
-        box.appendChild(wait);
     }
 
 }
