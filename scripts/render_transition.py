@@ -33,6 +33,8 @@
 3. «cut»: голос у B сразу или темпы далеко. Первый удар B ложится на удар A
    (последний — при голосе сразу, иначе за четыре удара до конца A); затакт B
    звучит поверх A; басы меняются на первом ударе B, A уходит за удар.
+   Темпы далеко — A уходит «эхом»: повторы его последнего удара в темпе A,
+   каждый тише и темнее, до конца стыка (версия 5, 02.12.2026).
 
 Тихое начало B. Если в переходе остаётся провал (громкость ниже 3 с до и
 после глубже 6 дБ) и начало B тихое, связка сводится второй раз: B входит
@@ -83,7 +85,9 @@ if TYPE_CHECKING:
 # 3 — переход до затухания A, деление на басы и верх без щелчка, длинное
 #     наложение под вступление B, подстройка растяжки по звуку, громкость
 #     суммы (23.11.2026)
-VERSION = 4
+# 4 — пропуск тихого начала B, проверка ударов после растяжки (23.11.2026)
+# 5 — «эхо-уход» A при далёких темпах (02.12.2026)
+VERSION = 5
 SR = 48000
 LEAD = 4.0  # с чистого A в начале связки
 TAIL = 10.0  # с чистого B в конце связки: плееру — время подвести B
@@ -99,7 +103,13 @@ BLEND_BEATS = (32, 16, 8, 4)
 BLEND_MAX = 20.0  # с: наложение не дольше
 INTRO_MAX = 12.0  # с: A поверх вступления B не дольше
 FADE_DB = 6.0  # A «затихает сам», когда тише своей обычной громкости на столько
-FADE_KEEP_MAX = 20.0  # с: затухания A отбрасывается не больше
+FADE_KEEP_MAX = 20.0  # с: затухания A отбрасывается не больше (12 проверено 02.12.2026 на
+# стенде из 150 пар: +2 щелчка, всплеск и «галоп» — связка снова лезет в затухание A)
+ECHO_GAIN = 0.35  # первый повтор эха A при далёких темпах (−9 дБ от сухого A)
+ECHO_FEEDBACK = 0.5  # каждый следующий повтор тише вдвое
+ECHO_REPEATS = 4  # больше в стык из 4 ударов не помещается; 3-й уже ниже −27 дБ
+ECHO_EDGE = 0.005  # с: края повторяемого удара сглажены — без тиканья на склейках
+ECHO_TOP = 5000.0  # Гц: срез первого повтора; дальше каждый темнее
 SOFT_DB = 10.0  # дБ: начало B до входа в силу тише обычного на столько — «тихое»
 HOLE_DB = 6.0  # дБ: провал в связке глубже — пробуется пропуск тихого начала B
 SKIP_KEEP = 4  # ударов B тихого начала остаётся хотя бы (сверх того, что под A)
@@ -452,6 +462,30 @@ def step_at(n: int, at: int, width: int) -> np.ndarray:
     return (0.5 - 0.5 * np.cos(np.pi * x))[:, None].astype(np.float32)
 
 
+def echo_tail(x: np.ndarray, delay: int, start: int, stop: int) -> np.ndarray:
+    """Эхо x: повторы через delay отсчётов, каждый тише (ECHO_FEEDBACK) и
+    темнее. Звучит только с start и уходит к нулю к stop (дальше в связке —
+    чистый B, по нему плеер стыкуется)."""
+    import numpy as np
+    from scipy.signal import butter, sosfilt
+
+    n = len(x)
+    out = np.zeros_like(x)
+    if delay <= 0 or stop <= start:
+        return out
+    for k in range(1, ECHO_REPEATS + 1):
+        shift = k * delay
+        if shift >= stop:
+            break
+        top = max(800.0, ECHO_TOP / k)
+        sos = butter(2, top, btype="low", fs=SR, output="sos")
+        part = sosfilt(sos, x[: n - shift], axis=0)
+        out[shift:] += part * (ECHO_GAIN * ECHO_FEEDBACK ** (k - 1))
+    env = np.zeros(n, dtype=np.float32)
+    env[start:stop] = 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, stop - start))
+    return (out * env[:, None]).astype(np.float32)
+
+
 def local_dip(bridge: np.ndarray, lead_i: int, solo_i: int) -> float:
     """Провал в переходе (дБ): самое тихое место наложения (громкость по
     0,4 с, сглаженная за 1 с) ниже 3 с чистого A до него и 3 с чистого B после
@@ -708,6 +742,7 @@ def _render(
 
     case = decision["case"]
     seam = None
+    echo_from: int | None = None  # первый удар B: отсюда сухой A уходит в эхо
     b_stretched = False
     if case == "intro":
         fade = decision["fade"]
@@ -857,6 +892,12 @@ def _render(
         f0 = min(b_at, max(0, entry_i - int(round(beat * SR))))
         stop = entry_i + int(round(beat * SR * (0.5 if factor == 1.0 else 2.0)))
         stop = min(n, max(stop, f0 + int(0.05 * SR)))
+        # Только если темпы правда далеко и у A ровная сетка: «tempo» бывает и
+        # при мало найденных ударах, и тогда задержка в выдуманном темпе
+        # повторяла бы случайный кусок — «заикание» (рецензия 03.12.2026).
+        if decision.get("reason") == "tempo" and abs(decision["off"]) > MAX_STRETCH and grid_a:
+            echo_from = entry_i
+            decision["echo"] = True
         curve = np.clip((np.arange(n, dtype=np.float32)[:, None] - f0) / max(1, stop - f0), 0, 1)
         gain_a = np.cos(curve * np.pi / 2)
         # Басы меняются на первом ударе B: у A уходят, у B входят — за четверть удара.
@@ -899,6 +940,23 @@ def _render(
     if gain_a_low is None:  # «intro»: басы A — с его верхом
         gain_a_low = gain_a * low_shape
     part_a = a_hi * gain_a + a_lo * gain_a_low
+    if echo_from is not None:
+        # «Эхо-уход» (как у диджеев при несовместимых темпах): сухой A уходит
+        # на первом ударе B, а его повторы в темпе A тихо и всё темнее
+        # дотягиваются до конца стыка — без обрыва и без двух сеток ударов
+        # в полную силу (жалоба 02.12.2026: «резко», «каша, не в такт»).
+        # В эхо — только последний удар сухого A: всё, что раньше, сложилось бы
+        # из повторов почти в полную громкость поверх B.
+        beat_n = int(round(beat * SR))
+        # Сухой верх A, а не уже затухающий: из затухающего эхо выходило на
+        # 20 дБ тише A — на слух его почти не было (стенд 02.12.2026).
+        # Края окна сглажены: прямоугольное давало ступеньку на каждой склейке
+        # повторов (+18 дБ тиканья над самим эхом на сплошном синтезаторе).
+        edge = max(1, int(ECHO_EDGE * SR))
+        last = step_at(len(part_a), echo_from - beat_n + edge, edge) * (
+            1 - step_at(len(part_a), echo_from, edge)
+        )
+        part_a = part_a + echo_tail(a_hi * last, beat_n, echo_from, len(part_a))
     level = level_match((part_a + part_b).astype(np.float32), before, after)
     part_a, part_b = (part_a * level).astype(np.float32), (part_b * level).astype(np.float32)
     mixed = part_a + part_b
@@ -943,6 +1001,7 @@ def _render(
         # Почему так: доля ударов на сетке у A и B (верить ей — от GRID_OK).
         "grid": [round(on_a, 2), round(on_b, 2)],
         "reason": decision.get("reason"),
+        "echo": bool(decision.get("echo")),
     }
     if "lock" in decision:
         plan["lock"] = decision["lock"]

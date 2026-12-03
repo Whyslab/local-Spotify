@@ -452,3 +452,41 @@ def test_a_quiet_start_covered_by_a_long_overlap_is_kept(tracks):
     """Где длинное наложение и так накрывает тихое начало, пропускать нечего."""
     _, plan = render(tracks, "a120", "b123_soft")
     assert plan["b_skip"] == 0, plan
+
+
+# ---------------- 02.12.2026: «эхо-уход» A при далёких темпах ----------------
+
+
+def test_far_tempos_echo_out_a_then_b_alone(tracks):
+    """Жалоба «резко»: при далёких темпах A не обрывается на первом ударе B, а
+    уходит повторами в своём темпе — каждый тише, и к концу стыка их нет."""
+    parts = {}
+    _, plan = render(tracks, "a120", "b150", parts=parts)
+    assert plan["case"] == "cut" and plan["reason"] == "tempo"
+    assert plan["echo"] is True
+    top = parts["a"] - rt.low_band(parts["a"])
+    half = int(0.25 * SR)  # полудоля при 120
+    entry = len(top) - 8 * half  # первый удар B — за 4 удара до конца стыка
+
+    def db(lo, hi):
+        return 20 * np.log10(float(np.sqrt(np.mean(top[lo:hi] ** 2))) + 1e-12)
+
+    dry = db(max(0, entry - 2 * half), entry)  # стык бывает на пару отсчётов короче
+    after = [db(entry + k * half, entry + (k + 1) * half) for k in range(1, 6)]
+    assert -15 < after[0] - dry < -3, (dry, after)  # эхо слышно, но тише A
+    assert after[0] > -60
+    assert all(b <= a + 1.0 for a, b in zip(after, after[1:], strict=False)), after
+    assert float(np.abs(parts["a"][-int(0.01 * SR) :]).max()) < 1e-4
+
+
+def test_no_echo_without_a_beat_grid_or_in_close_tempo(tracks):
+    """Без найденных ударов темп выдуман — эхо повторяло бы случайный кусок."""
+
+    def no_beats(x, prior):
+        return 0.0, np.array([])
+
+    job = {"a": str(tracks["a120"]), "b": str(tracks["b150"]), "tempo_a": None, "tempo_b": None}
+    _, plan = rt.render(job, beats_hook=no_beats)
+    assert plan["echo"] is False
+    _, plan = render(tracks, "a120", "b123")
+    assert plan["echo"] is False
