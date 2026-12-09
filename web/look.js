@@ -106,8 +106,19 @@ function colorOf(url) {
 }
 
 /* player.js сообщает, что обложка играющего трека загрузилась (или что её нет). */
+let nowArtUrl = null;            // обложка играющего трека (600 px), для «крупно»
+let nowArtPath = null;           // …и чья она: nowRequested меняется раньше, чем приходит картинка
+
 document.addEventListener("nowcover", (event) => {
     const url = event.detail && event.detail.url;
+    nowArtUrl = url || null;
+    /* player.js шлёт событие, только когда картинка пришла для nowRequested. */
+    nowArtPath = url && typeof nowRequested === "string" ? nowRequested : null;
+    /* Окно открыто с обложки плеера, а трек сменился — показать новую. */
+    if (coverZoomFromPlayer) {
+        if (url) zoomNowCover();
+        else closeCoverZoom();
+    }
     const art = document.getElementById("playerArt");
     if (art) {
         art.style.backgroundImage = url ? `url("${url}")` : "";
@@ -140,6 +151,8 @@ function expandPlayer(from) {
      * обложка (и кнопки текста и очереди). */
     if (WIDE.matches && from === "track") return;
     const app = document.querySelector(".app");
+    /* Плеер уже раскрыт: обложка в нём открывает себя крупно. */
+    if (app && sheetOpen() && from === "art") { zoomNowCover(); return; }
     if (!app || sheetOpen() || document.getElementById("player").hidden) return;
     app.classList.add("player-open");
     document.documentElement.classList.add("sheet-lock");
@@ -168,15 +181,154 @@ function setModal(on) {
         bar.setAttribute("role", "dialog");
         bar.setAttribute("aria-modal", "true");
         bar.setAttribute("aria-label", "Сейчас играет");
-        /* Обложка в раскрытом плеере — картинка, а не кнопка. */
-        art.tabIndex = -1;
+        /* Обложка в раскрытом плеере открывает себя крупно. */
+        art.setAttribute("aria-label", "Обложка крупно");
+        art.title = "Обложка крупно";
     } else {
         bar.removeAttribute("role");
         bar.removeAttribute("aria-modal");
         bar.removeAttribute("aria-label");
-        art.removeAttribute("tabindex");
+        art.setAttribute("aria-label", "Открыть плеер");
+        art.title = "Открыть плеер";
     }
 }
+
+/* ---------------- Обложка крупно ----------------
+ *
+ * Сразу показываем то, что уже есть на экране (миниатюра 600 px), и тут же
+ * просим у службы картинку из файла как есть (size=0): она чётче, а пока
+ * идёт, окно не пустое. Нет её (трек не из фонотеки, сбой, нет сети) —
+ * остаётся миниатюра. Свою ссылку на полную картинку отпускаем, когда она
+ * больше не показана; чужие (миниатюры player.js и app.js) не трогаем. */
+let coverZoomTicket = 0;
+let coverZoomBlob = null;        // своя ссылка на полную картинку
+let coverZoomFetch = null;       // AbortController загрузки полной
+let coverZoomFromPlayer = false; // открыто с обложки плеера: следует за треком
+let coverZoomOpenedAt = 0;
+
+function dropCoverZoomBlob(img) {
+    if (!coverZoomBlob) return;
+    const url = coverZoomBlob;
+    coverZoomBlob = null;
+    /* Отпускаем после того, как картинка ушла с экрана. */
+    setTimeout(() => {
+        if (img.getAttribute("src") === url) img.removeAttribute("src");
+        URL.revokeObjectURL(url);
+    }, 400);
+}
+
+function showCoverZoom(previewUrl, path, label) {
+    const dialog = document.getElementById("coverDialog");
+    const img = document.getElementById("coverDialogImg");
+    const ticket = ++coverZoomTicket;
+    if (coverZoomFetch) coverZoomFetch.abort();
+    coverZoomFetch = null;
+    const old = coverZoomBlob;
+    img.src = previewUrl;
+    if (old) { coverZoomBlob = old; dropCoverZoomBlob(img); }
+    img.alt = label ? "Обложка: " + label : "Обложка";
+    dialog.setAttribute("aria-label", img.alt);
+    if (!path) return;
+    const controller = new AbortController();
+    coverZoomFetch = controller;
+    fetch("/api/cover?path=" + encodeURIComponent(path) + "&size=0",
+        { headers: headers(), signal: controller.signal })
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => {
+            if (!blob || ticket !== coverZoomTicket || !dialog.open) return;
+            const url = URL.createObjectURL(blob);
+            /* Подменяем, только когда полная уже декодирована: иначе мигнёт. */
+            const probe = new Image();
+            probe.onload = () => {
+                if (ticket !== coverZoomTicket || !dialog.open) { URL.revokeObjectURL(url); return; }
+                img.src = url;
+                coverZoomBlob = url;
+            };
+            probe.onerror = () => URL.revokeObjectURL(url);
+            probe.src = url;
+        })
+        .catch(() => { /* отменили или сбой — остаётся миниатюра */ });
+}
+
+function openCoverZoom(previewUrl, path, label, fromPlayer = false) {
+    const dialog = document.getElementById("coverDialog");
+    if (!dialog || !previewUrl) return;
+    coverZoomFromPlayer = fromPlayer;
+    if (!dialog.open) {
+        dialog.removeAttribute("data-closing");
+        coverZoomOpenedAt = performance.now();
+        dialog.showModal();
+    }
+    showCoverZoom(previewUrl, path, label);
+}
+
+function zoomNowCover() {
+    const art = document.getElementById("playerArt");
+    if (!nowArtUrl || (art && art.classList.contains("is-empty"))) return;
+    const title = document.getElementById("playerTitle");
+    openCoverZoom(nowArtUrl, nowArtPath, title ? title.textContent.trim() : "", true);
+}
+
+/* Плавный уход там, где браузер не умеет анимировать выход из верхнего слоя
+ * (Firefox, Safari): сначала data-closing и переход, потом close(). */
+let coverDisplayTransition;
+function canTransitionDisplay() {
+    if (coverDisplayTransition !== undefined) return coverDisplayTransition;
+    if (!window.CSS || !CSS.supports || !CSS.supports("transition-behavior", "allow-discrete") || !document.body) {
+        coverDisplayTransition = false;
+        return false;
+    }
+    const probe = document.createElement("div");
+    probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+    document.body.appendChild(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = "none";
+    coverDisplayTransition = getComputedStyle(probe).display === "block";
+    probe.remove();
+    return coverDisplayTransition;
+}
+
+async function closeCoverZoom() {
+    const dialog = document.getElementById("coverDialog");
+    if (!dialog || !dialog.open) return;
+    coverZoomFromPlayer = false;
+    if (!(CSS.supports("overlay", "auto") && canTransitionDisplay())) {
+        if (dialog.hasAttribute("data-closing")) return;
+        dialog.setAttribute("data-closing", "");
+        const animations = dialog.getAnimations({ subtree: true });
+        if (animations.length) {
+            await Promise.race([
+                Promise.allSettled(animations.map((a) => a.finished)),
+                new Promise((r) => setTimeout(r, 600)),
+            ]);
+        }
+        if (!dialog.hasAttribute("data-closing")) return;
+        dialog.removeAttribute("data-closing");
+    }
+    dialog.close();
+}
+
+(function coverDialog() {
+    const dialog = document.getElementById("coverDialog");
+    if (!dialog) return;
+    /* Нажатие куда угодно — и мимо, и по самой картинке — закрывает. Так
+     * и в Safari, где closedby="any" не понимают. Второе нажатие двойного
+     * (первое открыло окно) — не закрытие. */
+    dialog.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (performance.now() - coverZoomOpenedAt < 350) return;
+        closeCoverZoom();
+    });
+    /* Esc и «назад» — через тот же плавный уход. */
+    dialog.addEventListener("cancel", (e) => { e.preventDefault(); closeCoverZoom(); });
+    dialog.addEventListener("close", () => {
+        coverZoomTicket += 1;
+        coverZoomFromPlayer = false;
+        if (coverZoomFetch) coverZoomFetch.abort();
+        coverZoomFetch = null;
+        dropCoverZoomBlob(document.getElementById("coverDialogImg"));
+    });
+})();
 
 function collapsePlayer(fromHistory) {
     const app = document.querySelector(".app");

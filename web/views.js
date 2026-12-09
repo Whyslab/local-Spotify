@@ -1039,7 +1039,7 @@ function openLibraryShuffle(anchor) {
 
 /* ---------------- Коллекция: альбом, настроение ---------------- */
 
-function collectionHead({ coverEl, title, subtitle, onSubtitle, meta, tracks, plain, smart, noteId }) {
+function collectionHead({ coverEl, title, subtitle, onSubtitle, meta, tracks, plain, smart, noteId, onCover }) {
     const sub = subtitle ? button("o-col-sub", onSubtitle || null, document.createTextNode(subtitle)) : null;
     if (sub && !onSubtitle) sub.disabled = true;
     const shuffle = capsule("Перемешать", "shuffle", () => openShuffleChoice(shuffle, plain, smart));
@@ -1047,12 +1047,28 @@ function collectionHead({ coverEl, title, subtitle, onSubtitle, meta, tracks, pl
     const note = el("p", "note");
     if (noteId) note.id = noteId;
     return el("header", "o-col-head", "",
-        el("div", "o-col-art", "", coverEl),
+        onCover ? zoomableArt(coverEl, onCover) : el("div", "o-col-art", "", coverEl),
         el("h1", "o-col-title", title),
         sub,
         el("p", "o-col-meta", meta),
         el("div", "o-actions is-center", "", capsule("Слушать", "play", () => playQueue(tracks, 0, "manual")), shuffle),
         note);
+}
+
+/* Обложка, которую можно открыть крупно (страница альбома и сингла). */
+function zoomableArt(coverEl, onCover) {
+    const b = button("o-col-art is-zoomable", onCover, coverEl);
+    b.setAttribute("aria-label", "Обложка крупно");
+    b.title = "Обложка крупно";
+    return b;
+}
+
+/* Картинка уже в окне — её и показываем сразу; полную просит openCoverZoom.
+ * Обложки нет (буква-заглушка) — открывать нечего. */
+function zoomAlbumCover(coverEl, path, label) {
+    const img = coverEl.querySelector("img");
+    if (!img || !img.src || typeof openCoverZoom !== "function") return;
+    openCoverZoom(img.src, path, label);
 }
 
 function totalMeta(tracks) {
@@ -1097,10 +1113,12 @@ document.addEventListener("click", (e) => {
 
 function showAlbum(group) {
     const body = document.getElementById("albumBody");
+    const coverEl = labCover(group.tracks[0].path, 600, group.artist);
     put(body,
         backBar("Назад", "viewLibrary"),
         collectionHead({
-            coverEl: labCover(group.tracks[0].path, 600, group.artist),
+            coverEl,
+            onCover: () => zoomAlbumCover(coverEl, group.tracks[0].path, group.album),
             title: group.album,
             subtitle: group.artist,
             onSubtitle: () => openArtistPage(mainArtist({ albumartist: group.artist })),

@@ -3461,3 +3461,94 @@ kbd {
     font: inherit; font-weight: 650; cursor: pointer;
 }
 .wrapped-banner-close { min-width: 40px; min-height: 40px; color: #fff; font-size: 22px; background: transparent; border: 0; cursor: pointer; }
+
+/* ---------- Обложка крупно (look.js, openCoverZoom) ---------- */
+/* Обложка альбома — кнопка, но выглядит как раньше. */
+.o-col-art.is-zoomable {
+    display: block;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    border-radius: 10px;
+    cursor: zoom-in;
+}
+.o-col-art.is-zoomable:focus-visible { outline-offset: 4px; }
+.o-col-art.is-zoomable:not(:has(img)) { cursor: default; }
+.app.player-open .player-art:not(.is-empty) { cursor: zoom-in; }
+
+.cover-dialog {
+    /* Сама картинка и крестик; фон — затемнение под окном. */
+    margin: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
+    max-width: none;
+    max-height: none;
+    cursor: zoom-out;
+    opacity: 0;
+    /* Без transform у самого окна: иначе крестик (position: fixed) считался
+       бы от окна и ложился на угол обложки. Увеличивается картинка. */
+    transition-property: opacity, display, overlay;
+    transition-duration: .28s;
+    transition-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1);
+    transition-behavior: allow-discrete;
+}
+.cover-dialog-img {
+    display: block;
+    /* Квадрат во весь меньший край окна, но не больше 1000 px: полная
+       картинка из файла чаще всего 1000–1400 px. */
+    width: min(92vw, 86vh, 1000px);
+    width: min(92vw, 86dvh, 1000px);
+    height: auto;
+    max-height: 86vh;
+    max-height: 86dvh;
+    object-fit: contain;
+    border-radius: 14px;
+    box-shadow: 0 30px 80px rgb(0 0 0 / 0.6);
+    user-select: none;
+    -webkit-user-drag: none;
+    transition: transform .28s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.cover-dialog-close {
+    position: fixed;
+    top: max(12px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.14);
+    color: #fff;
+}
+.cover-dialog-close:hover { background: rgb(255 255 255 / 0.24); }
+.cover-dialog::backdrop {
+    background-color: rgb(0 0 0 / 0);
+    backdrop-filter: blur(0);
+    transition-property: background-color, backdrop-filter, display, overlay;
+    transition-duration: .28s;
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+}
+.cover-dialog:modal { overscroll-behavior: contain; }
+.cover-dialog[open]:where(:not([data-closing])) {
+    opacity: 1;
+    @starting-style { opacity: 0; }
+    &::backdrop {
+        background-color: rgb(0 0 0 / 0.82);
+        backdrop-filter: blur(14px);
+        @starting-style { background-color: rgb(0 0 0 / 0); backdrop-filter: blur(0); }
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .cover-dialog .cover-dialog-img { transform: scale(0.92); }
+    .cover-dialog[open]:where(:not([data-closing])) .cover-dialog-img {
+        transform: scale(1);
+        @starting-style { transform: scale(0.92); }
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .cover-dialog, .cover-dialog::backdrop { transition-duration: .1s; }
+}

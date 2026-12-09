@@ -700,6 +700,16 @@
   </button>
 </div>
 
+<!-- Обложка крупно (look.js, openCoverZoom): нажатие на обложку в раскрытом
+     плеере и на странице альбома или сингла. Закрывает нажатие куда угодно,
+     Esc, «назад» на телефоне и крестик. -->
+<dialog id="coverDialog" class="cover-dialog" closedby="any" aria-label="Обложка">
+  <img id="coverDialogImg" class="cover-dialog-img" alt="" decoding="async">
+  <button class="icon-button cover-dialog-close" type="button" aria-label="Закрыть обложку" autofocus>
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+  </button>
+</dialog>
+
 <!-- Горячие клавиши: «?» на ноутбуке (player.js, HOTKEYS). Esc закрывает сам <dialog>. -->
 <dialog id="keysDialog" class="keys-dialog" aria-labelledby="keysTitle">
   <div class="keys-head">

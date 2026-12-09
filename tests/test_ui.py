@@ -3327,6 +3327,111 @@ def test_escape_closes_a_menu_in_the_big_player_but_not_the_player(page):
     assert not page.evaluate("document.querySelector('.app').classList.contains('player-open')")
 
 
+# --- Обложка крупно (09.12.2026): раскрытый плеер, альбом и сингл ----------
+
+
+def _cover_dialog(page):
+    return page.evaluate(
+        "(() => { const d = document.getElementById('coverDialog');"
+        " const i = document.getElementById('coverDialogImg');"
+        " return {open: d.open, natural: i.naturalWidth, alt: i.alt}; })()"
+    )
+
+
+@contextlib.contextmanager
+def _track_with_cover(server, tmp_path):
+    """Трек с обложкой 1000×1000 — на время теста (у общих её нет)."""
+    picture = tmp_path / "cover.jpg"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=teal:s=1000x1000",
+         "-frames:v", "1", str(picture)],
+        check=True,
+    )  # fmt: skip
+    rel = "Обложка/Singles/Крупно.opus"
+    _track(server["root"], rel, "Обложка", "Крупно", 12, gain=None)
+    ingest.write_tags(
+        server["root"] / rel,
+        enrich.TrackInfo(album="Крупно", artists=["Обложка"]),
+        "Крупно",
+        picture.read_bytes(),
+        "jpeg",
+    )
+    library.invalidate_library_index()
+    try:
+        yield
+    finally:
+        (server["root"] / rel).unlink()
+        library.invalidate_library_index()
+
+
+def test_the_cover_opens_large_in_the_big_player(page, server, tmp_path):
+    with _track_with_cover(server, tmp_path):
+        page.set_viewport_size({"width": 390, "height": 844})
+        open_library(page)
+        row_action(page, "Крупно", "Играть")
+        page.wait_for_function("!player.audio.paused")
+        page.wait_for_function("!!nowArtUrl")
+        # В свёрнутом плеере обложка раскрывает плеер, а не окно.
+        page.locator("#playerArt").click()
+        page.wait_for_function("document.querySelector('.app').classList.contains('player-open')")
+        page.wait_for_timeout(700)  # выезд плеера
+        assert _cover_dialog(page)["open"] is False
+        # В раскрытом — открывает её крупно, а миниатюру 600 px сменяет картинка из файла.
+        page.locator("#playerArt").click()
+        page.wait_for_function("document.getElementById('coverDialog').open")
+        page.wait_for_function("document.getElementById('coverDialogImg').naturalWidth === 1000")
+        assert _cover_dialog(page)["alt"] == "Обложка: Крупно"
+        # Esc закрывает окно, но не плеер.
+        page.keyboard.press("Escape")
+        page.wait_for_function("!document.getElementById('coverDialog').open")
+        assert page.evaluate("document.querySelector('.app').classList.contains('player-open')")
+        # Нажатие по самой картинке тоже закрывает.
+        page.locator("#playerArt").click()
+        page.wait_for_function("document.getElementById('coverDialog').open")
+        page.wait_for_timeout(400)  # нажатие сразу после открытия — второе из двойного
+        page.locator("#coverDialogImg").click()
+        page.wait_for_function("!document.getElementById('coverDialog').open")
+        # Трек сменился при открытом окне: у следующего обложки нет — окно уходит,
+        # а не показывает чужую.
+        page.locator("#playerArt").click()
+        page.wait_for_function("document.getElementById('coverDialog').open")
+        page.evaluate("nextTrack()")
+        page.wait_for_function("!document.getElementById('coverDialog').open")
+
+
+def test_an_album_or_single_cover_opens_large(page, server, tmp_path):
+    with _track_with_cover(server, tmp_path):
+        page.evaluate("labTracks = null")
+        page.evaluate(
+            "labIndex().then(rows => openAlbumPage(groupIntoAlbums(rows).find(g => g.album === 'Крупно')))"
+        )
+        page.wait_for_selector("#viewAlbum:not([hidden]) .o-col-art.is-zoomable img")
+        # Двойное нажатие открывает, а не открывает и тут же закрывает.
+        page.locator("#viewAlbum .o-col-art.is-zoomable").dblclick()
+        page.wait_for_timeout(500)
+        assert _cover_dialog(page)["open"] is True
+        page.wait_for_function("document.getElementById('coverDialogImg').naturalWidth === 1000")
+        # Крестик — цель не меньше 44 px, в углу экрана, а не на картинке.
+        close = page.locator(".cover-dialog-close").bounding_box()
+        picture = page.locator("#coverDialogImg").bounding_box()
+        assert close["width"] >= 44 and close["height"] >= 44
+        assert (
+            close["y"] + close["height"] <= picture["y"]
+            or close["x"] >= picture["x"] + picture["width"]
+        )
+        page.locator(".cover-dialog-close").click()
+        page.wait_for_function("!document.getElementById('coverDialog').open")
+
+    # У сингла без обложки (буква-заглушка) открывать нечего. Общие треки —
+    # без обложек; названия альбомов меняют другие тесты, поэтому любой.
+    page.evaluate("labTracks = null")
+    page.evaluate("labIndex().then(rows => openAlbumPage(groupIntoAlbums(rows)[0]))")
+    page.wait_for_selector("#viewAlbum:not([hidden]) .o-col-art.is-zoomable")
+    page.locator("#viewAlbum .o-col-art.is-zoomable").click()
+    page.wait_for_timeout(300)
+    assert _cover_dialog(page)["open"] is False
+
+
 def test_the_cover_colour_can_be_switched_off(page):
     page.evaluate("switchView('viewService')")
     switch = page.locator("#coverTintSwitch")
