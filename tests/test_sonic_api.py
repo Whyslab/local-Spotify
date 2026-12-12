@@ -100,13 +100,24 @@ def test_the_setting_brings_the_old_engine_back(client):
         "outside_mix": "off",
         "smart_engine": "sonic",
         "shelf_playlists": False,
+        "library_mix": True,
     }
     r = client.put("/api/settings", json={"smart_engine": "classic"})
-    assert r.json() == {"outside_mix": "off", "smart_engine": "classic", "shelf_playlists": False}
+    assert r.json() == {
+        "outside_mix": "off",
+        "smart_engine": "classic",
+        "shelf_playlists": False,
+        "library_mix": True,
+    }
     assert client.get("/api/shuffle").json()["engine"] == "classic"
     # Одно поле меняет только себя.
     r = client.put("/api/settings", json={"outside_mix": "few"})
-    assert r.json() == {"outside_mix": "few", "smart_engine": "classic", "shelf_playlists": False}
+    assert r.json() == {
+        "outside_mix": "few",
+        "smart_engine": "classic",
+        "shelf_playlists": False,
+        "library_mix": True,
+    }
     assert client.put("/api/settings", json={"smart_engine": "x"}).status_code == 422
 
 

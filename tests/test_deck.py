@@ -307,7 +307,8 @@ def test_repeated_rows_are_one_track_and_new_ones_land_in_the_rest(client):
         "\n".join(paths + paths[:10]) + "\n", encoding="utf-8"
     )
     first = take(client, playlist="Повторы")
-    assert sorted(first["order"]) == sorted(paths)
+    first_mixed = {e["path"] for e in first["extra"]}
+    assert sorted(p for p in first["order"] if p not in first_mixed) == sorted(paths)
     tag = {"key": first["key"], "round": 1}
     for path in first["order"][:5]:
         play(client, path, deck_tag=tag)
@@ -316,9 +317,12 @@ def test_repeated_rows_are_one_track_and_new_ones_land_in_the_rest(client):
     kept = [p for p in paths if p != removed] + [added]
     (config.LIBRARY / "Повторы.m3u").write_text("\n".join(kept) + "\n", encoding="utf-8")
     after = take(client, playlist="Повторы")
-    assert added in after["order"]
+    # Подмешанное из фонотеки (library_mix) — не колода.
+    mixed = {e["path"] for e in after["extra"]}
+    own = [p for p in after["order"] if p not in mixed]
+    assert added in own
     assert removed not in after["order"]
-    assert set(after["order"]) == set(kept) - set(first["order"][:5])
+    assert set(own) == set(kept) - set(first["order"][:5])
 
 
 def test_reshuffle_keeps_what_was_heard_out(client):
@@ -415,11 +419,21 @@ def test_shuffling_a_queue_of_heard_tracks_keeps_the_whole_queue(client):
 def test_reshuffle_keeps_the_next_round_another_device_may_be_playing(client):
     first = take(client)
     key = first["key"]
-    for path in first["order"][: len(ROWS) - 10]:
+    # Осталось 40: следующий круг уже собран, но это ещё не «мало» для нового.
+    for path in first["order"][: len(ROWS) - 40]:
+        play(client, path, deck_tag={"key": key, "round": 1})
+    nxt = take(client)["next"]
+    assert nxt
+    r = client.post("/api/deck/reshuffle", json={"device": "laptop"})
+    assert r.json()["round"] == 1 and r.json()["next"] == nxt
+    # Осталось 10 — «заново» начинает новый круг, и это тот самый собранный
+    # заранее: другое устройство, играющее его начало, — в том же круге.
+    for path in r.json()["order"][:30]:
         play(client, path, deck_tag={"key": key, "round": 1})
     nxt = take(client)["next"]
     r = client.post("/api/deck/reshuffle", json={"device": "laptop"})
-    assert r.json()["next"] == nxt
+    assert r.json()["round"] == 2
+    assert r.json()["order"][: len(nxt)] == nxt
 
 
 def test_a_play_writes_only_the_decks_it_changes(client):
@@ -595,3 +609,185 @@ def test_repeats_count_only_the_deck_and_within_one_deck(client):
     assert repeats == {"days": 3, "plays": 2, "repeats": 0}
     deck_column = db.db_query("SELECT deck FROM plays WHERE path = ? ORDER BY id", (a,))
     assert [r["deck"] for r in deck_column] == [first["key"], "playlist:Другая", None, None]
+
+
+# ---------------------------------------------------------------------------
+# Конец круга, «Перемешать заново» и подмес из фонотеки (12.12.2026)
+
+PL = "playlist:Мой"
+MEMBERS = [r["path"] for r in ROWS[:60]]
+OUTSIDERS = [r["path"] for r in ROWS[60:]]
+
+
+def _take(**kw):
+    kw.setdefault("rng", random.Random(1))
+    return deck.take(PL, MEMBERS, META, "laptop", **kw)
+
+
+def _hear_all_but(n_left: int, skipped: int = 0) -> list[str]:
+    """Сыграть круг так, чтобы осталось ``n_left``, из них ``skipped`` —
+    раз пропущенные. Возвращает остаток."""
+    first = _take()
+    order = first["order"]
+    tag = {"source_key": PL, "source_round": first["round"]}
+    for path in order[: len(order) - n_left]:
+        deck.heard(path, started=time.time() - 200, played_seconds=170, skipped=False, **tag)
+    rest = order[len(order) - n_left :]
+    for path in rest[:skipped]:
+        deck.heard(path, started=time.time() - 10, played_seconds=5, skipped=True, **tag)
+    deck.forget_leases()
+    return rest
+
+
+def test_a_round_left_with_mostly_skipped_tracks_closes_early():
+    # 6 из 60 (10 %) осталось, 4 из них уже пропускались — круг закрыт.
+    _hear_all_but(6, skipped=4)
+    after = _take()
+    assert after["round"] == 2
+    assert after["left"] == len(MEMBERS)
+
+
+def test_a_small_rest_of_liked_tracks_is_played_out():
+    # Пропусков меньше большинства — круг доигрывается.
+    rest = _hear_all_but(6, skipped=3)
+    after = _take()
+    assert after["round"] == 1
+    assert sorted(after["order"]) == sorted(rest)
+
+
+def test_a_bigger_rest_does_not_close_even_if_skipped():
+    _hear_all_but(7, skipped=7)  # 7 > 10 % от 60
+    assert _take()["round"] == 1
+
+
+def test_taste_alone_can_mark_the_rest_as_skipped():
+    rest = _hear_all_but(6)
+    disliked = set(rest[:4])
+    after = _take(weight=lambda p: 0.3 if p in disliked else 1.0)
+    assert after["round"] == 2
+    # Без вкуса те же шесть — обычный остаток.
+    deck.forget_leases()
+
+
+def test_taste_below_the_bar_only_counts():
+    rest = _hear_all_but(6)
+    meh = set(rest[:4])
+    after = _take(weight=lambda p: 0.75 if p in meh else 1.0)  # 0,75 ≥ DREG_WEIGHT
+    assert after["round"] == 1
+
+
+def test_reshuffle_with_a_small_rest_starts_a_new_round():
+    rest = _hear_all_but(15)  # 25 % от 60
+    assert _take()["fresh_on_reshuffle"] is True
+    out = deck.reshuffle(PL, MEMBERS, META, "laptop", rng=random.Random(2))
+    assert out["round"] == 2
+    assert out["left"] == len(MEMBERS)
+    # Хвост старого круга (с несыгранным остатком) — не в начале нового.
+    head = out["order"][: deck.junction_size(len(MEMBERS))]
+    assert not set(rest) & set(head)
+
+
+def test_reshuffle_with_a_big_rest_reorders_only_the_rest():
+    rest = _hear_all_but(16)
+    assert _take()["fresh_on_reshuffle"] is False
+    out = deck.reshuffle(PL, MEMBERS, META, "laptop", rng=random.Random(2))
+    assert out["round"] == 1
+    assert sorted(out["order"]) == sorted(rest)
+
+
+def _mixer(pool, calls):
+    def mix(exclude):
+        calls.append(set(exclude))
+        return [p for p in pool if p not in exclude]
+
+    return mix
+
+
+def test_library_tracks_come_every_fifth_and_carry_tags():
+    calls = []
+    out = _take(mix=_mixer(OUTSIDERS, calls))
+    order = out["order"]
+    mixed = [i for i, p in enumerate(order) if p not in MEMBERS]
+    assert mixed and all(i % deck.MIX_EVERY == deck.MIX_EVERY - 1 for i in mixed)
+    assert len(mixed) == min(len(OUTSIDERS), len(MEMBERS) // (deck.MIX_EVERY - 1))
+    assert [e["path"] for e in out["extra"]] == [order[i] for i in mixed]
+    assert out["extra"][0]["title"] == META[order[mixed[0]]]["title"]
+    # Члены подборки и уже взятые не просят снова.
+    assert set(MEMBERS) <= calls[0]
+    # Подмес не трогает круг.
+    assert out["left"] == out["total"] == len(MEMBERS)
+
+
+def test_a_mixed_track_heard_or_skipped_is_not_offered_again_this_round():
+    out = _take(mix=_mixer(OUTSIDERS, []))
+    first, second = out["extra"][0]["path"], out["extra"][1]["path"]
+    deck.heard(first, started=time.time() - 200, played_seconds=170, skipped=False, source_key=PL)
+    deck.heard(second, started=time.time() - 10, played_seconds=5, skipped=True, source_key=PL)
+    deck.forget_leases()
+    again = _take(mix=_mixer(OUTSIDERS, []))
+    shown = {e["path"] for e in again["extra"]}
+    assert first not in shown and second not in shown
+    assert again["left"] == len(MEMBERS)  # курсор круга не сдвинулся
+
+
+def test_the_mix_is_topped_up_without_repeats(monkeypatch):
+    monkeypatch.setattr(deck, "MIX_BATCH", 12)
+    calls = []
+    mix = _mixer(OUTSIDERS, calls)
+    out = _take(mix=mix)
+    first_batch = [e["path"] for e in out["extra"]]
+    assert len(first_batch) == 12
+    heard = first_batch[:3]
+    for path in heard:
+        deck.heard(
+            path, started=time.time() - 200, played_seconds=170, skipped=False, source_key=PL
+        )
+    deck.forget_leases()
+    again = _take(mix=mix)
+    # Несыгранных стало 9 < MIX_LOW — запас пополнен, взятое не просится снова.
+    assert len(calls) == 2 and set(first_batch) <= calls[1]
+    shown = [e["path"] for e in again["extra"]]
+    assert not set(shown) & set(heard)
+    assert shown[:9] == first_batch[3:]
+
+
+def test_no_mix_for_queue_shuffles_or_when_absent():
+    assert _take()["extra"] == []
+    assert _take(mix=_mixer(OUTSIDERS, []), only=MEMBERS[:10])["extra"] == []
+
+
+def test_a_broken_mix_leaves_the_deck_alone():
+    def broken(exclude):
+        raise RuntimeError("нет звучания")
+
+    out = _take(mix=broken)
+    assert out["extra"] == [] and sorted(out["order"]) == sorted(MEMBERS)
+
+
+def test_the_library_mix_setting_and_where_it_applies(client):
+    from adder import app as app_module
+
+    assert client.get("/api/settings").json()["library_mix"] is True
+    weight = lambda p: 1.0  # noqa: E731
+    assert app_module._library_mix(deck.LIBRARY_KEY, MEMBERS, META, weight) is None
+    assert app_module._library_mix(PL, MEMBERS, META, weight) is not None
+    r = client.put("/api/settings", json={"library_mix": False})
+    assert r.status_code == 200 and r.json()["library_mix"] is False
+    assert app_module._library_mix(PL, MEMBERS, META, weight) is None
+
+
+def test_a_queue_shuffle_never_ends_the_shared_round():
+    """Перемешивание очереди (only) — не повод закрывать круг для всех."""
+    _hear_all_but(6, skipped=6)
+    out = _take(only=MEMBERS[:30])
+    assert out["round"] == 1 and out["fresh_on_reshuffle"] is False
+    out = deck.reshuffle(PL, MEMBERS, META, "laptop", only=MEMBERS[:30], rng=random.Random(3))
+    assert out["round"] == 1
+
+
+def test_an_empty_mix_is_not_asked_again_at_once():
+    calls = []
+    _take(mix=_mixer([], calls))
+    deck.forget_leases()
+    _take(mix=_mixer([], calls))
+    assert len(calls) == 1

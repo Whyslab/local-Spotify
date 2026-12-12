@@ -2761,6 +2761,8 @@ class SettingsRequest(BaseModel):
     smart_engine: Literal["sonic", "classic"] | None = None
     # Ночная выгрузка полок в подборки «★ …» (adder/shelves.py).
     shelf_playlists: bool | None = None
+    # Похожее из фонотеки в обычном перемешивании подборки (adder/deck.py).
+    library_mix: bool | None = None
 
 
 @app.get("/api/settings")
@@ -2770,6 +2772,7 @@ def get_settings(authenticated: bool = Depends(verify_token)):
         "outside_mix": outside.mix_level(),
         "smart_engine": sonic.engine_level(),
         "shelf_playlists": shelves.export_enabled(),
+        "library_mix": deck.mix_enabled(),
     }
 
 
@@ -2779,6 +2782,8 @@ def put_settings(req: SettingsRequest, authenticated: bool = Depends(verify_toke
         outside.set_mix_level(req.outside_mix)
     if req.smart_engine is not None:
         sonic.set_engine_level(req.smart_engine)
+    if req.library_mix is not None:
+        deck.set_mix_enabled(req.library_mix)
     if req.shelf_playlists is not None:
         shelves.set_export_enabled(req.shelf_playlists)
         if not req.shelf_playlists:
@@ -2904,7 +2909,56 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """Обычное перемешивание подборки или фонотеки: что играть дальше по
     общей колоде (adder/deck.py). Курсор двигают прослушивания, не этот запрос."""
     key, members, meta = _deck_set(req.playlist)
-    return deck.take(key, members, meta, req.device, req.paths, weight=_taste_weight())
+    weight = _taste_weight()
+    return deck.take(
+        key,
+        members,
+        meta,
+        req.device,
+        req.paths,
+        weight=weight,
+        mix=_library_mix(key, members, meta, weight),
+    )
+
+
+# Подмешанное из фонотеки не повторяется, пока недавно звучало.
+MIX_RECENT_DAYS = 14
+
+
+def _library_mix(key: str, members: list[str], meta: dict[str, dict], weight):
+    """Похожее из фонотеки для обычного перемешивания подборки
+    (adder/deck.py, ``library_mix``): по звучанию, как «Похожие треки» под
+    подборкой, без пропущенного и недавно звучавшего, без нелюбимого. Для
+    фонотеки и при выключенной настройке — ничего."""
+    if key == deck.LIBRARY_KEY or not deck.mix_enabled():
+        return None
+
+    def pick(exclude: set[str]) -> list[str]:
+        rows = list(meta.values())
+        space = None
+        try:
+            space = sonic.load_space(rows)
+        except Exception:  # noqa: BLE001 — без звучания — по артистам
+            logger.exception("Звучание не загрузилось — подмес по артистам")
+        covered = sum(1 for row in rows if space is not None and row["path"] in space)
+        if covered < sonic.MIN_COVERAGE * max(1, len(rows)):
+            space = None
+        recent = {
+            row["path"]
+            for row in db.db_query(
+                "SELECT DISTINCT path FROM plays"
+                " WHERE played_at >= datetime('now', 'localtime', ?)",
+                (f"-{MIX_RECENT_DAYS} days",),
+            )
+        }
+        disliked = {p for p in meta if float(weight(p)) < deck.DREG_WEIGHT}
+        skip = exclude | recent | disliked | radio.recently_skipped()
+        tracks = playlist_similar.from_library(
+            members, rows, space, skipped=skip, limit=deck.MIX_BATCH, seed=key
+        )
+        return [t["path"] for t in tracks]
+
+    return pick
 
 
 def _taste_weight():
@@ -2926,7 +2980,16 @@ def _taste_weight():
 def deck_reshuffle(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """«Перемешать заново»: новый порядок несыгранной части круга."""
     key, members, meta = _deck_set(req.playlist)
-    return deck.reshuffle(key, members, meta, req.device, req.paths, weight=_taste_weight())
+    weight = _taste_weight()
+    return deck.reshuffle(
+        key,
+        members,
+        meta,
+        req.device,
+        req.paths,
+        weight=weight,
+        mix=_library_mix(key, members, meta, weight),
+    )
 
 
 class FeedbackRequest(BaseModel):

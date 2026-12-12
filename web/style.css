@@ -921,6 +921,9 @@ button.danger {
 .play-queue-head h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .play-queue-head .muted { margin-left: auto; font-size: 12px; color: var(--text-3); }
 #playQueueRows { overflow-y: auto; padding: 8px; gap: 2px; }
+/* «Круг «Любимого»: осталось 79 из 1120» — под шапкой очереди. */
+.queue-round { margin: 0; padding: 8px 14px 0; font-size: 12px; color: var(--text-3); }
+.player-panel .queue-round { padding: 0 8px; }
 
 .queue-row {
     width: 100%;

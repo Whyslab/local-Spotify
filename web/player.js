@@ -171,7 +171,12 @@ function reportPlay(finished) {
     if (player.deck) {
         const deck = player.deck;
         if (body.skipped && !deck.skippedOnce.has(current.path)) deck.skippedOnce.add(current.path);
-        else deck.passed.add(current.path);
+        else {
+            /* «Осталось в круге» до следующей сверки считается здесь;
+             * подмешанное из фонотеки круг не двигает. */
+            if (!deck.passed.has(current.path) && !current.outside && !current.queued && deck.left > 0) deck.left -= 1;
+            deck.passed.add(current.path);
+        }
     }
     fetch("/api/plays", {
         method: "POST",
@@ -784,8 +789,11 @@ function buildOrder(startIndex) {
     const n = player.queue.length;
     const ahead = queuedAhead().filter(i => i !== startIndex);
     const aside = new Set(ahead);
+    /* Подмешанное колодой (mixed) — только пока играет колода: выключили
+     * перемешивание — после подборки не идут десятки треков не из неё. */
     const straight = Array.from({ length: n }, (_, i) => i)
-        .filter(i => i === startIndex || (!player.dropped.has(i) && !aside.has(i)));
+        .filter(i => i === startIndex || (!player.dropped.has(i) && !aside.has(i)
+            && !(player.queue[i] && player.queue[i].mixed && !player.deck)));
     /* Умное перемешивание переставляет саму очередь (на сервере), а маршрут
      * по ней прямой; тасуется маршрут только при обычном. */
     if (player.shuffle !== "plain") {
@@ -837,6 +845,7 @@ function stepInOrder(delta) {
         player.deck.passed = new Set();
         player.deck.skippedOnce = new Set();
         player.deck.moved = new Set();
+        player.deck.left = null;  // узнаем на сверке — она на следующем треке
         player.deck.sinceSync = DECK_SYNC_EVERY;
         player.orderAt = 0;
         saveQueueSoon();
@@ -948,6 +957,11 @@ function smartHint() {
 const ENGINE_CHOICES = [["sonic", "по звуку"], ["classic", "по темпу"]];
 let smartEngine = "sonic";
 
+/* Похожее из фонотеки в обычном перемешивании подборки: каждый пятый трек
+ * (adder/deck.py, library_mix; по умолчанию вкл). Тоже на сервере. */
+const LIBRARY_MIX_CHOICES = [["off", "выкл"], ["on", "вкл"]];
+let libraryMix = "on";
+
 function renderMixChoice(menu) {
     for (const b of menu.querySelectorAll(".mix-choice-option[data-level]")) {
         b.setAttribute("aria-pressed", String(b.dataset.level === outsideMix));
@@ -955,11 +969,15 @@ function renderMixChoice(menu) {
     for (const b of menu.querySelectorAll(".mix-choice-option[data-engine]")) {
         b.setAttribute("aria-pressed", String(b.dataset.engine === smartEngine));
     }
+    for (const b of menu.querySelectorAll(".mix-choice-option[data-library]")) {
+        b.setAttribute("aria-pressed", String(b.dataset.library === libraryMix));
+    }
     const hint = menu.querySelector(".smart-hint");
     if (hint) hint.textContent = smartHint();
 }
 
 function appendMixChoice(menu) {
+    menu.appendChild(choiceRow("Похожее из фонотеки", LIBRARY_MIX_CHOICES, "library", (value) => setLibraryMix(value, menu)));
     menu.appendChild(choiceRow("Подмешивать новое", MIX_LEVELS, "level", (level) => setOutsideMix(level, menu)));
     menu.appendChild(choiceRow("Умное", ENGINE_CHOICES, "engine", (engine) => setSmartEngine(engine, menu)));
     /* Подпись «Умное» — та, что про подмес. */
@@ -1001,7 +1019,32 @@ async function loadOutsideMix() {
         const data = await r.json();
         if (MIX_LEVELS.some(([level]) => level === data.outside_mix)) outsideMix = data.outside_mix;
         if (ENGINE_CHOICES.some(([engine]) => engine === data.smart_engine)) smartEngine = data.smart_engine;
+        if (typeof data.library_mix === "boolean") libraryMix = data.library_mix ? "on" : "off";
     } catch (e) { /* без сети — как было */ }
+}
+
+let libraryMixCall = 0;
+
+async function setLibraryMix(value, menu) {
+    const was = libraryMix;
+    const call = ++libraryMixCall;
+    libraryMix = value;
+    renderMixChoice(menu);
+    try {
+        const r = await fetch("/api/settings", {
+            method: "PUT",
+            headers: { ...headers(), "Content-Type": "application/json" },
+            body: JSON.stringify({ library_mix: value === "on" }),
+        });
+        if (!r.ok) throw new Error("Ошибка " + r.status);
+        /* Играющая колода — сразу с подмесом или без. */
+        if (call === libraryMixCall && player.deck) syncDeck();
+    } catch (e) {
+        if (call !== libraryMixCall) return;
+        libraryMix = was;
+        if (menu.isConnected) renderMixChoice(menu);
+        setPlayerNote("Не сохранилось «Похожее из фонотеки» — нет связи со службой");
+    }
 }
 
 let smartEngineCall = 0;
@@ -1093,7 +1136,7 @@ async function smartifyQueue(base = null) {
     const ticket = ++player.smartTicket;
     const queueAtStart = base || player.queue;
     const epoch = player.queueEpoch;
-    const own = queueAtStart.filter((t, i) => !isOutside(t) && !t.queued && (base || !player.dropped.has(i)));
+    const own = queueAtStart.filter((t, i) => !isOutside(t) && !t.queued && !t.mixed && (base || !player.dropped.has(i)));
     const paths = [...new Set(own.map(t => t.path))];
     if (!paths.length) {
         setPlayerNote("В очереди нет треков из фонотеки — перемешивать нечего");
@@ -1270,6 +1313,8 @@ function playShuffled(tracks, source = null, say = null, mode = "plain") {
  * раз в несколько треков сверяет маршрут с колодой — так второе устройство
  * и прослушивания без сети не дают повторов. */
 const DECK_SYNC_EVERY = 8;
+/* Сколько недавно сыгранных не пускать вперёд, когда круг сменился. */
+const DECK_RECENT = 50;
 const DECK_SYNC_MS = 20 * 60 * 1000;
 const DECK_TIMEOUT_MS = 8000;
 /* Первый ответ ждём недолго: всё это время ничего не играет. Спящий
@@ -1327,7 +1372,7 @@ function deckContinues() {
 async function fetchDeck(action, deck, ms = DECK_TIMEOUT_MS) {
     const body = { playlist: deck.playlist, device: deckDevice() };
     if (deck.only) {
-        body.paths = [...new Set(player.queue.filter(t => t && !t.queued && !isOutside(t)).map(t => t.path))];
+        body.paths = [...new Set(player.queue.filter(t => t && !t.queued && !t.mixed && !isOutside(t)).map(t => t.path))];
     }
     const r = await fetchWithin("/api/deck/" + action, {
         method: "POST",
@@ -1353,8 +1398,25 @@ function takeDeckAnswer(deck, data) {
     deck.next = Array.isArray(data.next) && data.next.length ? data.next : null;
     /* Ранние пропуски, которые сервер уже переставил дальше по кругу. */
     deck.moved = new Set(Array.isArray(data.moved) ? data.moved : []);
+    /* Похожее из фонотеки, подмешанное в ответ (adder/deck.py, library_mix). */
+    deck.extra = Array.isArray(data.extra) ? data.extra.filter(e => e && typeof e.path === "string") : [];
+    deck.left = Number.isInteger(data.left) ? data.left : null;
+    deck.total = Number.isInteger(data.total) ? data.total : null;
+    /* «Перемешать заново» сейчас начнёт новый круг: несыгранного мало. */
+    deck.freshOnReshuffle = Boolean(data.fresh_on_reshuffle);
     deck.sinceSync = 0;
     deck.syncedAt = Date.now();
+}
+
+/* Подмешанные треки — в конец очереди (их место задаёт маршрут). Пометка
+ * outside — как у умного: «не из подборки», «откуда играет» — фонотека. */
+function deckExtraTracks(deck, have) {
+    return (deck.extra || []).filter(e => !have.has(e.path)).map(e => ({ ...e, outside: true, mixed: true }));
+}
+
+function addDeckExtras(deck) {
+    const add = deckExtraTracks(deck, new Set(player.queue.map(t => t && t.path)));
+    if (add.length) player.queue = [...player.queue, ...add];
 }
 
 /* «Перемешать» у подборки или фонотеки: начать с курсора колоды. */
@@ -1376,7 +1438,7 @@ async function playFromDeck(list, source, say) {
         return;
     }
     takeDeckAnswer(deck, data);
-    playQueue(list, tracks.indexOf(first), "plain", source, { deck });
+    playQueue([...list, ...deckExtraTracks(deck, have)], tracks.indexOf(first), "plain", source, { deck });
     renderPlayerModes();
     if (say) say("");
 }
@@ -1403,12 +1465,15 @@ async function syncDeck(action = "take") {
      * прослушивания: ответ про прошлый круг вернул бы сыгранное. */
     if (data.round === deck.round - 1) return false;
     /* Круг сменился без этого плеера (доиграло другое устройство, очередь
-     * вернулась через дни): сыгранное здесь в прошлом круге в новом — законно. */
-    if (data.round > deck.round) {
+     * вернулась через дни, сервер закрыл круг досрочно или «Новый круг»):
+     * сыгранное здесь в прошлом круге в новом — законно. */
+    const newRound = data.round > deck.round;
+    if (newRound) {
         deck.passed = new Set();
         deck.skippedOnce = new Set();
     }
     takeDeckAnswer(deck, data);
+    addDeckExtras(deck);
     let at = player.orderAt;
     if (at < 0 || player.order[at] !== player.index) at = player.order.indexOf(player.index);
     const current = at >= 0 ? player.order[at] : -1;
@@ -1421,7 +1486,11 @@ async function syncDeck(action = "take") {
      * за играющим (журнал 12.12.2026). */
     const again = new Set(deckIndices([...deck.skippedOnce].filter(p => deck.moved.has(p)), new Set()));
     const skip = new Set([current, ...ahead, ...deckHeldBack(deck)]);
-    for (const i of head) if (!again.has(i)) skip.add(i);
+    /* В новом круге не держим всё пройденное — его могли быть тысячи, и
+     * впереди остался бы хвост старого круга (ревью 12.12.2026); только
+     * недавнее, чтобы оно не повторилось сразу. */
+    const held = newRound ? head.slice(-DECK_RECENT) : head;
+    for (const i of held) if (!again.has(i)) skip.add(i);
     const rest = deckIndices(deck.order, skip);
     const moved = new Set(rest);
     const kept = head.filter(i => i === current || !moved.has(i));
@@ -1830,6 +1899,7 @@ function renderQueuePanel() {
         const left = at >= 0 ? route.length - at - 1 : route.length;
         count.textContent = left === 1 ? "дальше 1 трек" : `дальше ${left}`;
     }
+    renderQueueRound();
 
     /* Очередь начинается с того, что играет, а не с начала маршрута. Сыгранное
      * показывать незачем: панель открывают с вопросом «что дальше», а
@@ -1950,6 +2020,29 @@ function renderQueuePanel() {
         more.className = "muted queue-more";
         more.textContent = `ещё ${rest}`;
         box.appendChild(more);
+    }
+}
+
+/* Где колода в круге: «осталось 79 из 1120». Без этого непонятно, почему
+ * под конец круга звучат одни и те же треки (12.12.2026). Текст меняется на
+ * каждом треке — без aria-live, его читают, когда до него дойдут. */
+function renderQueueRound() {
+    const line = document.getElementById("playQueueRound");
+    const again = document.getElementById("playQueueReshuffle");
+    const deck = player.shuffle === "plain" ? player.deck : null;
+    const known = deck && !deck.only && Number.isInteger(deck.total) && deck.total > 0 && Number.isInteger(deck.left);
+    if (line) {
+        line.hidden = !known;
+        if (known) {
+            const where = deck.playlist ? `«${playlistLabel(deck.playlist)}»` : "фонотеки";
+            line.textContent = `Круг ${where}: осталось ${deck.left} из ${deck.total}`;
+        }
+    }
+    if (again) {
+        const fresh = Boolean(deck && deck.freshOnReshuffle);
+        again.textContent = fresh ? "Новый круг" : "Перемешать заново";
+        again.title = fresh ? "Несыгранного мало — начать круг заново, со всеми треками"
+            : "Тот же список в новом порядке; играющий трек не прерывается";
     }
 }
 
@@ -2083,7 +2176,11 @@ function reshuffleQueue() {
     /* Колода: новый порядок несыгранной части круга (решение 19.11.2026),
      * сыгранное до конца круга не вернётся. */
     if (player.deck) {
-        syncDeck("reshuffle").then(ok => setPlayerNote(ok ? "Перемешано заново" : "Не перемешалось — нет связи со службой"));
+        /* Несыгранного мало — сервер начинает новый круг (12.12.2026: кнопка
+         * тасовала одни и те же 67 треков). */
+        const round = player.deck.round;
+        syncDeck("reshuffle").then(ok => setPlayerNote(!ok ? "Не перемешалось — нет связи со службой"
+            : player.deck && player.deck.round > round ? "Новый круг — перемешано всё заново" : "Перемешано заново"));
         return;
     }
     buildOrder(player.index);

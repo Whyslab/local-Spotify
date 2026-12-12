@@ -3969,6 +3969,118 @@ def test_an_accepted_early_skip_syncs_the_deck_at_once(page):
     assert calls == {"skip": 1, "finished": 0}
 
 
+def test_the_queue_shows_the_round_mixes_library_tracks_and_starts_a_new_round(page):
+    """12.12.2026: под конец круга кнопка тасовала одни и те же треки, и было
+    непонятно почему. Очередь показывает, сколько осталось в круге; при малом
+    остатке кнопка называется «Новый круг» и начинает его; похожее из фонотеки
+    из ответа колоды встаёт в очередь с пометкой «не из подборки»."""
+    open_library(page)
+    result = page.evaluate(
+        """(async () => {
+        const realPlayAt = playAt, realFetch = fetchDeck, realFetchAll = window.fetch;
+        playAt = async () => true;
+        window.fetch = async (url, opts) => String(url).includes('/api/plays')
+            ? new Response('{}', {status: 200}) : realFetchAll(url, opts);
+        const q = ['a', 'b', 'c', 'd', 'e'].map(x => ({path: 'S/' + x + '.m4a', title: x}));
+        const extra = {path: 'L/x.m4a', title: 'Похожий', artist: 'Кто-то', album: '', duration: 100};
+        const out = {};
+        try {
+            fetchDeck = async () => ({key: 'playlist:S', round: 1, total: 1120, left: 80,
+                order: ['S/a.m4a', 'S/b.m4a', 'S/c.m4a', 'S/d.m4a', 'L/x.m4a', 'S/e.m4a'],
+                next: [], moved: [], extra: [extra], fresh_on_reshuffle: true});
+            player.shuffle = false;
+            playShuffled(q, {kind: 'playlist', name: 'S'});
+            await new Promise(ok => setTimeout(ok, 300));
+            if (document.getElementById('playQueue').hidden) toggleQueuePanel();
+            renderQueuePanel();
+            out.route = player.order.map(i => player.queue[i].path);
+            out.mixedFlag = player.queue.find(t => t.path === 'L/x.m4a').outside;
+            out.line = document.getElementById('playQueueRound').textContent;
+            out.lineHidden = document.getElementById('playQueueRound').hidden;
+            out.button = document.getElementById('playQueueReshuffle').textContent;
+            out.mark = [...document.querySelectorAll('#playQueueRows .queue-outside')].map(m => m.textContent);
+            // Дослушали трек колоды — «осталось» на один меньше до сверки.
+            player.index = player.order[0]; player.orderAt = 0;
+            player.playingDeck = {key: 'playlist:S', round: 1};
+            player.started = true; player.reported = false;
+            reportPlay(true);
+            renderQueuePanel();
+            out.afterPlay = document.getElementById('playQueueRound').textContent;
+            // «Новый круг»: ответ с номером круга больше — сообщение об этом.
+            fetchDeck = async () => ({key: 'playlist:S', round: 2, total: 1120, left: 1120,
+                order: ['S/c.m4a', 'S/d.m4a', 'S/e.m4a', 'S/b.m4a'], next: [], moved: [], extra: [],
+                fresh_on_reshuffle: false});
+            reshuffleQueue();
+            await new Promise(ok => setTimeout(ok, 300));
+            out.note = document.getElementById('playerNote').textContent;
+            out.buttonAfter = document.getElementById('playQueueReshuffle').textContent;
+            out.lineAfter = document.getElementById('playQueueRound').textContent;
+            // Подмешанный трек круг не двигает.
+            const before = player.deck.left;
+            player.index = player.queue.findIndex(t => t.path === 'L/x.m4a');
+            player.started = true; player.reported = false;
+            reportPlay(true);
+            out.leftAfterMixed = player.deck.left - before;
+            player.index = player.queue.findIndex(t => t.path === 'S/c.m4a');
+            // Не колода — строки нет, и подмешанного в маршруте нет.
+            setShuffle(false);
+            renderQueuePanel();
+            out.hiddenWithoutDeck = document.getElementById('playQueueRound').hidden;
+            out.routeWithoutDeck = player.order.map(i => player.queue[i].path);
+        } finally {
+            playAt = realPlayAt; fetchDeck = realFetch; window.fetch = realFetchAll; setShuffle(false);
+        }
+        return out;
+    })()"""
+    )
+    assert result["route"] == ["S/a.m4a", "S/b.m4a", "S/c.m4a", "S/d.m4a", "L/x.m4a", "S/e.m4a"]
+    assert result["mixedFlag"] is True
+    assert result["lineHidden"] is False
+    assert result["line"] == "Круг «S»: осталось 80 из 1120"
+    assert result["button"] == "Новый круг"
+    assert "не из подборки" in result["mark"]
+    assert result["afterPlay"] == "Круг «S»: осталось 79 из 1120"
+    assert result["note"] == "Новый круг — перемешано всё заново"
+    assert result["buttonAfter"] == "Перемешать заново"
+    assert result["lineAfter"] == "Круг «S»: осталось 1120 из 1120"
+    assert result["hiddenWithoutDeck"] is True
+    assert result["leftAfterMixed"] == 0
+    assert "L/x.m4a" not in result["routeWithoutDeck"]
+
+
+def test_a_new_round_from_the_server_does_not_keep_the_old_tail(page):
+    """Ревью 12.12.2026: сервер начал новый круг (досрочно или «Новый круг»),
+    а плеер исключал всё пройденное в сессии — впереди оставался хвост
+    старого круга. Держится только недавнее (DECK_RECENT)."""
+    open_library(page)
+    result = page.evaluate(
+        """(async () => {
+        const realPlayAt = playAt, realFetch = fetchDeck;
+        playAt = async () => true;
+        const q = Array.from({length: 60}, (_, i) => ({path: 'S/t' + String(i).padStart(2, '0') + '.m4a', title: 't' + i}));
+        const deck = newDeck({kind: 'playlist', name: 'S'}, false);
+        Object.assign(deck, {key: 'playlist:S', round: 1, order: q.map(t => t.path)});
+        player.shuffle = 'plain';
+        playQueue(q, 0, 'plain', {kind: 'playlist', name: 'S'}, {deck});
+        player.index = 58; player.orderAt = 58;
+        const out = {};
+        try {
+            fetchDeck = async () => ({key: 'playlist:S', round: 2, order: [...q].reverse().map(t => t.path),
+                next: [], moved: [], extra: [], left: 60, total: 60});
+            out.ok = await syncDeck();
+            const at = player.order.indexOf(player.index);
+            out.ahead = player.order.slice(at + 1).map(i => player.queue[i].path);
+            out.playing = player.queue[player.order[at]].path;
+        } finally { playAt = realPlayAt; fetchDeck = realFetch; setShuffle(false); }
+        return out;
+    })()"""
+    )
+    assert result["ok"] is True
+    assert result["playing"] == "S/t58.m4a"
+    # Новый круг по порядку сервера, кроме играющего и 50 последних сыгранных.
+    assert result["ahead"] == ["S/t59.m4a"] + [f"S/t{i:02}.m4a" for i in range(8, -1, -1)]
+
+
 def test_starting_a_new_queue_logs_the_unfinished_track_under_its_own_path(page):
     """Новая очередь посреди трека: недоигранный пишется в журнал под своим
     путём. Раньше это делал playAt уже после смены очереди — и брал путь

@@ -28,6 +28,13 @@
   как повтор.
 * Новые треки набора встают в случайное место оставшейся части; убранные
   исчезают. Повтор строки в подборке — один трек.
+* Конец круга, где остались почти одни пропускаемые, закрывается досрочно, а
+  «Перемешать заново» при маленьком остатке начинает новый круг (12.12.2026:
+  у «Любимого» в остатке было 67 треков из 1120, 46 уже пропускались, и кнопка
+  тасовала только их).
+* В обычное перемешивание подборки подмешивается похожее из фонотеки (каждый
+  ``MIX_EVERY``-й трек, настройка ``library_mix``). Подмешанные живут рядом с
+  колодой (``extra``/``extra_heard``) и курсор круга не двигают.
 """
 
 import json
@@ -69,6 +76,28 @@ LEASE_SECONDS = 30 * 60
 MAX_GAP = 8
 # Насколько далеко вперёд искать трек на замену при раздвигании.
 SEARCH = 60
+
+# Досрочный конец круга: несыгранного не больше этой доли, и больше
+# ``DREGS_MAJORITY`` его — пропускаемое (уже пропускалось в этом круге или
+# вкус ниже ``DREG_WEIGHT``: один свежий ранний пропуск даёт ≈ 0,5).
+DREGS_SHARE = 0.10
+DREGS_MAJORITY = 0.6
+DREG_WEIGHT = 0.7
+
+# «Перемешать заново» начинает новый круг, когда несыгранного не больше этой
+# доли: переставлять осталось мало, и кнопка крутила бы одни и те же треки.
+FRESH_ON_RESHUFFLE = 0.25
+
+# Подмес из фонотеки: каждый MIX_EVERY-й трек выдачи — похожий, не из
+# подборки. Запас подмешанных пополняется, когда несыгранных меньше MIX_LOW.
+MIX_EVERY = 5
+MIX_LOW = 10
+MIX_BATCH = 40
+MIX_KEY = "library_mix"
+# Сколько убранных из набора помнить, чтобы не подмешивать их обратно.
+GONE_KEEP = 500
+# Подбор ничего не дал — следующая попытка не раньше.
+MIX_DRY_SECONDS = 3600
 
 _LOCK = threading.RLock()
 # key → device → (до какого времени, какие пути)
@@ -204,6 +233,8 @@ WEIGHT_MIN = 0.05
 WEIGHT_MAX = 3.0
 
 Weight = Callable[[str], float]
+# Похожее из фонотеки: принимает, чего не предлагать, отдаёт пути по порядку.
+Mix = Callable[[set[str]], list[str]]
 
 
 def _by_taste(order: list[str], weight: Weight, rng: random.Random) -> list[str]:
@@ -299,6 +330,8 @@ def _fresh(
         "heard": [],
         "moved": [],
         "next": None,
+        "extra": [],
+        "extra_heard": [],
     }
 
 
@@ -320,7 +353,9 @@ def _roll(
     if nxt is None:
         assert members is not None and meta is not None
         tail = (state["heard"] + _remaining(state))[-junction_size(len(state["order"])) :]
-        return _fresh(state["round"] + 1, members, meta, rng, tail, now, weight)
+        fresh = _fresh(state["round"] + 1, members, meta, rng, tail, now, weight)
+        fresh["gone"] = state.get("gone", [])
+        return fresh
     return {
         "round": state["round"] + 1,
         "started_at": now,
@@ -328,7 +363,95 @@ def _roll(
         "heard": [],
         "moved": [],
         "next": None,
+        "extra": [],
+        "extra_heard": [],
+        "gone": state.get("gone", []),
     }
+
+
+def _only_dregs_left(state: dict, weight: Weight | None) -> bool:
+    """Остаток круга — почти одни пропускаемые: круг пора закрыть."""
+    remaining = _remaining(state)
+    if not remaining or len(remaining) > DREGS_SHARE * len(state["order"]):
+        return False
+    moved = set(state["moved"])
+    dregs = sum(
+        1
+        for p in remaining
+        if p in moved or (weight is not None and float(weight(p)) < DREG_WEIGHT)
+    )
+    return dregs > DREGS_MAJORITY * len(remaining)
+
+
+def _fresh_on_reshuffle(state: dict) -> bool:
+    return bool(state["order"]) and len(_remaining(state)) <= FRESH_ON_RESHUFFLE * len(
+        state["order"]
+    )
+
+
+def _extras(state: dict, members: list[str], meta: Meta, mix: Mix) -> list[str]:
+    """Несыгранные подмешанные этого круга; меньше ``MIX_LOW`` — пополнить.
+    Состояние меняется на месте, сохраняет вызывающий."""
+    have = set(members)
+    heard = set(state.setdefault("extra_heard", []))
+    extra = state.setdefault("extra", [])
+    left = [p for p in extra if p not in heard and p in meta and p not in have]
+    now = time.time()
+    if len(left) < MIX_LOW and now - state.get("mix_dry_at", 0) > MIX_DRY_SECONDS:
+        try:
+            more = mix(set(extra) | have | set(state.get("gone", [])))
+        except Exception:  # noqa: BLE001 — подмес — дополнение, колода важнее
+            logger.exception("Deck: library mix failed", extra={"task_id": "deck"})
+            more = []
+        # Ничего нового — не спрашивать на каждой выдаче (подбор не дешёвый
+        # и идёт под общей блокировкой колод).
+        state["mix_dry_at"] = now if not [p for p in more if p not in extra] else 0
+        for p in more:
+            if p in meta and p not in have and p not in extra:
+                extra.append(p)
+                left.append(p)
+                if len(left) >= MIX_BATCH:
+                    break
+    return left
+
+
+def _interleave(order: list[str], extras: list[str]) -> list[str]:
+    """После каждых ``MIX_EVERY - 1`` треков колоды — один подмешанный."""
+    out: list[str] = []
+    pending = iter(extras)
+    for i, path in enumerate(order):
+        out.append(path)
+        if (i + 1) % (MIX_EVERY - 1) == 0:
+            nxt = next(pending, None)
+            if nxt is not None:
+                out.append(nxt)
+    return out
+
+
+def _entry(path: str, meta: Meta) -> dict:
+    row = meta.get(path, {})
+    return {
+        "path": path,
+        "title": row.get("title") or "",
+        "artist": row.get("artist") or "",
+        "album": row.get("album") or "",
+        "duration": row.get("duration"),
+    }
+
+
+def mix_enabled() -> bool:
+    """«Похожее из фонотеки» в обычном перемешивании подборки (по умолчанию да)."""
+    try:
+        rows = db.db_query("SELECT value FROM settings WHERE key = ?", (MIX_KEY,))
+    except Exception:  # noqa: BLE001 — нет таблицы в старой базе — как по умолчанию
+        return True
+    return not rows or rows[0]["value"] != "off"
+
+
+def set_mix_enabled(on: bool) -> None:
+    db.db_exec(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (MIX_KEY, "on" if on else "off")
+    )
 
 
 def _insert_remaining(state: dict, path: str, rng: random.Random) -> None:
@@ -371,6 +494,10 @@ def _sync(state: dict, members: list[str], rng: random.Random) -> bool:
     """Подогнать колоду под нынешний набор. True — что-то поменялось."""
     have = set(members)
     changed = False
+    # Убранное из подборки не возвращается в неё подмесом из фонотеки.
+    gone = [p for p in state["order"] if p not in have]
+    if gone:
+        state["gone"] = (state.get("gone", []) + gone)[-GONE_KEEP:]
     for field in ("order", "heard", "moved"):
         kept = [p for p in state[field] if p in have]
         if len(kept) != len(state[field]):
@@ -419,12 +546,15 @@ def take(
     now: float | None = None,
     rng: random.Random | None = None,
     weight: Weight | None = None,
+    mix: Mix | None = None,
 ) -> dict[str, Any]:
     """Что играть дальше: несыгранное этого круга по порядку колоды.
 
     ``only`` — только эти пути (перемешивание очереди, а не всего набора).
     Когда несыгранного меньше ``NEXT_WHEN_LEFT``, к ответу прикладывается
-    начало следующей колоды (``next``) — её номер ``round + 1``.
+    начало следующей колоды (``next``) — её номер ``round + 1``. ``mix`` —
+    похожее из фонотеки: каждый ``MIX_EVERY``-й трек ответа (кроме ``only``),
+    их теги — в ``extra``.
     """
     now = time.time() if now is None else now
     rng = rng or random.Random()
@@ -441,15 +571,34 @@ def take(
         if state["order"] and not _remaining(state):
             state = _roll(state, members, meta, rng, now, weight)
             changed = True
+        elif only is None and _only_dregs_left(state, weight):
+            logger.info(
+                "Deck %s: round %d closed early, %d left are mostly skipped",
+                key,
+                state["round"],
+                len(_remaining(state)),
+                extra={"task_id": "deck"},
+            )
+            state = _roll(state, members, meta, rng, now, weight)
+            changed = True
         remaining = _remaining(state)
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and members:
             tail = (state["heard"] + remaining)[-junction_size(len(state["order"])) :]
             state["next"] = build(members, meta, rng, tail, weight)
             changed = True
+        wanted = set(only) if only is not None else None
+        extras: list[str] = []
+        if mix is not None and wanted is None and members:
+
+            def mark() -> tuple:
+                return (len(state.get("extra", [])), state.get("mix_dry_at", 0))
+
+            before = mark()
+            extras = _extras(state, members, meta, mix)
+            changed = changed or before != mark()
         if changed:
             _save(key, state)
 
-        wanted = set(only) if only is not None else None
         busy = _leased_by_others(key, device, now)
         order = [p for p in remaining if p not in busy and (wanted is None or p in wanted)]
         if not order:
@@ -471,6 +620,10 @@ def take(
                 now + LEASE_SECONDS,
                 frozenset(order[:LEASE_SIZE]),
             )
+        if extras:
+            order = _interleave(order, extras)
+            shown = set(order)
+            extras = [p for p in extras if p in shown]
         # Ранние пропуски, уже переставленные в этом круге: плеер возвращает
         # пропущенный трек в маршрут только по этому списку. Ответ мог
         # собраться раньше, чем дошёл сам пропуск (плеер шлёт их разом), и
@@ -483,6 +636,8 @@ def take(
             "order": order,
             "next": nxt,
             "moved": moved,
+            "extra": [_entry(p, meta) for p in extras],
+            "fresh_on_reshuffle": only is None and _fresh_on_reshuffle(state),
             "left": len(remaining),
             "total": len(state["order"]),
         }
@@ -497,9 +652,12 @@ def reshuffle(
     now: float | None = None,
     rng: random.Random | None = None,
     weight: Weight | None = None,
+    mix: Mix | None = None,
 ) -> dict[str, Any]:
     """«Перемешать заново»: новый порядок несыгранной части круга. Сыгранное
-    не возвращается до конца круга (решение владельца 19.11.2026)."""
+    не возвращается до конца круга (решение владельца 19.11.2026). Несыгранного
+    осталось мало (``FRESH_ON_RESHUFFLE``) — новый круг: иначе кнопка тасовала
+    бы одни и те же десятки треков (12.12.2026)."""
     now = time.time() if now is None else now
     rng = rng or random.Random()
     members = list(dict.fromkeys(members))
@@ -508,14 +666,20 @@ def reshuffle(
         if state is not None:
             members = _members_for(key, state, members)
             _sync(state, members, rng)
-            heard = set(state["heard"])
-            done = [p for p in state["order"] if p in heard]
-            state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
-            # Следующую колоду не трогаем: другое устройство, может быть, уже
-            # играет её начало, и его прослушивания должны начать тот же круг.
+            if only is None and _fresh_on_reshuffle(state):
+                # Новый круг — собранный заранее, если он есть: его начало,
+                # может быть, уже играет другое устройство. Хвост старого (там
+                # и только что слышанное) в начало нового не попадает.
+                state = _roll(state, members, meta, rng, now, weight)
+            else:
+                heard = set(state["heard"])
+                done = [p for p in state["order"] if p in heard]
+                state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
+                # Следующую колоду не трогаем: другое устройство, может быть, уже
+                # играет её начало, и его прослушивания должны начать тот же круг.
             _save(key, state)
         _LEASES.get(key, {}).pop(device, None)
-    return take(key, members, meta, device, only, now, rng, weight)
+    return take(key, members, meta, device, only, now, rng, weight, mix)
 
 
 def _push_back(state: dict, path: str, rng: random.Random) -> None:
@@ -590,6 +754,12 @@ def heard(
             state = _load(key)
             if state is None:
                 continue
+            if path in state.get("extra", ()) and path not in state.get("extra_heard", ()):
+                # Подмешанный из фонотеки: прозвучал или пропущен — в этом круге
+                # больше не предлагается. Курсор колоды он не двигает.
+                state.setdefault("extra_heard", []).append(path)
+                _save(key, state)
+                changed.append(key)
             in_next = state.get("next") is not None and path in state["next"]
             if path not in state["order"] and not in_next:
                 continue
