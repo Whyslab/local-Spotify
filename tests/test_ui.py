@@ -3890,7 +3890,16 @@ def test_deck_sync_keeps_the_new_round_and_brings_an_early_skip_back(page):
             // Сыграли a, b пропустили в начале, сейчас играет c.
             deck.passed.add('S/a.m4a'); deck.skippedOnce.add('S/b.m4a');
             player.order = [0, 1, 2, 3, 4]; player.index = 2; player.orderAt = 2;
-            fetchDeck = async () => ({key: 'playlist:S', round: 2, order: ['S/d.m4a', 'S/e.m4a', 'S/b.m4a'], next: []});
+            // Ответ собран раньше, чем сервер узнал о пропуске: b на старом
+            // месте, впереди всех (12.12.2026 он вставал сразу за играющим).
+            fetchDeck = async () => ({key: 'playlist:S', round: 2, order: ['S/b.m4a', 'S/c.m4a', 'S/d.m4a', 'S/e.m4a'], next: [], moved: []});
+            out.early = await syncDeck();
+            out.routeEarly = player.order.map(i => player.queue[i].path);
+            // Пересборка маршрута по той же колоде — тоже без него.
+            buildOrder(player.index);
+            out.rebuilt = player.order.map(i => player.queue[i].path);
+            player.order = [0, 1, 2, 3, 4]; player.index = 2; player.orderAt = 2;
+            fetchDeck = async () => ({key: 'playlist:S', round: 2, order: ['S/d.m4a', 'S/e.m4a', 'S/b.m4a'], next: [], moved: ['S/b.m4a']});
             out.fresh = await syncDeck();
             out.route = player.order.map(i => player.queue[i].path);
             out.playing = player.queue[player.order[player.orderAt]].path;
@@ -3908,6 +3917,9 @@ def test_deck_sync_keeps_the_new_round_and_brings_an_early_skip_back(page):
     )
     assert result["stale"] is False
     assert result["afterStale"] == ["S/a.m4a", "S/b.m4a", "S/c.m4a", "S/d.m4a", "S/e.m4a"]
+    assert result["early"] is True
+    assert result["routeEarly"] == ["S/a.m4a", "S/b.m4a", "S/c.m4a", "S/d.m4a", "S/e.m4a"]
+    assert result["rebuilt"] == ["S/c.m4a", "S/d.m4a", "S/e.m4a"]
     assert result["fresh"] is True
     assert result["route"] == ["S/a.m4a", "S/c.m4a", "S/d.m4a", "S/e.m4a", "S/b.m4a"]
     assert result["playing"] == "S/c.m4a"
@@ -3916,6 +3928,45 @@ def test_deck_sync_keeps_the_new_round_and_brings_an_early_skip_back(page):
     # это недавний повтор; играющий стоит.
     assert result["routeAfterRoll"] == ["S/a.m4a", "S/c.m4a"]
     assert result["saved"]["order"] is None and result["saved"]["round"] == 3
+
+
+def test_an_accepted_early_skip_syncs_the_deck_at_once(page):
+    """Раз пропущенный трек возвращается в маршрут только после подтверждения
+    сервера — сверка идёт сразу, как сервер принял пропуск, а не через восемь
+    треков (иначе трек пропадал бы из очереди). Дослушанный сверку не зовёт."""
+    open_library(page)
+    calls = page.evaluate(
+        """(async () => {
+        const realPlayAt = playAt, realFetch = window.fetch, realDeck = fetchDeck;
+        playAt = async () => true;
+        let takes = 0;
+        fetchDeck = async () => { takes += 1; return {key: 'playlist:S', round: 1, order: [], next: [], moved: []}; };
+        window.fetch = async (url, opts) => String(url).includes('/api/plays')
+            ? new Response('{}', {status: 200}) : realFetch(url, opts);
+        const out = {};
+        try {
+            const q = ['a', 'b', 'c'].map(x => ({path: 'S/' + x + '.m4a', title: x}));
+            const deck = newDeck({kind: 'playlist', name: 'S'}, false);
+            Object.assign(deck, {key: 'playlist:S', round: 1, order: q.map(t => t.path)});
+            player.shuffle = 'plain';
+            playQueue(q, 0, 'plain', {kind: 'playlist', name: 'S'}, {deck});
+            const report = async (finished, seconds) => {
+                player.index = player.order[0]; player.orderAt = 0;
+                player.playingDeck = {key: 'playlist:S', round: 1};
+                player.started = true; player.reported = false;
+                Object.defineProperty(player.audio, 'currentTime', {value: seconds, configurable: true});
+                takes = 0; reportPlay(finished);
+                await new Promise(ok => setTimeout(ok, 300));
+                delete player.audio.currentTime;
+                return takes;
+            };
+            out.skip = await report(false, 3);
+            out.finished = await report(true, 170);
+        } finally { playAt = realPlayAt; window.fetch = realFetch; fetchDeck = realDeck; setShuffle(false); }
+        return out;
+    })()"""
+    )
+    assert calls == {"skip": 1, "finished": 0}
 
 
 def test_starting_a_new_queue_logs_the_unfinished_track_under_its_own_path(page):

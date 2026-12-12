@@ -267,6 +267,26 @@ def test_an_early_skip_moves_the_track_to_the_second_half_once(client):
     assert skipped not in take(client)["order"]
 
 
+def test_the_answer_says_which_early_skips_are_already_moved(client):
+    """Плеер возвращает раз пропущенный трек в маршрут только по списку
+    ``moved``: ответ, собранный раньше, чем дошёл пропуск, держал трек на
+    старом месте — сразу за играющим (журнал 12.12.2026)."""
+    first = take(client)
+    assert first["moved"] == []
+    tag = {"key": first["key"], "round": 1}
+    skipped, other = first["order"][0], first["order"][1]
+    play(client, skipped, deck_tag=tag, skipped=True)
+    assert take(client)["moved"] == [skipped]
+    # Обычное прослушивание в список не попадает.
+    play(client, other, deck_tag=tag)
+    assert take(client)["moved"] == [skipped]
+    # Перемешивание очереди: только то, что в ней есть.
+    assert take(client, paths=[other])["moved"] == []
+    # Второй ранний пропуск — «сыграно»: из колоды и из списка.
+    play(client, skipped, deck_tag=tag, skipped=True, heard_at=time.time() - 1)
+    assert take(client)["moved"] == []
+
+
 def test_a_play_anywhere_counts_in_every_deck_that_has_the_track(client):
     (config.LIBRARY / "Мой.m3u").write_text(
         "\n".join(r["path"] for r in ROWS[:20]) + "\n", encoding="utf-8"

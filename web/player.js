@@ -184,6 +184,9 @@ function reportPlay(finished) {
         .then(r => {
             if (r.ok) playAccepted();
             else if (r.status >= 500 || r.status === 429) queuePlay(body, r);
+            /* Ранний пропуск сервер переставил — сверка сразу ставит трек на
+             * новое место; до неё его нет в маршруте (см. syncDeck). */
+            if (r.ok && body.skipped && body.deck && player.deck && player.deck.key === body.deck.key) syncDeck();
         })
         .catch(() => queuePlay(body));
 }
@@ -795,7 +798,7 @@ function buildOrder(startIndex) {
      * первым. Чего в колоде нет (сыграно в этом круге или занято другим
      * устройством), в маршрут не идёт. */
     if (player.deck && Array.isArray(player.deck.order)) {
-        const skip = new Set([startIndex, ...ahead]);
+        const skip = new Set([startIndex, ...ahead, ...deckHeldBack(player.deck)]);
         const rest = deckIndices(player.deck.order, skip);
         player.order = startIndex >= 0 ? [startIndex, ...ahead, ...rest] : [...ahead, ...rest];
         player.orderAt = startIndex >= 0 ? 0 : -1;
@@ -833,6 +836,7 @@ function stepInOrder(delta) {
         player.deck.next = null;
         player.deck.passed = new Set();
         player.deck.skippedOnce = new Set();
+        player.deck.moved = new Set();
         player.deck.sinceSync = DECK_SYNC_EVERY;
         player.orderAt = 0;
         saveQueueSoon();
@@ -1305,6 +1309,13 @@ function deckIndices(paths, skip) {
     return out;
 }
 
+/* Места в очереди, которым не место в маршруте впереди: сыгранное здесь и
+ * пропущенное в начале, пока сервер не подтвердил, что переставил его. */
+function deckHeldBack(deck) {
+    const waiting = [...deck.skippedOnce].filter(p => !deck.moved.has(p));
+    return deckIndices([...deck.passed, ...waiting], new Set());
+}
+
 /* Маршрут дошёл до конца круга, а следующий круг уже выдан сервером. */
 function deckContinues() {
     const deck = player.deck;
@@ -1330,7 +1341,8 @@ async function fetchDeck(action, deck, ms = DECK_TIMEOUT_MS) {
 function newDeck(source, only) {
     return {
         key: "", playlist: source.kind === "playlist" ? source.name : "", only,
-        round: 0, order: null, next: null, passed: new Set(), skippedOnce: new Set(), sinceSync: 0, syncedAt: 0,
+        round: 0, order: null, next: null, passed: new Set(), skippedOnce: new Set(), moved: new Set(),
+        sinceSync: 0, syncedAt: 0,
     };
 }
 
@@ -1339,6 +1351,8 @@ function takeDeckAnswer(deck, data) {
     deck.round = data.round;
     deck.order = Array.isArray(data.order) ? data.order : [];
     deck.next = Array.isArray(data.next) && data.next.length ? data.next : null;
+    /* Ранние пропуски, которые сервер уже переставил дальше по кругу. */
+    deck.moved = new Set(Array.isArray(data.moved) ? data.moved : []);
     deck.sinceSync = 0;
     deck.syncedAt = Date.now();
 }
@@ -1401,9 +1415,12 @@ async function syncDeck(action = "take") {
     const head = at >= 0 ? player.order.slice(0, at + 1) : [];
     const ahead = queuedAhead();
     /* Пройденное здесь не возвращается — кроме раз пропущенного в начале:
-     * его сервер поставил дальше, туда он и переезжает. */
-    const again = new Set(deckIndices([...deck.skippedOnce], new Set()));
-    const skip = new Set([current, ...ahead, ...deckIndices([...deck.passed], new Set())]);
+     * его сервер поставил дальше, туда он и переезжает. Но только когда
+     * сервер это подтвердил (deck.moved): пропуск и сверка уходят разом, и
+     * ответ, собранный раньше пропуска, ставил трек на старое место — сразу
+     * за играющим (журнал 12.12.2026). */
+    const again = new Set(deckIndices([...deck.skippedOnce].filter(p => deck.moved.has(p)), new Set()));
+    const skip = new Set([current, ...ahead, ...deckHeldBack(deck)]);
     for (const i of head) if (!again.has(i)) skip.add(i);
     const rest = deckIndices(deck.order, skip);
     const moved = new Set(rest);
@@ -2237,7 +2254,7 @@ function saveQueue() {
                  * колоду после возврата плеер сверит с сервером. */
                 deck: player.deck
                     ? {
-                        ...player.deck, order: null, next: null,
+                        ...player.deck, order: null, next: null, moved: null,
                         passed: [...player.deck.passed], skippedOnce: [...player.deck.skippedOnce],
                     }
                     : null,
@@ -2299,6 +2316,7 @@ function applySavedQueue(saved) {
             ...d,
             passed: new Set(Array.isArray(d.passed) ? d.passed : []),
             skippedOnce: new Set(Array.isArray(d.skippedOnce) ? d.skippedOnce : []),
+            moved: new Set(),
             sinceSync: DECK_SYNC_EVERY,
         }
         : null;

@@ -471,11 +471,18 @@ def take(
                 now + LEASE_SECONDS,
                 frozenset(order[:LEASE_SIZE]),
             )
+        # Ранние пропуски, уже переставленные в этом круге: плеер возвращает
+        # пропущенный трек в маршрут только по этому списку. Ответ мог
+        # собраться раньше, чем дошёл сам пропуск (плеер шлёт их разом), и
+        # тогда трек стоял бы на старом месте — сразу за играющим (12.12.2026).
+        rest = set(remaining)
+        moved = [p for p in state["moved"] if p in rest and (wanted is None or p in wanted)]
         return {
             "key": key,
             "round": state["round"],
             "order": order,
             "next": nxt,
+            "moved": moved,
             "left": len(remaining),
             "total": len(state["order"]),
         }
