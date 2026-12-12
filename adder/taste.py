@@ -164,3 +164,88 @@ def current_scores(now: float | None = None) -> dict[str, float]:
 def current_multipliers(now: float | None = None) -> dict[str, float]:
     """Множитель по пути — только у треков, о которых что-то известно."""
     return {path: multiplier(score) for path, score in current_scores(now).items()}
+
+
+# ---------------------------------------------------------------------------
+# Новое и давно не звучавшее — раньше в круге (12.12.2026, «потестить»)
+#
+# Множитель к вкусу: новое (добавлено за NEW_DAYS дней и дослушано не больше
+# NEW_MAX_PLAYS раз) не ждёт своей очереди в круге на тысячу треков, а
+# давно не звучавшее (LONG_DAYS) вспоминается. Нелюбимое (вкус < 1) не
+# поднимается: давно не звучит оно как раз потому, что его пропускают.
+
+NEW_DAYS = 14
+NEW_MAX_PLAYS = 2
+NEW_BOOST = 1.6
+LONG_DAYS = 60
+LONG_BOOST = 1.3
+FRESH_KEY = "fresh_boost"
+
+
+def fresh_enabled() -> bool:
+    """Настройка «Новое и давнее — раньше» (по умолчанию вкл.)."""
+    try:
+        rows = db.db_query("SELECT value FROM settings WHERE key = ?", (FRESH_KEY,))
+    except Exception:  # noqa: BLE001 — старая база без таблицы — как по умолчанию
+        return True
+    return not rows or rows[0]["value"] != "off"
+
+
+def set_fresh_enabled(on: bool) -> None:
+    db.db_exec(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
+        (FRESH_KEY, "on" if on else "off"),
+    )
+
+
+HISTORY_TTL = 60.0  # с: в хвосте круга вес спрашивают на каждом треке
+_HISTORY: dict = {"at": 0.0, "value": None}
+
+
+def play_history() -> tuple[dict[str, float], dict[str, int]]:
+    """Когда трек звучал последний раз (секунды Unix) и сколько раз дослушан.
+    Без окна WINDOW_DAYS: «давно не звучал» смотрит дальше вкуса. Минуту
+    помнится: пороги — дни, а take в хвосте круга зовут на каждый трек."""
+    cached = _HISTORY["value"]
+    if cached is not None and time.time() - _HISTORY["at"] < HISTORY_TTL:
+        return cached
+    last: dict[str, float] = {}
+    full: dict[str, int] = {}
+    for row in db.db_query(
+        "SELECT path, MAX(COALESCE(heard_at, CAST(strftime('%s', played_at) AS REAL))) AS last,"
+        " SUM(CASE WHEN skipped = 0 THEN 1 ELSE 0 END) AS full FROM plays GROUP BY path"
+    ):
+        if row["last"] is not None:
+            last[row["path"]] = float(row["last"])
+        full[row["path"]] = int(row["full"] or 0)
+    value = (last, full)
+    _HISTORY.update(at=time.time(), value=value)
+    return value
+
+
+def fresh_multipliers(
+    rows: Iterable[dict],
+    taste: dict[str, float],
+    last: dict[str, float],
+    full: dict[str, int],
+    now: float | None = None,
+) -> dict[str, float]:
+    """Пути, которым положен подъём, и его множитель."""
+    now = time.time() if now is None else now
+    out: dict[str, float] = {}
+    for row in rows:
+        path, added = row.get("path"), row.get("added")
+        if not path or not added:
+            continue
+        age = now - float(added)
+        if taste.get(path, 1.0) < 1.0:
+            # Пропускаемое не поднимается ни как новое, ни как давнее: иначе
+            # 0,45 × 1,6 перевалило бы за DREG_WEIGHT, и трек перестал бы
+            # считаться «отстоем» круга (ревью 12.12.2026).
+            continue
+        if age < NEW_DAYS * 86400:
+            if full.get(path, 0) <= NEW_MAX_PLAYS:
+                out[path] = NEW_BOOST
+        elif age > LONG_DAYS * 86400 and now - last.get(path, 0.0) > LONG_DAYS * 86400:
+            out[path] = LONG_BOOST
+    return out

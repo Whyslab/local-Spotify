@@ -862,6 +862,15 @@ button.danger {
     border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 .mix-choice-label { color: var(--text-3); font-size: 11px; }
+.mix-choice.is-pair {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 12px;
+}
+.mix-choice.is-pair .mix-choice-options { flex: 0 0 auto; }
+.mix-choice.is-pair .mix-choice-option { flex: 0 0 auto; min-width: 52px; }
 .mix-choice-options { display: flex; gap: 4px; }
 .mix-choice-option {
     flex: 1;

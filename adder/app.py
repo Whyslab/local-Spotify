@@ -51,6 +51,7 @@ from . import (
     db,
     deck,
     discography,
+    djorder,
     duplicates,
     handoff,
     ingest,
@@ -2763,6 +2764,10 @@ class SettingsRequest(BaseModel):
     shelf_playlists: bool | None = None
     # Похожее из фонотеки в обычном перемешивании подборки (adder/deck.py).
     library_mix: bool | None = None
+    # Новое и давно не звучавшее — раньше в круге (adder/taste.py).
+    fresh_boost: bool | None = None
+    # Порядок «как диджей» в колоде (adder/djorder.py).
+    dj_order: bool | None = None
 
 
 @app.get("/api/settings")
@@ -2773,6 +2778,8 @@ def get_settings(authenticated: bool = Depends(verify_token)):
         "smart_engine": sonic.engine_level(),
         "shelf_playlists": shelves.export_enabled(),
         "library_mix": deck.mix_enabled(),
+        "fresh_boost": taste.fresh_enabled(),
+        "dj_order": djorder.enabled(),
     }
 
 
@@ -2784,6 +2791,10 @@ def put_settings(req: SettingsRequest, authenticated: bool = Depends(verify_toke
         sonic.set_engine_level(req.smart_engine)
     if req.library_mix is not None:
         deck.set_mix_enabled(req.library_mix)
+    if req.fresh_boost is not None:
+        taste.set_fresh_enabled(req.fresh_boost)
+    if req.dj_order is not None:
+        djorder.set_enabled(req.dj_order)
     if req.shelf_playlists is not None:
         shelves.set_export_enabled(req.shelf_playlists)
         if not req.shelf_playlists:
@@ -2909,7 +2920,7 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """Обычное перемешивание подборки или фонотеки: что играть дальше по
     общей колоде (adder/deck.py). Курсор двигают прослушивания, не этот запрос."""
     key, members, meta = _deck_set(req.playlist)
-    weight = _taste_weight()
+    weight = _taste_weight(meta)
     return deck.take(
         key,
         members,
@@ -2961,16 +2972,22 @@ def _library_mix(key: str, members: list[str], meta: dict[str, dict], weight):
     return pick
 
 
-def _taste_weight():
+def _taste_weight(meta: dict[str, dict] | None = None):
     """Множитель вкуса трека для колоды (adder/taste.py); неизвестный — 1.
     Считается при первом обращении: колода строится заново редко, а take
-    зовут на каждый трек (ревью 02.12.2026)."""
+    зовут на каждый трек (ревью 02.12.2026). С ``meta`` и настройкой
+    «Новое и давнее — раньше» — ещё и подъём нового и давно не звучавшего."""
     known: dict[str, float] | None = None
 
     def weight(path: str) -> float:
         nonlocal known
         if known is None:
             known = taste.current_multipliers()
+            if meta and taste.fresh_enabled():
+                last, full = taste.play_history()
+                boost = taste.fresh_multipliers(meta.values(), known, last, full)
+                for p, m in boost.items():
+                    known[p] = known.get(p, 1.0) * m
         return known.get(path, 1.0)
 
     return weight
@@ -2980,7 +2997,7 @@ def _taste_weight():
 def deck_reshuffle(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """«Перемешать заново»: новый порядок несыгранной части круга."""
     key, members, meta = _deck_set(req.playlist)
-    weight = _taste_weight()
+    weight = _taste_weight(meta)
     return deck.reshuffle(
         key,
         members,

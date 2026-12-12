@@ -8499,3 +8499,48 @@ def test_handoff_sends_the_queue_only_when_it_changes(page):
     }"""
     )
     assert sent == {"queues": [True, False, True, False], "kept": True}
+
+
+def test_new_and_dj_order_switches_save_to_the_server(page):
+    """«Новое и давнее раньше» и «Порядок как диджей» — в меню перемешивания,
+    по умолчанию вкл., выбор уходит на сервер (12.12.2026)."""
+    open_library(page)
+    page.locator("#libraryShuffle").click()
+    fresh = page.get_by_role("group", name="Новое и давнее раньше")
+    dj = page.get_by_role("group", name="Порядок как диджей")
+    fresh.locator("[aria-pressed=true]").filter(has_text="вкл").wait_for()
+    dj.locator("[aria-pressed=true]").filter(has_text="вкл").wait_for()
+    try:
+        dj.get_by_role("button", name="выкл").click()
+        page.wait_for_function(
+            "fetch('/api/settings', {headers: headers()}).then(r => r.json())"
+            ".then(d => d.dj_order === false && d.fresh_boost === true)"
+        )
+        fresh.get_by_role("button", name="выкл").click()
+        page.wait_for_function(
+            "fetch('/api/settings', {headers: headers()}).then(r => r.json())"
+            ".then(d => d.fresh_boost === false)"
+        )
+        assert dj.locator("[aria-pressed=true]").inner_text() == "выкл"
+    finally:
+        page.evaluate(
+            "fetch('/api/settings', {method: 'PUT', headers: {...headers(),"
+            " 'Content-Type': 'application/json'},"
+            " body: JSON.stringify({dj_order: true, fresh_boost: true})})"
+            ".then(() => { djOrder = 'on'; freshBoost = 'on'; })"
+        )
+
+
+def test_a_failed_deck_switch_goes_back(page):
+    def settings(route):
+        if route.request.method == "PUT":
+            route.fulfill(status=500, json={})
+        else:
+            route.continue_()
+
+    page.route("**/api/settings", settings)
+    try:
+        page.evaluate("djOrder = 'on'; setDjOrder('off', document.createElement('div')); true")
+        page.wait_for_function("djOrder === 'on'")
+    finally:
+        page.unroute("**/api/settings")

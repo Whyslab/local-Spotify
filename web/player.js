@@ -932,6 +932,10 @@ function openShuffleMenu(button) {
     /* top сбрасывается: у .row-menu он задан для меню строки и перебил бы низ. */
     menu.style.top = "auto";
     menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
+    /* Не выше места над кнопкой: в окне ноутбука (603 точки) меню с пятью
+     * переключателями уходило верхом за край, и «Обычное» было не нажать.
+     * Не помещается — листается внутри (overflow у .more-menu). */
+    menu.style.maxHeight = Math.max(box.top - 6 - menuCeiling(), 160) + "px";
 
     button.setAttribute("aria-expanded", "true");
     openMenu = { menu, button };
@@ -962,6 +966,14 @@ let smartEngine = "sonic";
 const LIBRARY_MIX_CHOICES = [["off", "выкл"], ["on", "вкл"]];
 let libraryMix = "on";
 
+/* Новое и давно не звучавшее — раньше в круге (adder/taste.py, fresh_boost).
+ * Действует, когда круг собирается: «Новый круг» или следующий. */
+let freshBoost = "on";
+
+/* Порядок «как диджей» (adder/djorder.py, dj_order): соседи в круге — с лучшим
+ * переходом. Как и freshBoost, действует, когда круг собирается. */
+let djOrder = "on";
+
 function renderMixChoice(menu) {
     for (const b of menu.querySelectorAll(".mix-choice-option[data-level]")) {
         b.setAttribute("aria-pressed", String(b.dataset.level === outsideMix));
@@ -972,12 +984,20 @@ function renderMixChoice(menu) {
     for (const b of menu.querySelectorAll(".mix-choice-option[data-library]")) {
         b.setAttribute("aria-pressed", String(b.dataset.library === libraryMix));
     }
+    for (const b of menu.querySelectorAll(".mix-choice-option[data-fresh]")) {
+        b.setAttribute("aria-pressed", String(b.dataset.fresh === freshBoost));
+    }
+    for (const b of menu.querySelectorAll(".mix-choice-option[data-dj]")) {
+        b.setAttribute("aria-pressed", String(b.dataset.dj === djOrder));
+    }
     const hint = menu.querySelector(".smart-hint");
     if (hint) hint.textContent = smartHint();
 }
 
 function appendMixChoice(menu) {
     menu.appendChild(choiceRow("Похожее из фонотеки", LIBRARY_MIX_CHOICES, "library", (value) => setLibraryMix(value, menu)));
+    menu.appendChild(choiceRow("Новое и давнее раньше", LIBRARY_MIX_CHOICES, "fresh", (value) => setFreshBoost(value, menu)));
+    menu.appendChild(choiceRow("Порядок как диджей", LIBRARY_MIX_CHOICES, "dj", (value) => setDjOrder(value, menu)));
     menu.appendChild(choiceRow("Подмешивать новое", MIX_LEVELS, "level", (level) => setOutsideMix(level, menu)));
     menu.appendChild(choiceRow("Умное", ENGINE_CHOICES, "engine", (engine) => setSmartEngine(engine, menu)));
     /* Подпись «Умное» — та, что про подмес. */
@@ -991,7 +1011,8 @@ function appendMixChoice(menu) {
 
 function choiceRow(title, choices, field, onPick) {
     const row = document.createElement("div");
-    row.className = "mix-choice";
+    /* Два варианта («вкл/выкл», «по звуку/по темпу») — в одну строку с подписью. */
+    row.className = choices.length === 2 ? "mix-choice is-pair" : "mix-choice";
     row.setAttribute("role", "group");
     row.setAttribute("aria-label", title);
     const label = document.createElement("span");
@@ -1020,7 +1041,50 @@ async function loadOutsideMix() {
         if (MIX_LEVELS.some(([level]) => level === data.outside_mix)) outsideMix = data.outside_mix;
         if (ENGINE_CHOICES.some(([engine]) => engine === data.smart_engine)) smartEngine = data.smart_engine;
         if (typeof data.library_mix === "boolean") libraryMix = data.library_mix ? "on" : "off";
+        if (typeof data.fresh_boost === "boolean") freshBoost = data.fresh_boost ? "on" : "off";
+        if (typeof data.dj_order === "boolean") djOrder = data.dj_order ? "on" : "off";
     } catch (e) { /* без сети — как было */ }
+}
+
+/* Настройки, которые действуют, когда круг собирается: «Новое и давнее
+ * раньше» и «Порядок как диджей». Сам круг при переключении не трогается —
+ * «Перемешать заново» при маленьком остатке начала бы новый. */
+const deckChoiceCalls = {};
+/* Последнее значение, которое сервер принял: откат — к нему, а не к
+ * непринятому выбору предыдущего клика (ревью 12.12.2026). */
+const deckChoiceSaved = {};
+
+async function saveDeckChoice(field, label, value, was, apply, menu) {
+    const call = (deckChoiceCalls[field] || 0) + 1;
+    deckChoiceCalls[field] = call;
+    if (!(field in deckChoiceSaved)) deckChoiceSaved[field] = was;
+    apply(value);
+    renderMixChoice(menu);
+    try {
+        const r = await fetch("/api/settings", {
+            method: "PUT",
+            headers: { ...headers(), "Content-Type": "application/json" },
+            body: JSON.stringify({ [field]: value === "on" }),
+        });
+        if (!r.ok) throw new Error("Ошибка " + r.status);
+        deckChoiceSaved[field] = value;
+        if (call === deckChoiceCalls[field] && player.deck) {
+            setPlayerNote(`«${label}» ${value === "on" ? "включится" : "выключится"} с «Перемешать заново» или нового круга`);
+        }
+    } catch (e) {
+        if (call !== deckChoiceCalls[field]) return;
+        apply(deckChoiceSaved[field]);
+        if (menu.isConnected) renderMixChoice(menu);
+        setPlayerNote(`Не сохранилось «${label}» — нет связи со службой`);
+    }
+}
+
+function setFreshBoost(value, menu) {
+    return saveDeckChoice("fresh_boost", "Новое и давнее раньше", value, freshBoost, v => { freshBoost = v; }, menu);
+}
+
+function setDjOrder(value, menu) {
+    return saveDeckChoice("dj_order", "Порядок как диджей", value, djOrder, v => { djOrder = v; }, menu);
 }
 
 let libraryMixCall = 0;

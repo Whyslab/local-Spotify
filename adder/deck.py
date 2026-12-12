@@ -32,6 +32,9 @@
   «Перемешать заново» при маленьком остатке начинает новый круг (12.12.2026:
   у «Любимого» в остатке было 67 треков из 1120, 46 уже пропускались, и кнопка
   тасовала только их).
+* Соседей в собранной колоде подбирает порядок «как диджей»
+  (adder/djorder.py): из ближайших треков следующим встаёт тот, к которому
+  переход сведётся лучше всего; трек уезжает не дальше нескольких мест.
 * В обычное перемешивание подборки подмешивается похожее из фонотеки (каждый
   ``MIX_EVERY``-й трек, настройка ``library_mix``). Подмешанные живут рядом с
   колодой (``extra``/``extra_heard``) и курсор круга не двигают.
@@ -45,7 +48,7 @@ import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from . import db
+from . import db, djorder
 
 logger = logging.getLogger(__name__)
 
@@ -287,7 +290,35 @@ def build(
         for path in (p for p in order if p in blocked):
             tail.insert(rng.randint(0, len(tail)), path)
         order = free[:head] + tail
-    return _spread_artists(order, meta, _gaps(order, meta), head, blocked)
+    gaps = _gaps(order, meta)
+    order = _spread_artists(order, meta, gaps, head, blocked)
+    return _dj_order(order, meta, gaps, head, blocked)
+
+
+def _dj_order(
+    order: list[str], meta: Meta, gaps: dict[str, int], head: int, blocked: frozenset[str]
+) -> list[str]:
+    """Соседи — с лучшим переходом (adder/djorder.py, настройка ``dj_order``).
+    Разнос артистов и запрет хвоста прошлого круга в начале нового — те же."""
+    if len(order) < 3 or not djorder.enabled():
+        return order
+    prof = djorder.profiles()
+    if not prof:
+        return order
+
+    def clash(done: list[str], cand: str) -> bool:
+        if len(done) < head and cand in blocked:
+            return True
+        return _clashes(done, len(done), artists_of(meta.get(cand, {})), gaps, meta)
+
+    try:
+        mixed = djorder.sequence(order, prof, djorder.similar_from_db(order), clash)
+    except Exception:  # noqa: BLE001 — порядок без диджея лучше, чем без колоды
+        logger.exception("dj order failed; plain order kept")
+        return order
+    # Трек, который обогнали WINDOW раз, встаёт без выбора — иногда рядом со
+    # своим артистом. Разнос — ещё раз, как после баланса.
+    return _spread_artists(mixed, meta, gaps, head, blocked)
 
 
 # ---------------------------------------------------------------------------

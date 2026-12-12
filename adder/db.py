@@ -23,6 +23,14 @@ SONIC_SCHEMA = """CREATE TABLE IF NOT EXISTS sonic(
     danceable REAL, voice REAL, arousal REAL, valence REAL,
     analyzed_at TEXT DEFAULT (datetime('now','localtime')))"""
 
+# Края треков для порядка «как диджей» (scripts/boundaries.py, adder/djorder.py):
+# stamp — размер и время изменения файла, data — JSON концовки и начала.
+BOUNDARIES_SCHEMA = """CREATE TABLE IF NOT EXISTS boundaries(
+    path TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL,
+    data TEXT NOT NULL,
+    analyzed_at TEXT DEFAULT (datetime('now','localtime')))"""
+
 logger = __import__("logging").getLogger(__name__)
 
 
@@ -241,6 +249,7 @@ def db_init():
     # Звучание треков (scripts/embed_audio.py, adder/sonic.py): служба читает
     # таблицу и до первого расчёта.
     db_exec(SONIC_SCHEMA)
+    db_exec(BOUNDARIES_SCHEMA)
 
     # «Клипы» — очередь на починку (adder/repair.py). status: probe (служба
     # смотрит текст, класть ли в «Клипы»), queued, working, ready, failed,
