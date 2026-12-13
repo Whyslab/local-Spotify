@@ -791,3 +791,146 @@ def test_an_empty_mix_is_not_asked_again_at_once():
     deck.forget_leases()
     _take(mix=_mixer([], calls))
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Пропущено подряд — другое звучание (журнал айфона 03–13.12.2026)
+
+
+def _cloud(path: str) -> int | None:
+    """Шесть «облаков» по номеру артиста; совместные треки — без облака."""
+    return int(path[1:3]) % 6 if path.startswith("A") else None
+
+
+STEER_KEY = "playlist:Steer"
+STEER_MEMBERS = [r["path"] for r in ROWS]
+
+
+def _steer_take(**kw):
+    return deck.take(STEER_KEY, STEER_MEMBERS, META, "phone", rng=random.Random(3), **kw)
+
+
+def _heard(path, round_, *, skipped=True, seconds=4.0, key=STEER_KEY):
+    deck.heard(
+        path,
+        started=time.time() - seconds,
+        played_seconds=seconds,
+        skipped=skipped,
+        source_key=key,
+        source_round=round_,
+    )
+
+
+def _skip_three(first):
+    order = [p for p in first["order"] if p.startswith("A")]
+    for path in order[:3]:
+        _heard(path, first["round"])
+    return order[:3]
+
+
+def test_three_early_skips_in_a_row_bring_another_sound():
+    first = _steer_take(cloud=_cloud)
+    skipped = _skip_three(first)
+    before = deck._load(STEER_KEY)
+    after = _steer_take(cloud=_cloud)
+    state = deck._load(STEER_KEY)
+    assert after["steered"] is True
+    avoid = {_cloud(p) for p in skipped}
+    head = after["order"][: deck.STEER_PULL]
+    assert all(_cloud(p) is not None and _cloud(p) not in avoid for p in head), head
+    # Только перестановка остатка: состав, сыгранное и круг — те же.
+    assert sorted(state["order"]) == sorted(before["order"])
+    assert state["heard"] == before["heard"] and state["round"] == before["round"]
+    # Соседние вытянутые не делят артиста; пропущенные вперёд не вернулись.
+    for one, two in zip(head, head[1:], strict=False):
+        assert not set(deck.artists_of(META[one])) & set(deck.artists_of(META[two]))
+    assert not set(head) & set(skipped)
+    # Один раз: следующая выдача — без новой перестановки.
+    again = _steer_take(cloud=_cloud)
+    assert again["steered"] is False and again["order"] == after["order"]
+
+
+def test_a_real_listen_between_skips_starts_the_count_again():
+    first = _steer_take(cloud=_cloud)
+    order = [p for p in first["order"] if p.startswith("A")]
+    _heard(order[0], first["round"])
+    _heard(order[1], first["round"])
+    _heard(order[2], first["round"], skipped=False, seconds=150.0)
+    _heard(order[3], first["round"])
+    assert _steer_take(cloud=_cloud)["steered"] is False
+
+
+def test_late_skips_from_the_last_round_do_not_count():
+    """Пропуски прошлого круга, дошедшие без сети позже, — не «сейчас»."""
+    first = _steer_take(cloud=_cloud)
+    order = [p for p in first["order"] if p.startswith("A")]
+    for path in order[:3]:
+        _heard(path, first["round"] - 1)
+    assert "steer" not in deck._load(STEER_KEY)
+    assert _steer_take(cloud=_cloud)["steered"] is False
+
+
+def test_skips_of_tracks_outside_the_deck_do_not_count():
+    _steer_take(cloud=_cloud)
+    state = deck._load(STEER_KEY)
+    for n in range(3):
+        _heard(f"Чужое/t{n}.m4a", state["round"])
+    assert "steer" not in deck._load(STEER_KEY)
+
+
+def test_a_take_without_the_sound_space_keeps_the_wish():
+    """Служба грузит пространство звучания вне замка колод, только когда
+    колода ждёт смены (deck.wants_steer). Выдача без него просьбу не теряет."""
+    first = _steer_take(cloud=_cloud)
+    assert deck.wants_steer(STEER_KEY) is False
+    _skip_three(first)
+    assert deck.wants_steer(STEER_KEY) is True
+    assert _steer_take()["steered"] is False
+    assert deck.wants_steer(STEER_KEY) is True
+    assert _steer_take(cloud=_cloud)["steered"] is True
+    assert deck.wants_steer(STEER_KEY) is False
+
+
+def test_skips_in_another_deck_do_not_count_here():
+    first = _steer_take(cloud=_cloud)
+    order = [p for p in first["order"] if p.startswith("A")]
+    for path in order[:3]:
+        _heard(path, first["round"], key="playlist:Другая")
+    assert _steer_take(cloud=_cloud)["steered"] is False
+
+
+def test_without_known_sound_nothing_moves_and_the_wish_is_dropped():
+    first = _steer_take(cloud=_cloud)
+    _skip_three(first)
+    before = _steer_take(cloud=lambda path: None)
+    assert before["steered"] is False
+    assert "steer" not in deck._load(STEER_KEY)
+    # И когда звук узнали — старая просьба уже не срабатывает.
+    assert _steer_take(cloud=_cloud)["steered"] is False
+
+
+def test_steering_waits_for_a_whole_deck_take():
+    """Перемешивание очереди (only) не меняет звучание — просьба ждёт выдачи
+    всей колоды."""
+    first = _steer_take(cloud=_cloud)
+    _skip_three(first)
+    part = _steer_take(cloud=_cloud, only=first["order"][:40])
+    assert part["steered"] is False
+    assert _steer_take(cloud=_cloud)["steered"] is True
+
+
+def test_the_player_hears_about_the_new_sound_through_the_api(client, monkeypatch):
+    from adder import app as app_module
+
+    class Space:
+        def cloud_of(self, path):
+            return _cloud(path)
+
+    monkeypatch.setattr(app_module.sonic, "load_space", lambda rows: Space())
+    first = take(client, device="phone")
+    tag = {"key": first["key"], "round": first["round"]}
+    for path in [p for p in first["order"] if p.startswith("A")][:3]:
+        play(client, path, deck_tag=tag, skipped=True)
+    after = take(client, device="phone")
+    assert after["steered"] is True
+    assert take(client, device="phone")["steered"] is False

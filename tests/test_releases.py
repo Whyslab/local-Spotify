@@ -568,7 +568,16 @@ def test_a_failing_release_check_does_not_fail_the_night(capsys):
 
 def test_the_night_reports_what_it_found(deezer, capsys):
     baseline()
+    from types import SimpleNamespace
+
     library = type("L", (), {"library_index": staticmethod(lambda: LIBRARY)})
-    _export_script().new_releases(library, releases)
+    # Даты релизов отсчитаны от NOW, а не от сегодня: без now= «свежий» альбом
+    # через два месяца после NOW выпадал из окна (CI красный с 09.12.2026).
+    pinned = SimpleNamespace(
+        check=lambda rows: releases.check(rows, now=NOW),
+        tell=releases.tell,
+        queue_downloads=releases.queue_downloads,
+    )
+    _export_script().new_releases(library, pinned)
     out = capsys.readouterr().out
     assert "спрошено артистов 1, неузнанных 1, новых 1" in out

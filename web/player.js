@@ -557,31 +557,60 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
  * не получил ни кадра — значит, он застрял (см. freshDeck). Тогда — свежий
  * элемент и ссылка мимо service worker (fresh=1 sw.js пропускает): застревал,
  * судя по журналу службы, сам запрос звука — до сервера он не доходил.
- * Скачанный трек (sig=offline) играет только через worker — ему без обхода. */
+ * Скачанный трек (sig=offline) играет только через worker — ему без обхода.
+ *
+ * Страница скрыта (айфон в кармане) — свежий элемент нельзя: iOS не даёт
+ * включить в фоне элемент, который ещё не играл (12.12.2026 трижды
+ * NotAllowedError — музыка стояла до разблокировки). Тогда ссылка ставится
+ * заново тому же элементу, а свежий — когда страницу откроют, если трек так и
+ * не пошёл. */
 function watchLoad(generation, track, url, options) {
     const el = player.audio;
     /* Новое со стороны сервер сначала скачивает (до ~20 с) — ему дольше. */
     const wait = isOutside(track) ? LOAD_WATCH_OUTSIDE_MS : LOAD_WATCH_MS;
+    const retryUrl = url.includes("sig=offline") ? url : url + "&fresh=1";
+    /* Всё ещё ждём именно этот трек на этом элементе, и он не пошёл. */
+    const stuck = (on) => generation === player.generation && player.audio === on
+        && on.readyState < 2 && !on.paused && !player.started;
+    const report = (e, same) => {
+        /* Повтор в фоне сменился свежим элементом — его play() прерван нами. */
+        if (same && e.name === "AbortError" && player.audio !== el) return;
+        if (typeof journal === "function") {
+            journal("player:load-retry-failed", { name: e.name, message: e.message, same }, track.path);
+        }
+        renderPlayer();
+    };
+    const fresh = () => {
+        const next = freshDeck(el);
+        if (typeof mixAttach === "function" && mixEnabled()) mixAttach(next);
+        applyVolume();
+        next.src = retryUrl;
+        if (options.startAt > 0) next.currentTime = options.startAt;
+        next.play().then(() => {
+            if (generation === player.generation && player.audio === next) trackStarted();
+        }).catch((e) => report(e, false));
+    };
     setTimeout(() => {
-        if (generation !== player.generation || player.audio !== el || el.readyState >= 2) return;
         /* На паузе — человек сам остановил; уже играл — это не «не пошёл», а
          * подвисание посреди трека, его ведёт watchForStall (ревью 02.12.2026:
          * иначе сторож включал музыку после паузы и начинал трек с нуля). */
-        if (el.paused || player.started) return;
+        if (!stuck(el)) return;
+        const hidden = document.hidden;
         const state = typeof journalAudioState === "function" ? journalAudioState(el) : {};
-        if (typeof journal === "function") journal("player:load-stuck", state, track.path);
-        playerEvent("load-stuck", `rs=${el.readyState} ns=${el.networkState}`);
-        const fresh = freshDeck(el);
-        if (typeof mixAttach === "function" && mixEnabled()) mixAttach(fresh);
-        applyVolume();
-        fresh.src = url.includes("sig=offline") ? url : url + "&fresh=1";
-        if (options.startAt > 0) fresh.currentTime = options.startAt;
-        fresh.play().then(() => {
-            if (generation === player.generation && player.audio === fresh) trackStarted();
-        }).catch((e) => {
-            if (typeof journal === "function") journal("player:load-retry-failed", { name: e.name, message: e.message }, track.path);
-            renderPlayer();
-        });
+        if (typeof journal === "function") journal("player:load-stuck", { ...state, hidden }, track.path);
+        playerEvent("load-stuck", `rs=${el.readyState} ns=${el.networkState}${hidden ? " (фон)" : ""}`);
+        if (!hidden) { fresh(); return; }
+        el.src = retryUrl;
+        if (options.startAt > 0) el.currentTime = options.startAt;
+        el.play().then(() => {
+            if (generation === player.generation && player.audio === el) trackStarted();
+        }).catch((e) => report(e, true));
+        const onShow = () => {
+            if (document.hidden) return;
+            document.removeEventListener("visibilitychange", onShow);
+            if (stuck(el)) fresh();
+        };
+        document.addEventListener("visibilitychange", onShow);
     }, wait);
 }
 
@@ -1561,6 +1590,11 @@ async function syncDeck(action = "take") {
     player.order = [...kept, ...ahead, ...rest];
     player.orderAt = at >= 0 ? kept.length - 1 : -1;
     player.nextRound = null;
+    /* Пропущено подряд — сервер поставил вперёд другое звучание (adder/deck.py). */
+    if (data.steered) {
+        setPlayerNote("Другое звучание — три пропуска подряд");
+        if (typeof journal === "function") journal("deck:steered", { key: deck.key, round: deck.round });
+    }
     saveQueueSoon();
     renderQueuePanel();
     return true;
@@ -2723,6 +2757,7 @@ function shuffleTracks(tracks, noteId) {
 
 function togglePlay() {
     if (!player.queue.length) return;
+    if (typeof mixForgetCut === "function") mixForgetCut();
     if (typeof journal === "function") {
         const now = player.queue[player.index];
         journal("player:toggle", { paused: player.audio.paused, src: Boolean(player.audio.getAttribute("src")) }, now ? now.path : "");

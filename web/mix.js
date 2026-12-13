@@ -47,6 +47,14 @@ const MIX_NUDGE_RATE = 0.04;   // доля скорости B при такой 
 const MIX_NUDGE_RATE_MAX = 0.15;
 const MIX_SEEKS_MAX = 4;
 
+/* Audio Session API (Safari 16.4+): страница играет музыку. С типом «auto»
+ * iOS прерывает Web Audio, когда гаснет экран, — а элемент в графе звучит
+ * только через него (12.12.2026). С «playback» контекст живёт в фоне.
+ * Другие браузеры API не знают — строка для них ничего не делает. */
+if (navigator.audioSession) {
+    try { navigator.audioSession.type = "playback"; } catch (e) { /* только чтение */ }
+}
+
 const mix = {
     ctx: null,
     ready: null,       // Promise<boolean>: слух (mix-tap.js) загружен
@@ -55,6 +63,7 @@ const mix = {
     prep: null,        // связка для текущей пары: {from, to, status, plan, buffer, ref}
     run: null,         // идущий переход
     last: null,        // как прошёл последний (для журнала и тестов)
+    cut: null,         // звук прервала система: {el, at, generation, when, held}
 };
 
 class MixError extends Error {}
@@ -78,18 +87,77 @@ function mixContext() {
         mix.silent = mix.ctx.createGain();
         mix.silent.gain.value = 0;
         mix.silent.connect(mix.ctx.destination);
-        mix.ctx.addEventListener("statechange", () => {
-            /* Подключённый элемент звучит только через контекст: остановился
-             * контекст — замолчала музыка. Пробуем поднять и пишем в журнал. */
-            if (mix.ctx.state !== "running" && mix.nodes.has(player.audio) && !audioPaused()) {
-                mix.ctx.resume().catch(() => {});
-                playerEvent("mix-fail", "звук Web Audio остановлен: " + mix.ctx.state);
-            }
-        });
+        mix.ctx.addEventListener("statechange", mixStateChanged);
     }
     if (mix.ctx.state === "suspended") mix.ctx.resume().catch(() => {});
     return mix.ctx;
 }
+
+/* Подключённый элемент звучит только через контекст: остановился контекст —
+ * замолчала музыка, а элемент идёт дальше. Пробуем поднять. Не поднялся за
+ * MIX_CUT_GRACE_MS (айфон в кармане: iOS прерывает звук, resume() в фоне не
+ * проходит) — трек встаёт туда, где пропал звук: 12.12.2026 «Maestro» доиграл
+ * до конца в тишину. Звук вернулся сам (кончился звонок, экран включили) —
+ * играть дальше, если человек тем временем ничего не трогал. */
+const MIX_CUT_GRACE_MS = 1500;
+const MIX_CUT_RESUME_MS = 15 * 60 * 1000;  // дольше — не включать само
+
+function mixStateChanged() {
+    const state = mix.ctx.state;
+    if (state === "running") { mixAfterCut(); return; }
+    if (state === "closed" || !mix.nodes.has(player.audio) || audioPaused()) return;
+    mix.ctx.resume().catch(() => {});
+    const el = player.audio;
+    /* Второй сигнал того же обрыва (interrupted → suspended) точку не
+     * сдвигает: звук пропал при первом (рецензия 13.12.2026). */
+    const prev = mix.cut;
+    if (prev && prev.el === el && prev.generation === player.generation) return;
+    playerEvent("mix-fail", "звук Web Audio остановлен: " + state);
+    const cut = { el, at: el.currentTime, generation: player.generation, when: Date.now(),
+        held: false, pausing: false };
+    mix.cut = cut;
+    setTimeout(() => {
+        if (mix.cut !== cut || mix.ctx.state === "running") return;
+        const same = player.audio === el && player.generation === cut.generation;
+        /* Уходящий доиграл, звучал хвост перехода: встать на следующем там,
+         * куда дошёл переход, — как «пауза» в эту минуту. Само не включаем:
+         * точку обрыва внутри перехода не вернуть. */
+        if (same && mixSounding()) {
+            mix.cut = null;
+            mixPauseOnNext();
+            return;
+        }
+        /* Сменился трек или паузу уже поставил кто-то другой (другое
+         * устройство, починка, сбой звука) — возвращать нечего. */
+        if (!same || el.paused) { mix.cut = null; return; }
+        if (mix.run) mixCancel(new MixError("звук прерван системой"), false);
+        cut.pausing = true;
+        player.pauseReason = "звук прерван системой";
+        el.pause();
+        if (Number.isFinite(cut.at)) el.currentTime = cut.at;
+        cut.held = true;
+        renderPlayer();
+    }, MIX_CUT_GRACE_MS);
+}
+
+function mixAfterCut() {
+    const cut = mix.cut;
+    mix.cut = null;
+    if (!cut || !cut.held) return;
+    if (player.audio !== cut.el || player.generation !== cut.generation || !cut.el.paused) return;
+    if (Date.now() - cut.when > MIX_CUT_RESUME_MS) return;
+    cut.el.play().catch((e) => {
+        if (typeof journal === "function") journal("mix:resume-refused", { name: e.name, message: e.message });
+        renderPlayer();
+    });
+}
+
+/* Человек сам взялся за плеер (или за страницу), музыку забрало другое
+ * устройство — его решение главнее: прерванное само не включать. */
+function mixForgetCut() {
+    mix.cut = null;
+}
+for (const name of ["pointerdown", "keydown"]) document.addEventListener(name, mixForgetCut, true);
 
 /* Подключить элемент к графу — до того, как он заиграет: на ходу подключение
  * дало бы щелчок. Обратно не отключить: подключённый звучит только так. */
@@ -736,7 +804,13 @@ function mixPauseOnNext() {
  * уходящего трека — отмена (назад к нему). Пауза в самом конце трека — это
  * его конец, а не кнопка. */
 onAudio("timeupdate", mixTick);
-onAudio("pause", () => { if (mix.run && !player.audio.ended) mixCancel(null); });
+onAudio("pause", () => {
+    if (mix.run && !player.audio.ended) mixCancel(null);
+    /* Пауза не от обрыва (наша ставит pausing) — обрыв больше не возвращать. */
+    const cut = mix.cut;
+    if (cut && cut.pausing) cut.pausing = false;
+    else if (cut) mix.cut = null;
+});
 onAudio("seeking", () => {
     const run = mix.run;
     if (!run) return;

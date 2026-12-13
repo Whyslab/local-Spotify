@@ -38,6 +38,11 @@
 * В обычное перемешивание подборки подмешивается похожее из фонотеки (каждый
   ``MIX_EVERY``-й трек, настройка ``library_mix``). Подмешанные живут рядом с
   колодой (``extra``/``extra_heard``) и курсор круга не двигают.
+* ``STEER_AFTER`` ранних пропусков подряд в этой колоде — «не то настроение»:
+  следующая выдача ставит вперёд треки из других облаков звучания
+  (adder/sonic.py). На айфоне 03–13.12.2026 треки листали кнопками экрана
+  блокировки — 323 из 476 пропущены за первые 10 с, а колода продолжала тем
+  же рядом.
 """
 
 import json
@@ -99,6 +104,10 @@ MIX_BATCH = 40
 MIX_KEY = "library_mix"
 # Сколько убранных из набора помнить, чтобы не подмешивать их обратно.
 GONE_KEEP = 500
+# Смена звучания после пропусков подряд (см. начало файла).
+STEER_AFTER = 3
+STEER_PULL = 8  # сколько треков другого звучания встаёт вперёд
+STEER_SEARCH = 150  # где их искать: в начале остатка круга
 # Подбор ничего не дал — следующая попытка не раньше.
 MIX_DRY_SECONDS = 3600
 
@@ -568,6 +577,71 @@ def _leased_by_others(key: str, device: str, now: float) -> set[str]:
     return out
 
 
+Cloud = Callable[[str], int | None]
+
+
+def _steer(state: dict, meta: Meta, cloud: Cloud) -> bool:
+    """Поставить вперёд треки других облаков, чем у пропущенных подряд.
+
+    Только перестановка остатка круга: сыгранное, круг и состав не меняются.
+    Раз пропущенные в этом круге (``moved``) вперёд не тянутся, соседние
+    вытянутые не делят артиста."""
+    skipped = state.pop("steer", None) or []
+    avoid = {c for c in (cloud(p) for p in skipped) if c is not None}
+    if not avoid:
+        return False
+    heard = set(state["heard"])
+    remaining = [p for p in state["order"] if p not in heard]
+    moved = set(state["moved"]) | set(skipped)
+    picks: list[str] = []
+    last: set[str] = set()
+    for path in remaining[:STEER_SEARCH]:
+        if path in moved:
+            continue
+        c = cloud(path)
+        if c is None or c in avoid:
+            continue
+        names = set(artists_of(meta.get(path, {})))
+        if names & last:
+            continue
+        picks.append(path)
+        last = names
+        if len(picks) == STEER_PULL:
+            break
+    if len(picks) < 2:
+        return False
+    chosen = set(picks)
+    done = [p for p in state["order"] if p in heard]
+    state["order"] = done + picks + [p for p in remaining if p not in chosen]
+    return True
+
+
+def wants_steer(key: str) -> bool:
+    """Ждёт ли колода смены звучания — служба тогда заранее, вне замка колод,
+    загружает пространство звучания (его сборка — секунды)."""
+    with _LOCK:
+        state = _load(key)
+        return bool(state and state.get("steer"))
+
+
+def _count_streak(state: dict, path: str, early_skip: bool) -> bool:
+    """Ранние пропуски подряд в своей колоде. Набралось ``STEER_AFTER`` —
+    следующая выдача меняет звучание. Возвращает, поменялось ли состояние."""
+    streak = state.get("streak", [])
+    if not early_skip:
+        if not streak:
+            return False
+        state["streak"] = []
+        return True
+    if path not in streak:
+        streak = [*streak, path][-STEER_AFTER:]
+    if len(streak) >= STEER_AFTER:
+        state["steer"] = streak
+        streak = []
+    state["streak"] = streak
+    return True
+
+
 def take(
     key: str,
     members: list[str],
@@ -578,6 +652,7 @@ def take(
     rng: random.Random | None = None,
     weight: Weight | None = None,
     mix: Mix | None = None,
+    cloud: Cloud | None = None,
 ) -> dict[str, Any]:
     """Что играть дальше: несыгранное этого круга по порядку колоды.
 
@@ -611,6 +686,14 @@ def take(
                 extra={"task_id": "deck"},
             )
             state = _roll(state, members, meta, rng, now, weight)
+            changed = True
+        steered = False
+        if only is None and cloud is not None and state.get("steer"):
+            # Пропущено подряд — дальше другое звучание. Облака трека
+            # неизвестны (звук не разобран) — просьба снимается в _steer:
+            # иначе висела бы до конца круга. Без ``cloud`` (служба не стала
+            # грузить пространство) просьба ждёт следующей выдачи.
+            steered = _steer(state, meta, cloud)
             changed = True
         remaining = _remaining(state)
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and members:
@@ -671,6 +754,7 @@ def take(
             "fresh_on_reshuffle": only is None and _fresh_on_reshuffle(state),
             "left": len(remaining),
             "total": len(state["order"]),
+            "steered": steered,
         }
 
 
@@ -785,6 +869,24 @@ def heard(
             state = _load(key)
             if state is None:
                 continue
+            # Серия — только своих пропусков этого круга и треков этой колоды:
+            # запоздавшее без сети из прошлого круга её не трогает (рецензия
+            # 13.12.2026).
+            member = (
+                path in state["order"]
+                or (state.get("next") is not None and path in state["next"])
+                or path in state.get("extra", ())
+            )
+            streak_changed = (
+                source_key == key
+                and source_round == state["round"]
+                and member
+                and _count_streak(state, path, skipped and played_seconds < SKIP_SECONDS)
+            )
+            if streak_changed:
+                _save(key, state)
+                if key not in changed:
+                    changed.append(key)
             if path in state.get("extra", ()) and path not in state.get("extra_heard", ()):
                 # Подмешанный из фонотеки: прозвучал или пропущен — в этом круге
                 # больше не предлагается. Курсор колоды он не двигает.

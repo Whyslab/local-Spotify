@@ -8391,14 +8391,17 @@ def test_similar_tracks_under_a_playlist_are_offered_and_added(page, server):
 def test_year_in_review_opens_from_stats_and_pages_through(page, server):
     """«Итоги года» (просьба 24.11.2026): вход в «Статистике», слайды листаются
     кнопками и точками, Esc закрывает, баннер на главной — только в сезон."""
-    from adder import db
+    from adder import db, stats
 
-    year = datetime.date.today().year
-    for day in range(1, 4):
+    # Год — тот, чьи итоги сейчас показываются (до 15 января — прошлый), и дни,
+    # которые уже прошли: с датой «февраль этого года» тест краснел бы каждый
+    # январь (разбор 13.12.2026, прогон со сдвинутыми часами).
+    year = stats.wrapped_year(datetime.date.today())
+    for day in range(2, 5):
         db.db_exec(
             "INSERT INTO plays(path, played_at, played_seconds, duration, skipped, source, mode) "
             "VALUES(?, ?, 600, 12, 0, 'player', 'manual')",
-            (QUIET_PATH, f"{year}-02-0{day} 20:00:00"),
+            (QUIET_PATH, f"{year}-01-0{day} 20:00:00"),
         )
     page.set_viewport_size({"width": 1266, "height": 760})
     page.evaluate("switchView('viewStats')")

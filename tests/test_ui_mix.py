@@ -651,3 +651,185 @@ def test_a_seek_that_lands_a_third_of_a_second_behind_still_docks(server, browse
         assert errors == []
     finally:
         context.close()
+
+
+# ---------------- Айфон в кармане (журнал 12.12.2026) ----------------
+
+
+def test_sound_cut_off_by_the_system_waits_where_it_stopped(opened):
+    """Экран погас посреди трека, iOS прервала Web Audio («interrupted»), а
+    resume() в фоне не вышел: элемент, подключённый к графу, доиграл «Maestro»
+    до конца в тишину. Теперь трек встаёт там, где пропал звук, и идёт дальше
+    сам, когда звук вернулся."""
+    page, _, events = opened
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    page.evaluate(
+        """() => {
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            mix.ctx.resume = () => Promise.resolve();  // как iOS в фоне: не поднимается
+            window.__cutAt = player.audio.currentTime;
+            mix.ctx.suspend();
+        }"""
+    )
+    wait(page, "player.audio.paused", timeout=6)
+    cut = page.evaluate("window.__cutAt")
+    assert abs(page.evaluate("player.audio.currentTime") - cut) < 0.6
+    assert page.evaluate("player.index") == 0
+    wait_event(page, events, "pause")
+    assert any("прерван" in e.get("detail", "") for e in events if e["event"] == "pause"), events
+    # Звук вернулся (кончился звонок, разблокировали) — дальше с того же места.
+    page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+    wait(page, "!player.audio.paused && mix.ctx.state === 'running'", timeout=6)
+    assert page.evaluate("player.index") == 0
+    assert page.evaluate("player.audio.currentTime") < cut + 3
+
+
+def test_a_short_cut_off_that_comes_back_does_not_pause(opened):
+    page, _, _ = opened
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    page.evaluate("mix.ctx.suspend()")  # resume() настоящий — контекст сразу встаёт
+    page.wait_for_timeout(2500)
+    assert page.evaluate("!player.audio.paused && mix.ctx.state === 'running'")
+
+
+def test_a_user_pause_during_the_cut_off_is_not_undone(opened):
+    page, _, _ = opened
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    page.evaluate(
+        """() => {
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            mix.ctx.resume = () => Promise.resolve();
+            mix.ctx.suspend();
+        }"""
+    )
+    wait(page, "player.audio.paused", timeout=6)
+    # Человек сам включил и снова выключил, пока звук ещё не вернулся, — его
+    # пауза главнее: вернувшийся звук трек не включает.
+    page.evaluate("togglePlay()")
+    wait(page, "!player.audio.paused")
+    page.evaluate("togglePlay()")
+    page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+    wait(page, "mix.ctx.state === 'running'")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("player.audio.paused")
+
+
+def _start_and_cut(page):
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    page.evaluate(
+        """() => {
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            mix.ctx.resume = () => Promise.resolve();
+            mix.ctx.suspend();
+        }"""
+    )
+
+
+def test_a_pause_from_elsewhere_during_the_cut_off_is_not_undone(opened):
+    """Пока звук прерван, музыку забрало другое устройство (или починка, или
+    сбой звука поставили паузу): вернувшийся звук трек сам не включает."""
+    page, _, _ = opened
+    _start_and_cut(page)
+    page.evaluate("player.pauseReason = 'продолжили на другом устройстве'; player.audio.pause()")
+    page.wait_for_timeout(2000)
+    page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+    wait(page, "mix.ctx.state === 'running'")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("player.audio.paused")
+
+
+def test_a_second_signal_of_the_same_cut_off_keeps_the_spot(opened):
+    """iOS может прислать interrupted, а потом suspended: трек встаёт туда, где
+    пропал звук при первом сигнале, а не при втором."""
+    page, _, _ = opened
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    page.evaluate(
+        """() => {
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            mix.ctx.resume = () => Promise.resolve();
+            window.__cutAt = player.audio.currentTime;
+            mix.ctx.suspend();
+        }"""
+    )
+    page.wait_for_timeout(500)
+    # Тишина шла дальше (элемент играет), и пришёл второй сигнал.
+    page.evaluate("player.audio.currentTime += 5; mix.ctx.dispatchEvent(new Event('statechange'))")
+    wait(page, "player.audio.paused", timeout=6)
+    assert abs(page.evaluate("player.audio.currentTime - window.__cutAt")) < 0.6
+    page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+
+
+HIDDEN_AND_STUCK = """
+    // Страница «скрыта» по просьбе теста; ссылка на звук не доходит до
+    // элемента, пока стоит __stall (как застрявший запрос на айфоне).
+    Object.defineProperty(document, 'hidden', { get: () => window.__hidden === true, configurable: true });
+    Object.defineProperty(document, 'visibilityState', {
+        get: () => (window.__hidden === true ? 'hidden' : 'visible'), configurable: true });
+    const srcProp = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+        configurable: true,
+        get() { return srcProp.get.call(this); },
+        set(v) {
+            if (window.__stall && String(v).includes('/api/stream')) {
+                (this.__held = this.__held || []).push(String(v));
+                return;
+            }
+            srcProp.set.call(this, v);
+        },
+    });
+"""
+
+
+def test_a_track_stuck_in_the_background_is_retried_on_the_same_element(server, browser):
+    """12.12.2026: трек не пошёл при погасшем экране, сторож взял свежий
+    элемент — и iOS не дала ему играть (NotAllowedError). В фоне повтор — тем
+    же элементом; свежий — только когда страницу открыли, а трек так и стоит."""
+    context, page, errors, _, events = _open(server, browser, HIDDEN_AND_STUCK)
+    try:
+        page.evaluate(
+            """async () => {
+                const r = await fetch('/api/library', { headers: headers() });
+                const rows = await r.json();
+                window.__hidden = true;
+                window.__stall = true;
+                playQueue([rows.find(t => t.path === ONE)], 0);
+                window.__first = player.audio;
+            }""".replace("ONE", json.dumps(TRACKS["a"]))
+        )
+        wait_event(page, events, "load-stuck", timeout=15)
+        assert page.evaluate("player.audio === window.__first")
+        assert page.evaluate("(window.__first.__held || []).length") == 2
+        # Открыли страницу: трек всё стоит — теперь свежий элемент, и он играет.
+        page.evaluate(
+            "window.__stall = false; window.__hidden = false;"
+            " document.dispatchEvent(new Event('visibilitychange'))"
+        )
+        wait(
+            page,
+            "player.audio !== window.__first && !player.audio.paused"
+            " && player.audio.currentTime > 0.2",
+            timeout=10,
+        )
+        assert errors == []
+    finally:
+        context.close()

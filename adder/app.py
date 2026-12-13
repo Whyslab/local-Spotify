@@ -2929,7 +2929,25 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
         req.paths,
         weight=weight,
         mix=_library_mix(key, members, meta, weight),
+        cloud=_cloud_lookup(meta) if deck.wants_steer(key) else None,
     )
+
+
+def _cloud_lookup(meta: dict[str, dict]):
+    """Облако звучания трека (adder/sonic.py) — для смены звучания в колоде
+    после пропусков подряд. Пространство грузится здесь, до замка колод
+    (deck.take держит его на всех колодах, а холодная сборка — секунды).
+    Сбой не роняет выдачу: без облаков колода просто не меняет звучание."""
+    try:
+        space = sonic.load_space(list(meta.values()))
+    except Exception:
+        logger.warning("Deck: sound space unavailable", exc_info=True, extra={"task_id": "deck"})
+        space = None
+
+    def cloud_of(path: str) -> int | None:
+        return space.cloud_of(path) if space is not None else None
+
+    return cloud_of
 
 
 # Подмешанное из фонотеки не повторяется, пока недавно звучало.

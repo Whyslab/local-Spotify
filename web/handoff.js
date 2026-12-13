@@ -146,6 +146,7 @@ async function handoffReport() {
             if (sig !== handoff.refusedSig) { handoff.sentStamp = -1; handoff.sentSig = ""; }
             else handoff.claimDue = false;
         } else if (body.claim) handoff.claimDue = false;
+        if (answer.yield && !handoff.claimDue && typeof mixForgetCut === "function") mixForgetCut();
         if (answer.yield && !audioPaused() && !handoff.claimDue) {
             player.pauseReason = "продолжили на другом устройстве";
             /* Звучит хвост перехода, а уходящий уже доиграл — как кнопка «пауза». */
