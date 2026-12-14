@@ -2800,6 +2800,7 @@ function nextTrack(why = "next") {
     errorSkips = 0;
     const next = stepInOrder(1);
     if (typeof journal === "function") journal("player:next", { why, to: next });
+    if (typeof mixNoteSkip === "function") mixNoteSkip(why);
     playWhy = why;
     if (next >= 0) playAt(next);
     else playWhy = "";
@@ -6589,6 +6590,7 @@ const HOTKEYS = [
     ["Shift + ← / →", "прошлый / следующий трек"],
     ["L", "♥ — в «Любимое» или убрать"],
     ["M", "без звука / со звуком"],
+    ["B", "отметить: звучит плохо (переход или трек)"],
     ["/", "поиск"],
     ["?", "эта подсказка"],
 ];
@@ -6669,6 +6671,11 @@ document.addEventListener("keydown", (event) => {
         if (event.shiftKey || event.repeat) return;
         event.preventDefault();
         toggleMute();
+        return;
+    case "KeyB":
+        if (!current || event.shiftKey || event.repeat || typeof markBadSound !== "function") return;
+        event.preventDefault();
+        markBadSound("key");
         return;
     case "Slash":
         event.preventDefault();

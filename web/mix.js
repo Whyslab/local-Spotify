@@ -64,6 +64,8 @@ const mix = {
     run: null,         // идущий переход
     last: null,        // как прошёл последний (для журнала и тестов)
     cut: null,         // звук прервала система: {el, at, generation, when, held}
+    history: [],       // последние переходы: пара, ключ связки, что предсказано и что прозвучало
+    noted: "",         // какой тихий отказ уже записан у этого трека
 };
 
 class MixError extends Error {}
@@ -83,11 +85,15 @@ function mixContext() {
         } catch (e) {
             return null;
         }
-        mix.ready = mix.ctx.audioWorklet.addModule("/static/mix-tap.js").then(() => true, () => false);
+        mix.ready = mix.ctx.audioWorklet.addModule("/static/mix-tap.js").then(() => true, (e) => {
+            if (typeof journal === "function") journal("mix:no-worklet", { message: String(e && e.message || e).slice(0, 200) });
+            return false;
+        });
         mix.silent = mix.ctx.createGain();
         mix.silent.gain.value = 0;
         mix.silent.connect(mix.ctx.destination);
         mix.ctx.addEventListener("statechange", mixStateChanged);
+        mix.ready.then((ok) => { if (ok) meterStart(); });
     }
     if (mix.ctx.state === "suspended") mix.ctx.resume().catch(() => {});
     return mix.ctx;
@@ -169,11 +175,13 @@ function mixAttach(el) {
         const source = ctx.createMediaElementSource(el);
         const gain = ctx.createGain();
         source.connect(gain).connect(ctx.destination);
+        meterHook(gain);
         mix.nodes.set(el, { source, gain, tap: null, held: false });
         el.volume = 1;
         el.muted = false;
         return true;
     } catch (e) {
+        if (typeof journal === "function") journal("mix:attach-failed", { name: e.name, message: String(e.message).slice(0, 200), el: el.dataset.journal || "" });
         return false;
     }
 }
@@ -203,14 +211,25 @@ function mixVolume(el, level) {
 
 /* ---------------- Подготовка: какая пара и её связка ---------------- */
 
-function mixPair() {
+/* Пара для перехода {from, to} или почему её нет {why}. */
+function mixPairOrWhy() {
     const current = player.queue[player.index];
     const at = peekNext();
     const next = at >= 0 ? player.queue[at] : null;
-    if (!current || !next || at === player.index) return null;
-    if (isOutside(current) || isOutside(next)) return null;
-    if (player.repeat === "one") return null;
+    if (!current) return { why: "нет трека" };
+    if (!next || at === player.index) return { why: "нет следующего" };
+    if (isOutside(current) || isOutside(next)) return { why: "трек со стороны" };
+    if (player.repeat === "one") return { why: "повтор одного" };
     return { from: current.path, to: next.path };
+}
+
+/* Тихие отказы — в журнал, по разу на трек: раньше переход молча
+ * становился обычным затуханием, и узнать об этом было неоткуда. */
+function mixNoteOnce(what, detail, path) {
+    const mark = what + ":" + player.generation;
+    if (mix.noted === mark) return;
+    mix.noted = mark;
+    if (typeof journal === "function") journal(what, detail, path);
 }
 
 function mixWindow(plan) {
@@ -224,9 +243,13 @@ function mixTick() {
     if (player.switching) return;
     if (!mixEnabled() || !mix.ctx || mix.ctx.state !== "running" || mix.run) return;
     const a = player.audio;
-    if (!mix.nodes.has(a)) return;  // трек начался без графа — этот стык обычный
-    const pair = mixPair();
-    if (!pair) { mix.prep = null; return; }
+    const now = player.queue[player.index];
+    if (!mix.nodes.has(a)) {  // трек начался без графа — этот стык обычный
+        mixNoteOnce("mix:no-graph", { ctx: mix.ctx.state }, now ? now.path : "");
+        return;
+    }
+    const pair = mixPairOrWhy();
+    if (pair.why) { mix.prep = null; return; }
     let prep = mix.prep;
     if (!prep || prep.from !== pair.from || prep.to !== pair.to) {
         prep = mix.prep = { ...pair, status: "new", retryAt: 0, errors: 0 };
@@ -234,9 +257,23 @@ function mixTick() {
     if ((prep.status === "new" || prep.status === "pending") && !prep.busy && Date.now() >= prep.retryAt) {
         mixAsk(prep);
     }
+    /* Связка не успела к концу окна — переход станет затуханием. */
+    if ((prep.status === "new" || prep.status === "pending") && !prep.late
+            && Number.isFinite(a.duration) && a.duration > 60 && a.duration - a.currentTime < 8) {
+        prep.late = true;
+        if (typeof journal === "function") {
+            journal("mix:missed", { why: "связка не готова", status: prep.status, reason: prep.reason || "", errors: prep.errors, to: prep.to }, prep.from);
+        }
+    }
     if (prep.status !== "ready" || a.paused || a.seeking) return;
     const w = mixWindow(prep.plan);
     if (a.currentTime >= w.from && a.currentTime <= w.to) mixStart(prep);
+    else if (a.currentTime > w.to && !prep.late && mix.seekedIn !== player.generation) {
+        prep.late = true;
+        if (typeof journal === "function") {
+            journal("mix:missed", { why: "окно перехода прошло", at: +a.currentTime.toFixed(2), to: +w.to.toFixed(2), next: prep.to }, prep.from);
+        }
+    }
 }
 
 async function mixAsk(prep) {
@@ -258,8 +295,15 @@ async function mixAsk(prep) {
         if (answer.status !== "ready") {
             prep.status = "none";
             prep.reason = answer.reason || "";
+            /* «album» — соседи по альбому, переход задуман самим альбомом:
+             * не отказ; короткий трек и трек со стороны — тоже по правилу.
+             * Остальное (сбой сведения, нет пакетов) — в журнал: иначе вместо перехода тихо звучит затухание. */
+            if (!["album", "short", "outside"].includes(prep.reason) && typeof journal === "function") {
+                journal("mix:none", { reason: prep.reason, to: prep.to }, prep.from);
+            }
             return;
         }
+        prep.key = answer.key;
         const audio = await fetch(`/api/transitions/${answer.key}.flac`, { headers: headers() });
         if (!audio.ok) throw new Error("HTTP " + audio.status);
         const buffer = await mix.ctx.decodeAudioData(await audio.arrayBuffer());
@@ -273,6 +317,10 @@ async function mixAsk(prep) {
         prep.errors += 1;
         prep.status = prep.errors >= 3 ? "none" : "pending";
         prep.retryAt = Date.now() + 15000;
+        if (typeof journal === "function") {
+            journal("mix:prep-error", { message: String(e && e.message || e).slice(0, 200), name: e && e.name || "",
+                errors: prep.errors, gaveUp: prep.status === "none", to: prep.to }, prep.from);
+        }
     } finally {
         prep.busy = false;
     }
@@ -509,10 +557,12 @@ async function mixStart(prep) {
         const gain = ctx.createGain();
         gain.gain.value = 0;
         src.connect(gain).connect(ctx.destination);
+        meterHook(gain);
         src.start(when, when - run.zero);
         run.src = src;
         run.bridgeGain = gain;
         run.bridgeHeld = true;
+        run.swapA = swap;
         // Сторож по настенным часам: если B завис (поток, play(), часы контекста),
         // связка кончится в тишину — через секунду после её конца переход
         // отменяется, и следующий трек включается обычным путём.
@@ -668,6 +718,8 @@ async function mixDock(run) {
     const near = delta !== null && Math.abs(delta) <= sr * 0.08;
     const swapLength = docked ? MIX_SWAP : near ? 0.05 : 0.3;
     const at = ctx.currentTime + 0.03;
+    run.swapB = at;
+    run.swapLength = swapLength;
     run.bridgeHeld = true;
     run.bridgeGain.gain.cancelScheduledValues(0);
     run.bridgeGain.gain.setValueAtTime(bridgeLevel(), at);
@@ -723,6 +775,18 @@ function mixAdopt(run, docked, delta) {
     const how = docked ? "" : `; замеры ${(run.trace || []).slice(-5).map(([m]) => m).join(" ")};`
         + ` перемоток ${run.seeks || 0}, подгонок ${run.nudges || 0}`;
     playerEvent(docked ? "mix" : "mix-fail", `${prep.plan.case}, стык ${ms} мс${how}`);
+    /* Что прозвучало — через несколько секунд, когда B отыграет один. */
+    const rec = {
+        from: prep.from, to: prep.to, key: prep.key || "", case: prep.plan.case, when: Date.now(),
+        docked, delta, predicted: prep.plan.quality || null, heard: null,
+        startAt: run.zero + prep.plan.lead, soloAt: run.zero + prep.plan.b_solo_at,
+        swapA: run.swapA, swapB: run.swapB, swapLength: run.swapLength,
+        zero: run.zero, ref: prep.ref, generation: player.generation, touched: false,
+        volume: player.userVolume, muted: player.muted,
+    };
+    mix.history.push(rec);
+    if (mix.history.length > 5) mix.history.shift();
+    setTimeout(() => mixHeard(rec), (HEARD_AFTER + 0.3) * 1000);
 }
 
 /* Убрать связку и отпустить узлы (переход кончился или отменён). */
@@ -737,6 +801,9 @@ function mixRelease(run) {
         try { run.src.stop(); } catch (e) { /* уже стоит */ }
         run.src.disconnect();
     }
+    /* Узел связки держит и измеритель: без этого с каждым переходом их там
+     * копилось бы на один больше. */
+    if (run.bridgeGain) run.bridgeGain.disconnect();
     for (const el of [run.a, run.b]) {
         const n = el && mix.nodes.get(el);
         if (n) { n.held = false; n.gain.gain.cancelScheduledValues(0); }
@@ -805,6 +872,7 @@ function mixPauseOnNext() {
  * его конец, а не кнопка. */
 onAudio("timeupdate", mixTick);
 onAudio("pause", () => {
+    mixTouchLast();
     if (mix.run && !player.audio.ended) mixCancel(null);
     /* Пауза не от обрыва (наша ставит pausing) — обрыв больше не возвращать. */
     const cut = mix.cut;
@@ -812,6 +880,8 @@ onAudio("pause", () => {
     else if (cut) mix.cut = null;
 });
 onAudio("seeking", () => {
+    mixTouchLast();
+    mix.seekedIn = player.generation;  // перемотал сам — «окно прошло» не отказ
     const run = mix.run;
     if (!run) return;
     // A уже доиграл, и его перемотали (полоска, «назад», система) — играть A оттуда.
@@ -824,3 +894,361 @@ onAudio("play", () => {
     if (mix.ctx && mix.ctx.state !== "running" && mix.nodes.has(player.audio)) mix.ctx.resume().catch(() => {});
 });
 onAudio("error", () => { if (mix.run) mixCancel(new MixError("ошибка уходящего трека")); });
+
+/* ---------------- Что прозвучало ----------------
+ *
+ * Механику перехода журнал видел и раньше (встал ли стык, на сколько мс), а
+ * как он прозвучал — нет: «стык 0,3 мс» и «каша, провал» вполне совместимы.
+ * Измеритель (sound-meter в mix-tap.js) слушает сумму всего, что звучит, —
+ * то же, что уходит в динамик, — и плеер пишет в журнал:
+ *   mix:heard         — каждый переход: провал и всплеск громкости, скачок
+ *                       на замене связки треком B, щелчки на обеих заменах,
+ *                       тишина, перегруз; рядом — оценка службы (plan.quality);
+ *   sound:silence     — тишина посреди играющего трека;
+ *   sound:clip        — перегруз (пик у предела) за трек;
+ *   sound:bad         — человек отметил «звучит плохо» (меню «⋯», клавиша B):
+ *                       последний переход или трек и громкость за 30 с;
+ *   mix:skipped-after — «дальше» вскоре после перехода.
+ * Читать: scripts/sound_report.py. Только там, где есть граф Web Audio
+ * (включён «как диджей»): без него плеер звук не трогает и не слышит.
+ * Громкость здесь — дБ полной шкалы без взвешивания K (служба меряет LUFS),
+ * поэтому сравниваются разности — провал, скачок, — а не сами уровни.
+ * Пороги щелчка и скачка на замене пока не сверены с живой музыкой: в
+ * журнал идут и сами числа, по ним пороги и подправить.
+ */
+const METER_KEEP = 60;          // с истории замеров
+const HEARD_AFTER = 4.0;        // с после замены на B: столько B меряется один
+const SILENT_POWER = 1e-7;      // мощность ниже — тишина (−70 дБ полной шкалы)
+const SILENCE_REPORT = 1.5;     // с: тишина посреди трека дольше — в журнал
+const CLIP_PEAK = 0.999;
+const CLIP_WINDOWS = 3;         // окон по 5 мс у предела — перегруз; один пик декодера — нет
+const QUIET_VOLUME = 0.05;      // ползунок ниже — на выходе и так почти тишина
+const HEARD_DIP = 6;            // дБ: провал в наложении (порог службы и аудита)
+const HEARD_BUMP = 3;           // дБ: всплеск в наложении
+const HEARD_STEP = 2;           // дБ: скачок громкости на замене связки треком B
+const HEARD_CLICK = 12;         // дБ: верх на замене громче, чем в самой связке там же
+const HEARD_SILENCE = 0.25;     // с: тишина в переходе
+const MARK_RECENT_MS = 60000;   // «плохо» в течение минуты после перехода — о нём
+
+const meter = { node: null, waiting: [], chunks: [], silent: null, clip: null };
+
+/* Подключить звучащий узел к измерителю (сбоку: на звук это не влияет). */
+function meterHook(node) {
+    if (meter.failed) return;
+    if (!meter.node) { meter.waiting.push(node); return; }
+    try { node.connect(meter.node); } catch (e) { /* узел уже не живой */ }
+}
+
+function meterStart() {
+    if (meter.node || !mix.ctx) return;
+    try {
+        const node = new AudioWorkletNode(mix.ctx, "sound-meter");
+        node.connect(mix.silent);
+        node.port.onmessage = (event) => meterTake(event.data);
+        meter.node = node;
+    } catch (e) {
+        if (typeof journal === "function") journal("sound:meter-failed", { name: e.name, message: String(e.message).slice(0, 200) });
+        meter.failed = true;
+        meter.waiting = [];
+        return;
+    }
+    for (const n of meter.waiting.splice(0)) meterHook(n);
+}
+
+function meterTake(chunk) {
+    if (!mix.ctx) return;
+    const sr = mix.ctx.sampleRate;
+    meter.chunks.push(chunk);
+    const oldest = chunk.frame - METER_KEEP * sr;
+    while (meter.chunks.length && meter.chunks[0].frame < oldest) meter.chunks.shift();
+    try { meterWatch(chunk, sr); } catch (e) { /* журнал не мешает музыке */ }
+}
+
+/* Окна по 5 мс в [t0, t1] (секунды часов контекста): t, p, h, pk. */
+function meterWindows(t0, t1) {
+    const sr = mix.ctx.sampleRate;
+    const out = { t: [], p: [], h: [], pk: [] };
+    for (const c of meter.chunks) {
+        const start = c.frame / sr;
+        const step = c.win / sr;
+        if (start + c.p.length * step < t0 || start > t1) continue;
+        for (let j = 0; j < c.p.length; j++) {
+            const t = start + j * step;
+            if (t < t0 || t > t1) continue;
+            out.t.push(t);
+            out.p.push(c.p[j]);
+            out.h.push(c.h[j]);
+            out.pk.push(c.pk[j]);
+        }
+    }
+    return out;
+}
+
+/* Громкость (дБ) по окнам span с шагом step от t0: кадр i — [t0 + i·step,
+ * t0 + i·step + span), как у службы (power_curve). Нет замеров — null. */
+function meterLevels(w, t0, t1, step = 0.1, span = 0.4) {
+    const out = [];
+    let lo = 0;
+    let hi = 0;
+    let sum = 0;
+    for (let i = 0; t0 + i * step + span <= t1 + 1e-9; i++) {
+        const s = t0 + i * step;
+        while (hi < w.t.length && w.t[hi] < s + span) { sum += w.p[hi]; hi++; }
+        while (lo < hi && w.t[lo] < s) { sum -= w.p[lo]; lo++; }
+        const n = hi - lo;
+        out.push(n ? 10 * Math.log10(Math.max(sum, 0) / n + 1e-12) : null);
+    }
+    return out;
+}
+
+function meterMedian(values) {
+    const v = values.filter(x => x !== null && Number.isFinite(x)).sort((a, b) => a - b);
+    if (!v.length) return null;
+    const m = v.length >> 1;
+    return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+/* Скользящее среднее по k кадрам (по центру), пропуски не в счёт. */
+function meterSmooth(values, k) {
+    const half = k >> 1;
+    return values.map((_, i) => {
+        let sum = 0;
+        let n = 0;
+        for (let j = i - half; j < i - half + k; j++) {
+            const v = values[j];
+            if (v !== null && v !== undefined) { sum += v; n++; }
+        }
+        return n ? sum / n : null;
+    });
+}
+
+/* Резкость на шве t: верх (мощность разности отсчётов) в ±10 мс против
+ * медианы ±200 мс, дБ. times/hs — окна по 5 мс. */
+function meterSharpness(times, hs, t) {
+    const near = [];
+    let local = 0;
+    for (let i = 0; i < times.length; i++) {
+        const d = times[i] - t;
+        if (d < -0.2 || d > 0.2) continue;
+        near.push(hs[i]);
+        if (d >= -0.01 && d <= 0.01 && hs[i] > local) local = hs[i];
+    }
+    const ref = meterMedian(near);
+    if (near.length < 20 || !(ref > 1e-12) || !(local > 0)) return null;
+    return 10 * Math.log10(local / ref);
+}
+
+/* То же по самой связке (что должно было прозвучать): удар барабана на шве
+ * резок и там — щелчком считается только резкость сверх неё. */
+function bridgeSharpness(ref, sr, offset) {
+    const win = Math.max(1, Math.round(sr * 0.005));
+    const times = [];
+    const hs = [];
+    const first = Math.max(1, Math.round((offset - 0.21) * sr));
+    const last = Math.min(ref.length, Math.round((offset + 0.21) * sr));
+    for (let s = first; s + win <= last; s += win) {
+        let h = 0;
+        for (let i = s; i < s + win; i++) { const d = ref[i] - ref[i - 1]; h += d * d; }
+        times.push(s / sr);
+        hs.push(h / win);
+    }
+    return meterSharpness(times, hs, offset);
+}
+
+function meterRound(x, digits = 1) {
+    return x === null || !Number.isFinite(x) ? null : +x.toFixed(digits);
+}
+
+/* Переход отзвучал (B отыграл один HEARD_AFTER с) — записать, как он прозвучал. */
+function mixHeard(rec, waited = false) {
+    if (!meter.node || !mix.ctx || !Number.isFinite(rec.swapB)) { rec.ref = null; return; }
+    const ctx = mix.ctx;
+    const end = rec.swapB + rec.swapLength + HEARD_AFTER;
+    /* Часы контекста стояли (звук прерывала система) — подождать ещё раз. */
+    if (ctx.currentTime < end && !waited) { setTimeout(() => mixHeard(rec, true), 2500); return; }
+    const ref = rec.ref;
+    rec.ref = null;
+    const base = { case: rec.case, key: rec.key.slice(0, 12), docked: rec.docked,
+        delta_ms: rec.delta === null ? null : meterRound(rec.delta * 1000, 2),
+        predicted: rec.predicted ? { flags: rec.predicted.flags || [], dip: rec.predicted.dip, bump: rec.predicted.bump } : null,
+        from: rec.from };
+    /* Человек вмешался (пауза, «дальше», перемотка) — громкость уже не о переходе. */
+    const b = player.audio;
+    const volumeMoved = player.muted || rec.muted || player.userVolume !== rec.volume || rec.volume < QUIET_VOLUME;
+    if (player.generation !== rec.generation || b.paused || rec.touched || volumeMoved) {
+        rec.heard = { interrupted: true };
+        if (typeof journal === "function") journal("mix:heard", { ...base, interrupted: true, flags: [] }, rec.to);
+        return;
+    }
+    const from = rec.startAt - 3.2;
+    const w = meterWindows(from, end + 0.05);
+    if (w.t.length < 200) return;  // замеров нет (контекст стоял) — нечего сказать
+    const lv = meterLevels(w, from, end);
+    const at = (t) => Math.max(0, Math.round((t - from) / 0.1));
+    const sm = meterSmooth(lv, 10);
+    const pre = meterMedian(lv.slice(at(rec.startAt - 3), at(rec.startAt)));
+    const mixPart = sm.slice(at(rec.startAt), at(rec.soloAt) + 1).filter(v => v !== null);
+    const bFrom = rec.swapB + rec.swapLength + 0.3;
+    const post = meterMedian(lv.slice(at(bFrom), at(bFrom + 3)));
+    const before = meterMedian(lv.slice(at(rec.swapB - 0.9), at(rec.swapB - 0.4)));
+    const after = meterMedian(lv.slice(at(rec.swapB + rec.swapLength + 0.05), at(rec.swapB + rec.swapLength + 0.55)));
+    const heard = { pre: meterRound(pre), post: meterRound(post), jump: null, dip: null, bump: null,
+        step: before !== null && after !== null ? meterRound(after - before) : null };
+    if (pre !== null && post !== null) {
+        heard.jump = meterRound(post - pre);
+        if (mixPart.length) {
+            heard.dip = meterRound(Math.min(pre, post) - Math.min(...mixPart));
+            heard.bump = meterRound(Math.max(...mixPart) - Math.max(pre, post));
+        }
+    }
+    /* Щелчки на заменах A → связка и связка → B: резкость сверх той, что в
+     * самой связке на том же месте. */
+    const sr = ctx.sampleRate;
+    const seam = (t) => {
+        const got = meterSharpness(w.t, w.h, t);
+        if (got === null) return null;
+        /* Не с чем сравнить — не судить: удар на шве сам по себе резок. */
+        const own = ref ? bridgeSharpness(ref, sr, t - rec.zero) : null;
+        return own === null ? null : meterRound(got - Math.max(0, own));
+    };
+    heard.clickA = Number.isFinite(rec.swapA) ? seam(rec.swapA + MIX_SWAP / 2) : null;
+    heard.clickB = seam(rec.swapB + rec.swapLength / 2);
+    /* Тишина (самый длинный кусок) и перегруз — с секунды до перехода до конца замера. */
+    let run = 0;
+    let longest = 0;
+    let clip = 0;
+    for (let i = 0; i < w.t.length; i++) {
+        if (w.t[i] < rec.startAt - 1) continue;
+        if (w.p[i] < SILENT_POWER) { run += 1; longest = Math.max(longest, run); } else run = 0;
+        if (w.pk[i] >= CLIP_PEAK) clip += 1;
+    }
+    heard.silence_ms = Math.round(longest * 5);
+    heard.clip = clip;
+    const flags = [];
+    if (heard.dip !== null && heard.dip > HEARD_DIP) flags.push("dip");
+    if (heard.bump !== null && heard.bump > HEARD_BUMP) flags.push("bump");
+    if (heard.step !== null && Math.abs(heard.step) > HEARD_STEP) flags.push("swap-step");
+    if (Math.max(heard.clickA || 0, heard.clickB || 0) > HEARD_CLICK) flags.push("click");
+    if (heard.silence_ms >= HEARD_SILENCE * 1000) flags.push("silence");
+    if (clip >= CLIP_WINDOWS) flags.push("clip");
+    rec.heard = { ...heard, flags };
+    if (typeof journal === "function") journal("mix:heard", { ...base, flags, heard }, rec.to);
+    if (flags.length) {
+        playerEvent("mix-bad", `${rec.case}: ${flags.join(" ")}; провал ${heard.dip} дБ, всплеск ${heard.bump} дБ,`
+            + ` скачок на B ${heard.step} дБ, щелчки ${heard.clickA}/${heard.clickB} дБ, тишина ${heard.silence_ms} мс`);
+    }
+}
+
+/* Пока трек играет: тишина посреди него и перегруз. Края трека (первые и
+ * последние 2 с) не в счёт — там тихо по самой записи; переход меряет mixHeard. */
+function meterWatch(chunk, sr) {
+    const a = player.audio;
+    const track = player.queue[player.index];
+    /* Измеритель слышит звук после ползунка: без звука или почти на нуле
+     * тишина на выходе — не сбой. */
+    const audible = !player.muted && player.userVolume >= QUIET_VOLUME;
+    const playing = track && audible && mix.nodes.has(a) && !a.paused && !a.seeking && !player.switching && !mix.run;
+    const clip = meter.clip;
+    if (clip && clip.generation !== player.generation) {
+        if (clip.n >= CLIP_WINDOWS && typeof journal === "function") journal("sound:clip", { windows: clip.n, first_at: clip.at }, clip.path);
+        meter.clip = null;
+    }
+    if (!playing) { meter.silent = null; return; }
+    const t = a.currentTime;
+    const edge = t < 2 || (Number.isFinite(a.duration) && a.duration - t < 2);
+    let loud = false;
+    let peaks = 0;
+    for (let j = 0; j < chunk.p.length; j++) {
+        if (chunk.p[j] >= SILENT_POWER) loud = true;
+        if (chunk.pk[j] >= CLIP_PEAK) peaks += 1;
+    }
+    if (peaks) {
+        if (!meter.clip) meter.clip = { generation: player.generation, path: track.path, n: 0, at: +t.toFixed(1) };
+        meter.clip.n += peaks;
+    }
+    const s = meter.silent;
+    if (!loud && !edge) {
+        if (!s || s.generation !== player.generation) {
+            meter.silent = { generation: player.generation, from: chunk.frame, at: +t.toFixed(1), path: track.path, waiting: a.readyState < 3, told: false };
+        } else {
+            if (a.readyState < 3) s.waiting = true;
+            const long = (chunk.frame - s.from) / sr;
+            if (long >= SILENCE_REPORT && !s.told) {
+                s.told = true;
+                if (typeof journal === "function") journal("sound:silence", { at: s.at, waiting: s.waiting, ctx: mix.ctx.state }, s.path);
+            }
+        }
+    } else if (s) {
+        if (s.told && typeof journal === "function") {
+            journal("sound:silence-end", { at: s.at, ms: Math.round((chunk.frame - s.from) / sr * 1000), waiting: s.waiting }, s.path);
+        }
+        meter.silent = null;
+    }
+}
+
+/* Пауза или перемотка, пока переход ещё меряется: громкость после этого — уже
+ * не о переходе (mixHeard запишет «прервано»). */
+function mixTouchLast() {
+    const last = mix.history[mix.history.length - 1];
+    if (last && !last.heard && Date.now() - last.when < (HEARD_AFTER + 8) * 1000) last.touched = true;
+}
+
+/* Пропуск вскоре после перехода — косвенный знак, что переход не понравился. */
+function mixNoteSkip(why) {
+    const last = mix.history[mix.history.length - 1];
+    const track = player.queue[player.index];
+    if (!last || !track || track.path !== last.to || Date.now() - last.when > 20000 || last.skipped) return;
+    last.skipped = true;
+    last.touched = true;
+    if (typeof journal === "function") {
+        journal("mix:skipped-after", { after_s: +((Date.now() - last.when) / 1000).toFixed(1), why, case: last.case, key: last.key.slice(0, 12), from: last.from }, last.to);
+    }
+}
+
+/* Был ли переход «как диджей» только что и о нём ли «плохо». */
+function recentTransition() {
+    const last = mix.history[mix.history.length - 1];
+    const track = player.queue[player.index];
+    if (!last || Date.now() - last.when > MARK_RECENT_MS) return null;
+    return track && track.path === last.to ? last : null;
+}
+
+function soundMarkLabel() {
+    return recentTransition() ? "Переход звучал плохо" : "Звук плохой — отметить";
+}
+
+/* Громкость на выходе за последние seconds с (дБ, целые, шаг 0,25 с). */
+function meterRecent(seconds) {
+    if (!meter.node || !mix.ctx || !meter.chunks.length) return null;
+    const last = meter.chunks[meter.chunks.length - 1];
+    const sr = mix.ctx.sampleRate;
+    const end = (last.frame + last.win * last.p.length) / sr;
+    const w = meterWindows(end - seconds, end);
+    return meterLevels(w, end - seconds, end, 0.25, 0.25).map(v => v === null ? null : Math.round(v));
+}
+
+/* «Звучит плохо»: отметка человека — главная мерка того, что замер не
+ * ловит («каша», «не в такт»). Переход в течение минуты — о нём, иначе о
+ * треке и месте в нём. Сразу в журнал, без ожидания пачки. */
+function markBadSound(how = "menu") {
+    const track = player.queue[player.index];
+    if (!track) return;
+    const last = recentTransition();
+    const at = +(player.audio.currentTime || 0).toFixed(1);
+    const detail = { how, kind: last ? "transition" : "track", at, dj: Boolean(player.djMode),
+        fade: player.fadeSeconds, meter: Boolean(meter.node) };
+    if (last) {
+        last.touched = true;
+        Object.assign(detail, { from: last.from, to: last.to, key: last.key, case: last.case,
+            ago_s: +((Date.now() - last.when) / 1000).toFixed(1), docked: last.docked,
+            delta_ms: last.delta === null ? null : meterRound(last.delta * 1000, 2),
+            predicted: last.predicted ? last.predicted.flags || [] : null, heard: last.heard });
+    }
+    const levels = meterRecent(30);
+    if (levels) detail.levels = levels;
+    if (typeof journal === "function") { journal("sound:bad", detail, track.path); journalFlush(); }
+    const name = (path) => (path.split("/").pop() || path).replace(/\.[^.]+$/, "");
+    playerEvent("sound-bad", last ? `переход ${name(last.from)} → ${name(last.to)}` : `трек, ${at} с`);
+    setPlayerNote(last ? "Отмечено: переход звучал плохо — записано в журнал"
+        : "Отмечено: звук плохой — записано в журнал");
+}

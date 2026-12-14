@@ -666,9 +666,13 @@ function openPlayerMore(button) {
      * были только «откуда играет» и цвет обложки, а «В подборку», «Радио»,
      * «К артисту» из плеера были недоступны. Цвет обложки — настройка, она в
      * «Службе». */
+    /* «Звучит плохо» — в журнал (mix.js, markBadSound): по нему разбираются
+     * переходы и звук, которых замер не ловит. */
+    const markItem = () => { if (typeof markBadSound === "function") item(soundMarkLabel(), () => markBadSound("menu")); };
     if (track && isOutside(track)) {
         item(keepLabel(track), () => keepOutside(track)).disabled = track.kept === "saving" || track.kept === "queued";
         item("Не предлагать", () => banCurrent()).disabled = track.banned === true || track.kept === "queued";
+        markItem();
     } else if (track) {
         if (favouritePaths) item(isFavourite(track) ? "Убрать из любимого" : "В любимое", () => toggleFavourite(track));
         item("В подборку…", () => askAddToPlaylistFloating(track));
@@ -690,6 +694,7 @@ function openPlayerMore(button) {
             const slot = floatingSlot("Теги трека");
             askEdit(slot, track, []);
         });
+        markItem();
         const line = document.createElement("div");
         line.className = "row-menu-line";
         menu.appendChild(line);

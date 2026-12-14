@@ -490,3 +490,66 @@ def test_no_echo_without_a_beat_grid_or_in_close_tempo(tracks):
     assert plan["echo"] is False
     _, plan = render(tracks, "a120", "b123")
     assert plan["echo"] is False
+
+
+# ---------------- Оценка связки: мерки аудита переходов ----------------
+#
+# Служба пишет её в журнал для каждой сведённой связки (adder/transitions.py):
+# провал, всплеск, щелчок — как у стенда 150 пар. Здесь связки искусственные:
+# ровный шум, в который подложена одна известная беда.
+
+QPLAN = {"lead": 4.0, "b_solo_at": 10.0, "case": "intro"}
+
+
+def noise_bridge(seconds=20.0, level=0.2, seed=7):
+    rng = np.random.default_rng(seed)
+    return (rng.standard_normal((int(seconds * SR), 2)) * level).astype(np.float32)
+
+
+def test_a_steady_bridge_is_clean():
+    q = rt.assess(noise_bridge(), QPLAN, {})
+    assert q["flags"] == [], q
+    assert abs(q["dip"]) < 1.5 and abs(q["bump"]) < 1.5 and abs(q["jump"]) < 1.0, q
+
+
+def test_a_hole_in_the_overlap_is_a_dip():
+    x = noise_bridge()
+    x[int(6 * SR) : int(8 * SR)] *= 0.05  # −26 дБ на две секунды посреди наложения
+    q = rt.assess(x, QPLAN, {})
+    assert "dip" in q["flags"] and q["dip"] > 10, q
+    assert "bump" not in q["flags"], q
+
+
+def test_an_overlap_louder_than_both_tracks_is_a_bump():
+    x = noise_bridge()
+    x[int(5 * SR) : int(9 * SR)] *= 2.0  # +6 дБ
+    q = rt.assess(x, QPLAN, {})
+    assert "bump" in q["flags"] and q["bump"] > 4, q
+    assert "dip" not in q["flags"], q
+
+
+def test_a_step_at_the_start_of_the_mix_is_a_click():
+    x = noise_bridge(level=0.01)
+    x[int(4 * SR) :, :] += 0.4  # отсчёт прыгает на шве — щелчок
+    q = rt.assess(x, QPLAN, {})
+    assert "click" in q["flags"] and q["click"] > rt.CLICK_BAD, q
+
+
+def test_a_real_bridge_carries_its_quality(tracks):
+    _, plan = render(tracks, "a120", "b123")
+    q = plan["quality"]
+    assert isinstance(q["flags"], list) and "error" not in q, q
+    for name in ("dip", "bump", "jump", "click", "peak"):
+        assert isinstance(q[name], float), q
+    # Синтетические треки ровные: сведение без провала и щелчка.
+    assert "dip" not in q["flags"] and "click" not in q["flags"], q
+
+
+def test_a_failed_assessment_does_not_fail_the_bridge(tracks, monkeypatch):
+    def broken(*args, **kwargs):
+        raise ValueError("сломано")
+
+    monkeypatch.setattr(rt, "assess", broken)
+    bridge, plan = render(tracks, "a120", "b123")
+    assert len(bridge) > 0
+    assert plan["quality"]["flags"] == [] and "сломано" in plan["quality"]["error"]

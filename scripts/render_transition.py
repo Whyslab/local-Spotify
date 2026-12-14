@@ -58,8 +58,10 @@
 
 Вход — JSON в stdin: a, b (пути), out (FLAC), gain_a, gain_b (дБ или null),
 tempo_a, tempo_b (уд/мин из разбора фонотеки или null), voice_b (с от начала
-файла B или null). Выход — план в stdout (JSON). Нужны numpy, scipy, librosa,
-soundfile (scripts/requirements-analysis.txt) и ffmpeg с фильтром rubberband.
+файла B или null). Выход — план в stdout (JSON); в нём и оценка связки
+мерками аудита переходов (quality, см. assess): служба пишет её в журнал.
+Нужны numpy, scipy, librosa, soundfile (scripts/requirements-analysis.txt)
+и ffmpeg с фильтром rubberband.
 """
 
 from __future__ import annotations
@@ -486,21 +488,166 @@ def echo_tail(x: np.ndarray, delay: int, start: int, stop: int) -> np.ndarray:
     return (out * env[:, None]).astype(np.float32)
 
 
+def _around(
+    bridge: np.ndarray, lead_i: int, solo_i: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Громкость связки вокруг перехода, как её меряет аудит переходов: по
+    0,4 с; наложение — ещё и сглаженное за 1 с. Возвращает 3 с чистого A до
+    перехода, 3 с чистого B после, наложение и всё, что после него."""
+    import numpy as np
+
+    level = lufs(power_curve(bridge, 0.4))
+    sm = np.convolve(level, np.ones(20) / 20, "same")
+    i = lambda t: max(0, int(round(t / HOP)))  # noqa: E731
+    t_lead, t_solo = lead_i / SR, solo_i / SR
+    pre, post = level[i(t_lead - 3) : i(t_lead)], level[i(t_solo) : i(t_solo + 3)]
+    return pre, post, sm[i(t_lead) : i(t_solo) + 1], sm[i(t_solo) :]
+
+
 def local_dip(bridge: np.ndarray, lead_i: int, solo_i: int) -> float:
     """Провал в переходе (дБ): самое тихое место наложения (громкость по
     0,4 с, сглаженная за 1 с) ниже 3 с чистого A до него и 3 с чистого B после
     — ниже того, что тише. Та же мерка, что у аудита переходов."""
     import numpy as np
 
-    level = lufs(power_curve(bridge, 0.4))
-    sm = np.convolve(level, np.ones(20) / 20, "same")
-    i = lambda t: int(round(t / HOP))  # noqa: E731
-    t_lead, t_solo = lead_i / SR, solo_i / SR
-    pre, post = level[i(t_lead - 3) : i(t_lead)], level[i(t_solo) : i(t_solo + 3)]
-    mix = sm[i(t_lead) : i(t_solo) + 1]
+    pre, post, mix, _ = _around(bridge, lead_i, solo_i)
     if not len(pre) or not len(post) or not len(mix):
         return 0.0
     return float(min(np.median(pre), np.median(post)) - mix.min())
+
+
+# Пороги «звучит плохо» — те же, что у сводки аудита переходов
+# (transitions-audit-2026-11-23/summary.py): по ним считалось «85 из 149 с
+# проблемой → 21 из 148».
+DIP_BAD = 6.0  # дБ: провал в наложении ниже тишайшего из соседей
+BUMP_BAD = 3.0  # дБ: наложение громче громкого из соседей
+CLICK_BAD = 3.0  # скачок отсчёта на шве против самых резких шагов рядом (раз)
+FLAM_BAD = 25.0  # мс: удары A и B вразнобой («галоп»)
+FLAM_XC_BAD = 15.0  # мс: и огибающие ударов не совпадают
+DROP_BAD = 3.0  # дБ: начало B громче, чем потом («громко, потом тихо»)
+
+
+def _jump(x: np.ndarray, at: int) -> float:
+    """Скачок отсчёта на шве at против самых резких шагов рядом (99,5-й
+    процентиль по ±2000 отсчётов, без самого шва), раз. Щелчок — разрыв, какого
+    нет в самой музыке: от 3 и выше. У аудита мерка делила на медиану шага, и
+    удар барабана, попавший на шов над тихим фоном, давал «щелчок» в 48 раз
+    (сведение синтетических треков, 14.12.2026)."""
+    import numpy as np
+
+    if at < 2 or at >= len(x):
+        return 0.0
+    step = np.abs(np.diff(x[max(0, at - 2000) : at + 2000, 0]))
+    seam = at - max(0, at - 2000) - 1  # шаг x[at-1] → x[at]
+    near = np.delete(step, [i for i in (seam - 1, seam, seam + 1) if 0 <= i < len(step)])
+    if not len(near):
+        return 0.0
+    return float(step[seam] / (np.percentile(near, 99.5) + 1e-9))
+
+
+def _flam(part_a: np.ndarray, part_b: np.ndarray, beat: float) -> dict:
+    """Удары A и B там, где слышны оба: для сильного удара B — расстояние до
+    ближайшего сильного удара A (мс). Медиана до 20 мс — в такт, 30–80 —
+    «флэм», дальше — вразнобой. Та же мерка, что у аудита переходов."""
+    import librosa
+    import numpy as np
+    from scipy.signal import find_peaks
+
+    step = 256 / SR
+
+    def onsets(x: np.ndarray) -> np.ndarray:
+        return librosa.onset.onset_strength(y=x.mean(axis=1), sr=SR, hop_length=256)
+
+    def peaks(env: np.ndarray) -> np.ndarray:
+        if not len(env) or env.max() <= 0:
+            return np.array([])
+        found, _ = find_peaks(env, height=env.max() * 0.5, distance=max(1, int(0.07 / step)))
+        return found * step
+
+    ea, eb = onsets(part_a), onsets(part_b)
+    n = min(len(ea), len(eb))
+
+    def level(x: np.ndarray) -> np.ndarray:
+        r = np.sqrt(np.convolve(x.mean(axis=1) ** 2, np.ones(4800) / 4800, "same"))[::256][:n]
+        return r / (r.max() + 1e-12)
+
+    la, lb = level(part_a), level(part_b)
+    n = min(n, len(la), len(lb))
+    both = (la[:n] > 0.18) & (lb[:n] > 0.18)
+    if both.sum() * step < 1.0:
+        return {}
+    ea, eb = ea[:n] * both, eb[:n] * both
+    ta, tb = peaks(ea), peaks(eb)
+    if len(ta) < 2 or len(tb) < 2:
+        return {}
+    d = np.array([np.min(np.abs(ta - t)) for t in tb])
+    d = d[d < beat / 2]
+    if len(d) < 2:
+        return {}
+    m = int(0.07 / step)
+    x, y = ea - ea.mean(), eb - eb.mean()
+    sc = [
+        float(np.dot(x[max(0, k) : n + min(0, k)], y[max(0, -k) : n - max(0, k)]))
+        for k in range(-m, m + 1)
+    ]
+    return {
+        "lag_ms": round(float(np.median(d) * 1000), 1),
+        "xc_ms": round(abs(int(np.argmax(sc)) - m) * step * 1000, 1),
+    }
+
+
+def assess(bridge: np.ndarray, plan: dict, parts: dict) -> dict:
+    """Как звучит сведённая связка — мерки и пороги аудита переходов (стенд
+    150 пар), но сразу после сведения, а не на стенде: в журнал службы
+    попадает каждый переход, который сводится для плеера.
+
+    flags — что не так: dip (провал), bump (всплеск), click (щелчок на шве),
+    flam (удары вразнобой), loud-then-quiet (B вошёл громче, чем идёт дальше),
+    clip (сумма упёрлась в предел). Пусто — по меркам аудита связка чистая.
+    Чего здесь нет: как связку подведёт плеер (это меряет сам плеер, mix.js)."""
+    import numpy as np
+
+    lead_i = int(round(plan["lead"] * SR))
+    solo_i = int(round(plan["b_solo_at"] * SR))
+    pre, post, mix, after = _around(bridge, lead_i, solo_i)
+    if not len(pre) or not len(post) or not len(mix):
+        return {"flags": [], "short": True}
+    pre_l, post_l = float(np.median(pre)), float(np.median(post))
+    q: dict = {
+        "dip": round(min(pre_l, post_l) - float(mix.min()), 1),
+        "bump": round(float(mix.max()) - max(pre_l, post_l), 1),
+        "jump": round(post_l - pre_l, 1),
+        "click": round(max(_jump(bridge, lead_i), _jump(bridge, solo_i)), 1),
+        "peak": round(float(np.abs(bridge[lead_i:solo_i]).max()) if solo_i > lead_i else 0.0, 3),
+    }
+    hop3, hop9 = int(round(3 / HOP)), int(round(9.5 / HOP))
+    if len(after) > hop3 + 20:
+        q["b_drop"] = round(
+            float(np.percentile(after[:hop3], 90) - np.percentile(after[hop3:hop9], 90)), 1
+        )
+    if plan.get("case") != "intro" and "a" in parts and "b" in parts:
+        tempo = plan.get("tempo_a") or 120.0
+        try:
+            flam = _flam(parts["a"], parts["b"], 60.0 / float(tempo))
+        except Exception:  # noqa: BLE001 — мерка, а не сведение: не вышла — без неё
+            flam = {}
+        if flam:
+            q["flam_ms"], q["flam_xc_ms"] = flam["lag_ms"], flam["xc_ms"]
+    flags = []
+    if q["dip"] > DIP_BAD:
+        flags.append("dip")
+    if q["bump"] > BUMP_BAD:
+        flags.append("bump")
+    if q["click"] > CLICK_BAD:
+        flags.append("click")
+    if q.get("flam_ms", 0) > FLAM_BAD and q.get("flam_xc_ms", 99) > FLAM_XC_BAD:
+        flags.append("flam")
+    if q.get("b_drop", 0) > DROP_BAD:
+        flags.append("loud-then-quiet")
+    if q["peak"] >= 1.0:
+        flags.append("clip")
+    q["flags"] = flags
+    return q
 
 
 def limit(x: np.ndarray, start: int, stop: int, alone: np.ndarray | None = None) -> np.ndarray:
@@ -615,6 +762,10 @@ def render(job: dict, beats_hook=None, parts: dict | None = None) -> tuple[np.nd
             hole2, plan2 = hole, {}
         if plan2.get("b_skip", 0) > 0 and hole2 < hole - 3.0:
             bridge, plan, first = bridge2, plan2, second
+    try:
+        plan["quality"] = assess(bridge, plan, first)
+    except Exception as exc:  # noqa: BLE001 — оценка не мешает сведению
+        plan["quality"] = {"flags": [], "error": f"{type(exc).__name__}: {exc}"[:200]}
     if parts is not None:
         parts.update(first)
     return bridge, plan
