@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # Anything arriving through yt-dlp is normalised to .m4a. Files imported from
 # disk are kept in the format they came in: re-encoding lossy audio into
 # another lossy format to make the folder tidy costs quality and buys nothing,
-# since Navidrome serves all of these already.
+# since every player in use plays all of these as they are.
 AUDIO_SUFFIXES = (".m4a", ".mp3", ".flac", ".opus", ".ogg")
 
 
@@ -398,8 +398,8 @@ def delete_track(rel_path: str) -> dict:
     """Remove a track from the library.
 
     The file is moved to a trash folder rather than unlinked, so a mistaken tap
-    on a phone stays recoverable. Navidrome's watcher notices the file is gone
-    and drops it from the library on its own.
+    on a phone stays recoverable. The library index notices the file is gone on
+    its own.
     """
     runtime.guard_real_library(config.LIBRARY, "delete a track")
     target = library_track(rel_path)

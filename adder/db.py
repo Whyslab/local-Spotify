@@ -122,13 +122,12 @@ def db_init():
 
     db_exec("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
 
-    # Таблица navidrome_ops (очередь дел для Navidrome) больше не создаётся:
-    # Navidrome отвязан 24.11.2026, код удалён 02.12.2026. В старой базе она
-    # остаётся пустым хвостом — никто её не читает.
+    # Старая таблица navidrome_ops больше не создаётся (код удалён 02.12.2026);
+    # в старой базе она остаётся пустым хвостом — никто её не читает.
 
-    # The play journal. Navidrome keeps a play count and the date of the last
-    # play, not a log, so "what was playing on Wednesday evenings" cannot be
-    # asked of it at all. Anything that wants to know has to record its own.
+    # The play journal. A bare play count and last-played date is not a log, so
+    # "what was playing on Wednesday evenings" cannot be answered from one;
+    # the service records its own.
     # Прослушивания, которые ждут отправки в ListenBrainz — см. listenbrainz.py.
     db_exec("""CREATE TABLE IF NOT EXISTS listens(
         id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -9,7 +9,7 @@ entries and only 1056 distinct paths: nineteen tracks appear twice. Ordering by
 path would be ambiguous for those, and a drag would land the wrong one.
 
 Every write is atomic and versioned. A crash between opening and writing would
-leave an empty file, and Navidrome would faithfully mirror that -- a playlist of
+leave an empty file, and every player would faithfully read that -- a playlist of
 1075 tracks gone, with no copy anywhere.
 """
 
@@ -60,13 +60,14 @@ def _clean_paths(paths: list[str]) -> list[str]:
     """
     for path in paths:
         text = str(path)
-        # Только \n и \r: по ним строку режут и Navidrome, и parse(). Файл,
-        # в чьём имени остался U+2028 (до 22.10 sanitize_filename его
-        # пропускал), — одна строка для обоих, и добавить его можно.
+        # Только \n и \r: по ним строку режут внешние плееры (так читал и
+        # Navidrome) и parse(). Файл, в чьём имени остался U+2028 (до 22.10
+        # sanitize_filename его пропускал), — одна строка для обоих, и
+        # добавить его можно.
         if not text.strip() or "\n" in text or "\r" in text or text.lstrip().startswith("#"):
             raise HTTPException(status_code=400, detail=f"Недопустимый путь в подборке: {text!r}")
         # Только пути внутри фонотеки: «/etc/shadow» или «../..» в .m3u сейчас
-        # ни к чему не ведут, но Navidrome и другие клиенты читают эти файлы сами.
+        # ни к чему не ведут, но внешние клиенты читают эти файлы сами.
         parts = text.replace("\\", "/").split("/")
         if text.startswith(("/", "\\")) or ".." in parts:
             raise HTTPException(status_code=400, detail=f"Путь вне фонотеки: {text!r}")
@@ -78,7 +79,7 @@ def _without_deleted(paths: list[str], already: list[str]) -> list[str]:
 
     Удаление убирает трек из всех подборок, но правка, собранная раньше, —
     отложенная телефоном без сети, страница со старым списком — вернула бы
-    строку. А с ней и отказ обмена с Navidrome: путь, которого фонотека не
+    строку. А с ней и подборка с путём, которого фонотека не
     знает. Строки, уже стоящие в файле, не трогаются.
     """
     known = set(already)
@@ -153,7 +154,7 @@ def parse(text: str) -> list[str]:
     repeated path is a repeated entry rather than a mistake to collapse.
     """
     paths = []
-    # Только по \n, как Navidrome: splitlines() резал и по U+2028 и \x85 из
+    # Только по \n, как внешние плееры: splitlines() резал и по U+2028 и \x85 из
     # названия, и путь с таким символом становился двумя несуществующими.
     for raw in text.split("\n"):
         line = raw.strip()
@@ -180,7 +181,7 @@ def render(paths: list[str]) -> str:
             # not quietly disappear from the playlist.
             seconds, label = -1, Path(rel).stem
         # Tags are untrusted: a line break in a title would start a new .m3u
-        # line, which Navidrome reads as one more track.
+        # line, which other players read as one more track.
         label = "".join(" " if runtime.breaks_lines(ch) else ch for ch in label)
         out.append(f"#EXTINF:{seconds},{label}")
         out.append(rel)
@@ -234,7 +235,7 @@ def _atomic_write(path: Path, text: str) -> None:
 
     fsync on both the file and the directory: without the first the rename can
     land ahead of the data, without the second the rename itself can be lost.
-    Navidrome re-reads this file on a timer and would mirror whatever it finds.
+    A player that re-reads this file would pick up whatever it finds.
     """
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     try:
@@ -318,8 +319,8 @@ def refresh_lengths(rel_path: str) -> int:
     """Файл заменили на том же пути (другая версия — другая длина): переписать
     #EXTINF во всех подборках, где он есть. Возвращает число подборок.
 
-    Плееру строка не нужна — длину он берёт из индекса, — но внешние плееры и
-    Navidrome читают её из файла: у Cristoforo Colombo после замены 18.11 в
+    Плееру строка не нужна — длину он берёт из индекса, — но внешние плееры
+    читают её из файла: у Cristoforo Colombo после замены 18.11 в
     «Клипах» осталось 31:28 вместо 1:35. Пути не меняются, поэтому прежний вид
     в историю не уходит: правка не та, которую стоит откатывать.
     """
@@ -349,9 +350,9 @@ def refresh_lengths(rel_path: str) -> int:
 def drop_everywhere(old_path: str) -> int:
     """Убрать `old_path` из всех подборок; остальные треки остаются на своих местах.
 
-    Для удалённого трека. Строка на файл в корзине не играет, а обмен с
-    Navidrome отказывается забирать подборку, в которой Navidrome видит путь,
-    неизвестный фонотеке. Прежний вид каждой подборки остаётся в её истории.
+    Для удалённого трека. Строка на файл в корзине не играет, а внешний
+    плеер может отказаться от подборки, в которой есть путь, неизвестный
+    фонотеке. Прежний вид каждой подборки остаётся в её истории.
     """
     return _rewrite_everywhere(old_path, None)
 

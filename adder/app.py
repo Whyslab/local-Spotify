@@ -1196,9 +1196,8 @@ def lyrics_custom(req: LyricsTextRequest, authenticated: bool = Depends(verify_t
 def track_cover(path: str, size: int = 0, authenticated: bool = Depends(verify_token)):
     """The artwork inside a track, for the panel beside the list.
 
-    Served from the file rather than from Navidrome: the page already has a
-    token for this service and would need a second one for that, and the
-    picture is in the file either way. Cached hard -- the bytes only change
+    Served from the file itself: the page already has a token for this
+    service, and the picture is in the file either way. Cached hard -- the bytes only change
     when the file is retagged, and then its path is the same but the panel is
     re-rendered anyway.
     """
@@ -1272,7 +1271,7 @@ def delete_track(req: DeleteRequest, authenticated: bool = Depends(verify_token)
     """Remove a track from the library, moving it to trash rather than unlinking.
 
     Every playlist drops it first: a line pointing into the trash does not
-    play, and it stops the playlist syncing back from Navidrome. The same order
+    play, and a player that reads the .m3u would stumble on it. The same order
     as a replacement (ingest._apply_replacement): a playlist that could not be
     rewritten keeps the file where it is, and the answer names it -- the other
     way round the line stayed for good, since a second try finds no file.
@@ -1401,7 +1400,7 @@ async def import_files(
 
     Nothing is re-encoded: a file keeps the container it arrived in. Turning an
     mp3 into an m4a to make the folder uniform would cost a generation of
-    quality for tidiness, and Navidrome serves all of these already.
+    quality for tidiness, and every player in use plays all of these as they are.
     """
     if len(files) > config.MAX_LINKS_PER_REQUEST:
         raise HTTPException(
@@ -3213,7 +3212,7 @@ def outside_keep(key: str, authenticated: bool = Depends(verify_token)):
     """«В фонотеку»: скачанный трек идёт обычным путём импорта.
 
     Тем же, что и файл с диска: проверка на дубликат, теги, обложка, папка
-    артиста, Navidrome. Отдельного пути в фонотеку у трека со стороны нет —
+    артиста. Отдельного пути в фонотеку у трека со стороны нет —
     иначе он оказался бы там без того, что проверяется у всех остальных.
     """
     if outside.track_key(outside.PREFIX + key) is None:
@@ -3453,10 +3452,9 @@ def read_events(
 def record_play(req: PlayRequest, authenticated: bool = Depends(verify_token)):
     """Record one finished or abandoned track.
 
-    Navidrome stores a play count and the date of the last play, not a log, so
-    "what was playing at this hour" cannot be asked of it. This is where that
-    question gets its data -- which also means it only ever sees the laptop,
-    since the phone plays through Amperfy.
+    A play count and a last-played date are not a log, so "what was playing at
+    this hour" cannot be answered from them. This is where that question gets
+    its data.
     """
     wall = time.time()
     started = wall - req.played_seconds

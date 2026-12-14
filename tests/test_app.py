@@ -1181,8 +1181,8 @@ def test_every_html_page_has_the_csp_and_every_answer_nosniff(client):
 
 
 def test_deleting_a_track_takes_it_out_of_every_playlist(client, tmp_path, monkeypatch):
-    """A line left pointing into the trash did not play, and Navidrome then listed
-    a path the library did not know, so the playlist stopped syncing back."""
+    """A line left pointing into the trash did not play, and a path the library
+    did not know made external players reject the playlist."""
     from adder import playlists
 
     monkeypatch.setattr(runtime, "TRASH_DIR", tmp_path / "trash")

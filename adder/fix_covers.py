@@ -74,7 +74,7 @@ def backfill(library: Path, delay: float, sleep=time.sleep) -> tuple[int, int]:
 
     A cover that is not really a JPEG or PNG counts as none: before 2026-09-24
     the service embedded YouTube's WebP thumbnails labelled JPEG, which the
-    browser shows but ffmpeg, Navidrome and phone players may not. For those a
+    browser shows but ffmpeg and phone players may not. For those a
     real cover is looked up first; failing that the same picture is re-encoded.
     """
     files = sorted(library.rglob("*.m4a"))

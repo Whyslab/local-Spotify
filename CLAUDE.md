@@ -6,7 +6,7 @@
 playlist, a search, an uploaded file) goes in; a tagged audio file with cover art comes out in a
 library folder. The same service streams it to its own web player (playlists, lyrics, "smart"
 shuffles, radio, DJ transitions, offline on the phone), plus a desktop window around that page
-(`desktop/`). Navidrome/Subsonic support was removed on 2026-12-02 (unused since 2026-11-24). It runs as a systemd user unit on a home Linux
+(`desktop/`). (Navidrome/Subsonic support was removed on 2026-12-02; unused since 2026-11-24.) It runs as a systemd user unit on a home Linux
 machine; phones and laptops reach it only through Tailscale. It binds 0.0.0.0 (tailscale serve
 comes from 127.0.0.1, devices also hit the tailnet address directly), and `OnlyAllowedNets` in
 `app.py` answers 403 to anything outside `config.ALLOWED_NETS` (loopback + Tailscale ranges).

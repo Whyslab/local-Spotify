@@ -60,7 +60,7 @@ else
 fi
 
 # Обложки подборок и прежние версии подборок: своего источника у них нет,
-# потерянное не восстановить ни из фонотеки, ни из Navidrome.
+# потерянное не восстановить из фонотеки.
 PLAYLIST_STATE=()
 for dir in playlist-covers playlist-history; do
     [ -d "$ADDER_DIR/$dir" ] && PLAYLIST_STATE+=("$dir")

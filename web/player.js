@@ -120,8 +120,8 @@ function swapDeck(el) {
 
 /* ---------------- Journal ---------------- */
 
-/* Navidrome keeps a play count and a last-played date, not a log, so the
- * question "what was playing at this hour" has no source but this one. */
+/* A play count and a last-played date are not a log, so the question "what
+ * was playing at this hour" has no source but this one. */
 function reportPlay(finished) {
     const current = player.queue[player.index];
     /* Трек со стороны тоже пишется (с 19.11.2026): сервер кладёт его в свой
@@ -675,8 +675,8 @@ function prefetchOutside() {
     requestOutside(keys);
 }
 
-/* «В фонотеку»: скачанный трек уходит в обычный импорт — с тегами, обложкой
- * и Navidrome. До этого он живёт во временном кэше и через месяц без
+/* «В фонотеку»: скачанный трек уходит в обычный импорт — с тегами и обложкой.
+ * До этого он живёт во временном кэше и через месяц без
  * прослушиваний исчезнет сам. Состояние помнит сама строка очереди. */
 async function keepOutside(track) {
     if (!isOutside(track) || track.kept === "saving" || track.kept === "queued") return;
@@ -4060,8 +4060,8 @@ function togglePlaylistEdit(force) {
     const button = document.getElementById("playlistEditToggle");
     if (!card) return;
     card.hidden = force === undefined ? !card.hidden : !force;
-    /* «Любимое ♥» — это файл Monday: переименуешь — сердце молча отвяжется,
-     * а Navidrome потеряет подборку. Ни переименовать, ни удалить. */
+    /* «Любимое ♥» — это файл Monday: переименуешь — сердце молча отвяжется
+     * (от имени зависит и скачанная на айфон копия). Ни переименовать, ни удалить. */
     if (player.playlist && player.playlist.name === FAVOURITES) card.hidden = true;
     if (card.hidden) resetPlaylistDelete();
     if (button) button.setAttribute("aria-expanded", String(!card.hidden));
@@ -5876,7 +5876,7 @@ async function deletePlaylist(name) {
 
 /* The phone is where covers get chosen: the photo is already in the gallery
  * there. It shows immediately from the local copy rather than waiting for
- * Navidrome to be told about it. */
+ * the server round-trip. */
 async function uploadCover(input) {
     const file = input.files && input.files[0];
     /* Сразу, а не после ответа: иначе после сбоя тот же файл второй раз не
@@ -6081,12 +6081,12 @@ async function writePlaylistPaths(pl, paths, extra = []) {
  *
  * «Любимое» — это подборка Monday (решение 20.10.2026): сердце в плеере
  * кладёт играющий трек в её начало или убирает оттуда. Отдельного списка
- * нет — Monday видят и Navidrome, и Amperfy, и скачанная копия на телефоне.
+ * нет — Monday видит и скачанная копия на телефоне (раньше — Navidrome и Amperfy).
  * Подборки нет — сердца нет.
  */
 const FAVOURITES = "Monday";
 /* Как подборка называется на экране (решение 20.11.2026): файл остаётся
- * Monday.m3u — от имени зависят Navidrome, Amperfy и скачанное на айфоне, —
+ * Monday.m3u — от имени зависит скачанное на айфоне (и зависели Navidrome с Amperfy), —
  * а в плеере она «Любимое ♥» и стоит первой. */
 const FAVOURITES_LABEL = "Любимое ♥";
 

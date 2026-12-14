@@ -130,7 +130,7 @@ def test_still_pointing_at_sees_every_m3u_including_hidden_ones(library):
 
 
 def test_a_line_differing_only_in_case_or_unicode_form_is_swapped_too(library):
-    """Navidrome сопоставляет строки .m3u с файлами без учёта регистра (см. B23),
+    """Внешние плееры (тогда Navidrome) сопоставляют строки .m3u с файлами без учёта регистра (см. B23),
     так что «OLD.m4a» в подборке — это тот же трек. Точное сравнение строк
     его не меняло, и замена либо отказывала, либо (если подборку переписали)
     оставляла строку на файл в корзине."""

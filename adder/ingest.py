@@ -716,7 +716,7 @@ def check_downloadable(meta: dict) -> None:
 AUDIO_FORMAT = "bestaudio/best"
 
 # Codecs an .m4a (MP4) can carry as they are. Opus in MP4 plays in Firefox,
-# Chromium, WebKitGTK, Safari on iOS 17+, and Navidrome reads its tags.
+# Chromium, WebKitGTK, and Safari on iOS 17+.
 M4A_COPYABLE_CODECS = {"aac", "alac", "opus"}
 # Lossless audio from elsewhere stays lossless: ALAC is MP4's own.
 M4A_LOSSLESS_CODECS = {"flac", "wavpack", "tta", "truehd"}
@@ -727,7 +727,7 @@ def ensure_m4a(path: Path) -> Path:
     """Put the audio of `path` into an .m4a next to it and return that file.
 
     The library and the smart-shuffle cache are .m4a throughout (MP4 tags,
-    covers, Subsonic clients), so a download that came out as .opus is moved
+    covers, external players), so a download that came out as .opus is moved
     into that container with its audio copied bit for bit. Lossless audio
     becomes ALAC; only a lossy codec MP4 cannot hold is converted to AAC. A
     file ffprobe rejects is returned as it is: the integrity check decodes it
@@ -1441,7 +1441,7 @@ def write_source(path: Path, url: str) -> None:
     The link lived only in the task table, so losing adder.db lost the
     connection between a file and its video: no re-download, no "open on
     YouTube", no way to tell a re-submitted link was already here. A freeform
-    tag travels with the file. Navidrome ignores it.
+    tag travels with the file; other players ignore it.
     """
     suffix = path.suffix.lower()
     if suffix == ".m4a":
@@ -1475,7 +1475,7 @@ def edit_track(
 
     YouTube metadata is often a little wrong and Deezer sometimes matches the
     wrong release; until now fixing that took a separate tag editor. The file
-    stays where it is: Navidrome groups by tags, not folders.
+    stays where it is: albums are grouped by tags, not folders.
 
     The modification time is kept. The library reads it as "when this track
     arrived", and correcting a typo is not an arrival.
@@ -1795,7 +1795,7 @@ def _chapter_names(
     """Имена трека-главы. Название — главы, без номера («03. …»). Если это
     замена, исполнитель и папка — заменяемого трека (канал ролика бывает
     «… - Topic»), а совпало название — и имя файла его: замена ложится на тот
-    же путь (звёзды Navidrome и скачанное на айфоне остаются)."""
+    же путь (скачанное на айфоне остаётся)."""
     title = _CHAPTER_NUMBER.sub("", opts.get("title") or "").strip() or meta_title
     fs_title = sanitize_filename(title)
     rows = db.db_query("SELECT replace_of FROM tasks WHERE id = ?", (tid,))
@@ -1873,7 +1873,7 @@ def write_atomic(target: Path, data: bytes) -> None:
     writers of the same file truncated each other's copy, and the second
     rename failed because the first had already taken it. Not mkstemp: its
     0600 would travel with the upload into the library (copy2 keeps the mode),
-    and Navidrome, another user, could not read the track.
+    and a process of another user (a player or backup) could not read the track.
     """
     # Начало имени — только для глаз: полное имя + 27 байт хвоста не влезало
     # в 255 у обложки подборки с длинным кириллическим названием.
@@ -2214,8 +2214,8 @@ def ingest_temp_file(
     if not cover:
         cover, fmt = fetch_cover(names.fs_artist, names.fs_title, thumbnail)
 
-    # Folder layout is left alone on purpose: Navidrome groups albums by
-    # tags, not by directory, so moving files would buy nothing. The folder
+    # Folder layout is left alone on purpose: albums are grouped by tags,
+    # not by directory, so moving files would buy nothing. The folder
     # itself is created under the lock right before the move: deleting the
     # artist's last track meanwhile removes it.
     target_dir = config.LIBRARY / names.fs_artist / "Singles"
@@ -2274,7 +2274,7 @@ def ingest_temp_file(
         elif replace_of is not None and _names_the_same_file(replace_of, base_target):
             # Замена с тем же именем и расширением — на место старой: путь не
             # меняется ни у подборок, ни у очереди на телефоне, ни у
-            # скачанного, ни у звёзд в Navidrome. Раньше — «… (1)» рядом.
+            # скачанного. Раньше — «… (1)» рядом.
             twin = None
             final_target = base_target
             _take_its_place(temp_path, base_target, tid)

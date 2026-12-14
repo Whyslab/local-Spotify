@@ -79,7 +79,7 @@ ALL_SHELVES = {
 
 
 def test_every_shelf_becomes_a_playlist_with_the_star(shelf_library):
-    """Приставка — то, по чему полку видно в Amperfy и отличают от своей подборки."""
+    """Приставка — то, по чему полку видно во внешнем плеере и отличают от своей подборки."""
     report = shelves.export()
 
     assert {item["name"] for item in report} == ALL_SHELVES
@@ -90,7 +90,7 @@ def test_every_shelf_becomes_a_playlist_with_the_star(shelf_library):
 
 
 def test_written_file_is_an_m3u_of_relative_paths(shelf_library):
-    """Navidrome читает пути от корня фонотеки; абсолютный путь он не найдёт."""
+    """Внешний плеер читает пути от корня фонотеки; абсолютный путь он не найдёт."""
     report = {item["name"]: item for item in shelves.export()}
     text = (shelf_library / "★ Разогнаться.m3u").read_text(encoding="utf-8")
 

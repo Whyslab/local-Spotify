@@ -1,9 +1,9 @@
-"""Writing into the Navidrome library: process() end to end, offline.
+"""Writing into the library: process() end to end, offline.
 
 Only the network is faked (yt-dlp, Deezer, cover downloads). The audio is a
 real one-second AAC file, so tags are written and read back with the same
-mutagen code Navidrome's scanner relies on, and the file is really moved into
-the library layout Navidrome watches.
+mutagen code external players rely on, and the file is really moved into
+the library layout.
 """
 
 import shutil
@@ -86,7 +86,7 @@ def library_files(app):
     return sorted(p.relative_to(config.LIBRARY) for p in config.LIBRARY.rglob("*.m4a"))
 
 
-def test_deezer_match_is_tagged_and_filed_for_navidrome(app, monkeypatch, caplog):
+def test_deezer_match_is_tagged_and_filed(app, monkeypatch, caplog):
     youtube(app, monkeypatch, {"title": "Daft Punk - Get Lucky (Official Video)", "uploader": "x"})
     deezer(
         app,
@@ -877,8 +877,7 @@ def test_thumbnails_pregenerated_on_ingest(app, monkeypatch):
 
 def test_a_replacement_under_the_same_name_takes_the_old_path(app, monkeypatch):
     """23.10: новая версия с тем же именем ложилась рядом как «… (1)», и путь
-    менялся у всего, что его помнило: очередь на телефоне, скачанное, звёзды
-    в Navidrome. Теперь она встаёт на место старой, а та уезжает в корзину."""
+    менялся у всего, что его помнило: очередь на телефоне, скачанное. Теперь она встаёт на место старой, а та уезжает в корзину."""
     from adder import playlists
 
     monkeypatch.setattr(playlists, "HISTORY_DIR", config.LIBRARY.parent / "history")
@@ -910,7 +909,7 @@ def test_a_replacement_under_the_same_name_takes_the_old_path(app, monkeypatch):
 
 def test_a_replacement_in_place_rewrites_the_length_in_every_playlist(app, monkeypatch):
     """18.11: Cristoforo Colombo заменён на месте (31:28 → 1:35), а в подборке
-    осталось #EXTINF:1888 — внешние плееры и Navidrome читают длину оттуда."""
+    осталось #EXTINF:1888 — внешние плееры читают длину оттуда."""
     from adder import library, playlists
 
     monkeypatch.setattr(playlists, "HISTORY_DIR", config.LIBRARY.parent / "history")

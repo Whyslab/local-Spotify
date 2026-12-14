@@ -112,5 +112,4 @@ PORT_VALUE="${PORT_VALUE:-8787}"
 # tailnet и на tailscale serve :9443). Порт домашней сети установщик больше не
 # открывает (решение 02.12.2026). Правило «Adder LAN» от прошлых установок
 # убирается руками: sudo ufw status numbered, затем sudo ufw delete <номер>.
-# Navidrome служба больше не использует (отвязан 24.11, код удалён 02.12.2026).
 echo "OK: adder http://localhost:$PORT_VALUE"
