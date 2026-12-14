@@ -22,7 +22,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from . import config
+from . import config, runtime
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def _environment() -> dict[str, str]:
     A systemd user unit normally inherits DBUS_SESSION_BUS_ADDRESS from the
     user manager; when it does not, the bus is at its standard place.
     """
-    env = dict(os.environ)
+    env = runtime.child_env()
     if not env.get("DBUS_SESSION_BUS_ADDRESS"):
         bus = Path(f"/run/user/{os.getuid()}/bus")
         if bus.exists():

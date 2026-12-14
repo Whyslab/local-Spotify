@@ -7,6 +7,7 @@ what keeps "nothing enters the library unchecked" true for every source rather
 than only for links.
 """
 
+import errno
 import hashlib
 import json
 import logging
@@ -15,6 +16,7 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -449,7 +451,9 @@ def cut_section(path: Path, start: float, end: float) -> Path:
         "-movflags", "+faststart", "-f", "mp4", str(partial),
     ]  # fmt: skip
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=REMUX_TIMEOUT)
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=REMUX_TIMEOUT, env=runtime.child_env()
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         partial.unlink(missing_ok=True)
         raise RuntimeError("Download failed: could not cut the chapter") from exc
@@ -466,7 +470,7 @@ def cut_section(path: Path, start: float, end: float) -> Path:
 def ytdlp_env() -> dict[str, str]:
     """The environment for yt-dlp: its own and Deno's cache in a writable place."""
     runtime.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    return {**os.environ, "XDG_CACHE_HOME": str(runtime.CACHE_DIR)}
+    return runtime.child_env({"XDG_CACHE_HOME": str(runtime.CACHE_DIR)})
 
 
 def run_yt_dlp(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
@@ -681,13 +685,27 @@ def ytdlp_error(stderr: str) -> str:
     return stderr.strip()[-300:] or "yt-dlp failed without an error message"
 
 
+class YtDlpError(RuntimeError):
+    """yt-dlp завершился ошибкой; текст — строка ``ERROR:`` из его stderr.
+
+    yt-dlp запускается отдельным процессом, его исключений здесь нет. Вместо
+    них — код HTTP из той же строки: по числу класс ошибки определяется точнее,
+    чем по словам вокруг (classify_exception).
+    """
+
+    def __init__(self, stderr: str):
+        super().__init__(ytdlp_error(stderr))
+        found = re.search(r"HTTP Error (\d{3})", str(self), re.IGNORECASE)
+        self.http_status: int | None = int(found.group(1)) if found else None
+
+
 def yt_meta(url: str) -> dict:
     p = run_yt_dlp(
         [*ytdlp_base(), "-J", "--no-playlist", url],
         timeout=120,
     )
     if p.returncode != 0:
-        raise RuntimeError(ytdlp_error(p.stderr))
+        raise YtDlpError(p.stderr)
     return json.loads(p.stdout)
 
 
@@ -745,7 +763,7 @@ def ensure_m4a(path: Path) -> Path:
                 "ffprobe", "-v", "error", "-select_streams", "a:0",
                 "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(path),
             ],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60, env=runtime.child_env(),
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError("Download failed: could not inspect the downloaded audio") from exc
@@ -768,7 +786,9 @@ def ensure_m4a(path: Path) -> Path:
         *codec_args, "-movflags", "+faststart", "-f", "mp4", str(partial),
     ]  # fmt: skip
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=REMUX_TIMEOUT)
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=REMUX_TIMEOUT, env=runtime.child_env()
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         partial.unlink(missing_ok=True)
         raise RuntimeError(f"Download failed: could not move {codec} audio into .m4a") from exc
@@ -819,7 +839,7 @@ def _yt_download(url: str, vid: str) -> Path:
 
     p = run_yt_dlp(command, timeout=600)
     if p.returncode != 0:
-        raise RuntimeError(ytdlp_error(p.stderr))
+        raise YtDlpError(p.stderr)
     target = runtime.TMP_DIR / f"{vid}.m4a"
     if not target.exists():
         # yt-dlp's own leftovers are never the result: a .part is an unfinished
@@ -949,13 +969,7 @@ def find_duplicate_library_file(filepath: Path) -> Path | None:
     if not config.LIBRARY.exists():
         return None
 
-    for candidate in (
-        p
-        for suffix in library.AUDIO_SUFFIXES
-        for p in config.LIBRARY.rglob(f"*{suffix}")
-        # An artist folder can be named like a file -- see "nyan.mp3".
-        if p.is_file()
-    ):
+    for candidate in library.audio_files(config.LIBRARY):
         try:
             if not candidate.is_file():
                 continue
@@ -1122,6 +1136,7 @@ def decodes_cleanly(filepath: Path, timeout: float = 120) -> tuple[bool, str, fl
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=runtime.child_env(),
         )
     except subprocess.TimeoutExpired:
         return False, "ffmpeg timed out reading the file", None
@@ -1332,6 +1347,36 @@ def classify_error(message: str) -> str:
         return "download_error"
 
     return "unknown_error"
+
+
+def classify_exception(exc: BaseException) -> str:
+    """Класс ошибки по самому исключению; слова в тексте — только запасной путь.
+
+    Тип и поля точнее подстрок: «network» в названии ролика не делает отказ
+    YouTube сетевым сбоем. Смотрим само исключение, а не его причину
+    (``__cause__``): обёртка «не вышло перепаковать» значит скачивание,
+    что бы ни случилось внутри.
+    """
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "filesystem_error"
+    if isinstance(exc, sqlite3.Error):
+        return "database_error"
+    if isinstance(exc, FileNotFoundError) and Path(str(exc.filename or "")).name in (
+        "ffmpeg",
+        "ffprobe",
+    ):
+        return "dependency_error"
+    if isinstance(
+        exc,
+        (TimeoutError, subprocess.TimeoutExpired, ConnectionError, requests.RequestException),
+    ):
+        return "network_error"
+    status = getattr(exc, "http_status", None)
+    if status == 429:
+        return "rate_limited"
+    if status is not None and 500 <= status <= 599:
+        return "network_error"
+    return classify_error(str(exc))
 
 
 def write_tags(path: Path, info, title: str, cover: bytes | None, cover_fmt: str | None) -> None:
@@ -1638,7 +1683,7 @@ def _keep_clip_if_censored(
     except Exception as exc:  # noqa: BLE001
         if clip is not None:
             clip.unlink(missing_ok=True)
-        if classify_error(str(exc)) == "rate_limited":
+        if classify_exception(exc) == "rate_limited":
             studio_file.unlink(missing_ok=True)
             raise
         logger.warning("Сверка со студийной не удалась: %s", exc, extra={"task_id": tid})
@@ -1725,7 +1770,7 @@ def download_to_temp(tid: int, url: str) -> Downloaded:
             raise
         except Exception as exc:  # noqa: BLE001 — сбой подмены = качать присланное
             # Ограничение YouTube — не сбой подмены: присланное упрётся в него же.
-            if classify_error(str(exc)) == "rate_limited":
+            if classify_exception(exc) == "rate_limited":
                 raise
             logger.warning(
                 "Студийная %s не скачалась (%s), качаю присланное",
@@ -1864,6 +1909,36 @@ def import_dir() -> Path:
     path = runtime.TMP_DIR / IMPORT_DIR_NAME
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def move_atomic(source: Path, target: Path) -> None:
+    """Переложить ``source`` в ``target`` так, чтобы на ``target`` не было полфайла.
+
+    Один диск — ``os.replace``, он атомарен. Между дисками shutil.move — это
+    копирование и удаление: сбой посреди оставлял на итоговом имени огрызок, и
+    индекс фонотеки видел его как трек. Здесь копия идёт в скрытый файл рядом
+    (``.имя.<хвост>.part`` — расширения аудио нет, индекс его не берёт), потом
+    fsync и ``os.replace``. Не вышло — временный файл убирается, исходный цел.
+    """
+    try:
+        os.replace(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    part = target.with_name(f".{target.stem[:32]}.{secrets.token_hex(8)}.part")
+    try:
+        with open(source, "rb") as src, open(part, "xb") as dst:
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+            dst.flush()
+            os.fsync(dst.fileno())
+        shutil.copystat(source, part)
+        os.replace(part, target)
+    except BaseException:
+        with suppress(OSError):
+            part.unlink()
+        raise
+    source.unlink()
 
 
 def write_atomic(target: Path, data: bytes) -> None:
@@ -2023,7 +2098,7 @@ def _take_its_place(temp_path: Path, target: Path, tid: int) -> None:
     hold = target.with_name(f".{target.name}.replaced")
     os.replace(target, hold)
     try:
-        shutil.move(str(temp_path), str(target))
+        move_atomic(temp_path, target)
     except BaseException:
         os.replace(hold, target)
         raise
@@ -2283,7 +2358,7 @@ def ingest_temp_file(
             # Preserve the existing collision-safe naming behavior.
             twin = None
             final_target = unique_path(base_target)
-            shutil.move(str(temp_path), str(final_target))
+            move_atomic(temp_path, final_target)
 
     if twin is not None:
         # Замена звуком, который уже лежит в фонотеке: старый трек уступает

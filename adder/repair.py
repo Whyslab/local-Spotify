@@ -513,6 +513,7 @@ def _cut(source: Path, at: float, target: Path) -> bool:
             ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(at, 0):.1f}", "-t", str(EXCERPT_SECONDS),
              "-i", str(source), "-vn", "-ac", "2", "-c:a", "libmp3lame", "-q:a", "4", str(target)],
             check=True, capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+            env=runtime.child_env(),
         )  # fmt: skip
         return True
     except (subprocess.SubprocessError, OSError) as exc:
@@ -560,7 +561,7 @@ def examine(path: str) -> dict:
         except Exception as exc:  # noqa: BLE001 — один кандидат — не весь разбор
             from . import ingest
 
-            if ingest.classify_error(str(exc)) == "rate_limited":
+            if ingest.classify_exception(exc) == "rate_limited":
                 global _banned_until
                 runtime.pause_youtube(config.RATE_LIMIT_BACKOFF)
                 _banned_until = time.monotonic() + RETRY_SECONDS

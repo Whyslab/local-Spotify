@@ -7,11 +7,14 @@ any transient failure whose text happened to mention the URL was treated as
 permanent and never retried.
 """
 
+import errno
 import importlib.util
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
+import requests
 
 from adder import ingest
 
@@ -201,3 +204,44 @@ class TestFilesystemWording:
         assert classify_error("AttributeError: module 'x' has no namespace 'y'") != (
             "filesystem_error"
         )
+
+
+class TestClassifyException:
+    """Класс по типу исключения; слова — только запасной путь."""
+
+    @pytest.mark.parametrize(
+        ("exc", "expected"),
+        [
+            (OSError(errno.ENOSPC, "x"), "filesystem_error"),
+            (sqlite3.OperationalError("locked"), "database_error"),
+            (ConnectionResetError("x"), "network_error"),
+            (TimeoutError("x"), "network_error"),
+            (requests.ReadTimeout("x"), "network_error"),
+            (
+                FileNotFoundError(errno.ENOENT, "No such file", "/usr/bin/ffmpeg"),
+                "dependency_error",
+            ),
+            (ingest.YtDlpError("ERROR: [youtube] a: HTTP Error 429: x"), "rate_limited"),
+            (ingest.YtDlpError("ERROR: [youtube] a: HTTP Error 502: x"), "network_error"),
+        ],
+    )
+    def test_by_type_and_status(self, exc, expected):
+        assert ingest.classify_exception(exc) == expected
+
+    def test_the_text_is_still_the_fallback(self):
+        assert ingest.classify_exception(RuntimeError("Unsupported video: live")) == (
+            "unsupported_video"
+        )
+
+    def test_a_wrapped_cause_does_not_decide(self):
+        try:
+            raise RuntimeError("Download failed: could not cut") from TimeoutError("x")
+        except RuntimeError as exc:
+            assert ingest.classify_exception(exc) == "download_error"
+
+    def test_a_yt_dlp_failure_keeps_its_message_and_exposes_the_status(self):
+        stderr = "WARNING: x\nERROR: [youtube] a: HTTP Error 429: Too Many Requests\n"
+        error = ingest.YtDlpError(stderr)
+        assert str(error) == ingest.ytdlp_error(stderr)
+        assert error.http_status == 429
+        assert ingest.YtDlpError("ERROR: boom").http_status is None

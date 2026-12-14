@@ -215,3 +215,27 @@ def test_the_trash_forgets_what_lay_there_a_month(tmp_path, monkeypatch):
     assert library.prune_trash(30, now=time.time() + 31 * 86400) == 2
     assert not (trash / "A").exists()
     assert trash.is_dir()
+
+
+def test_uppercase_extensions_are_seen_by_the_index(temp_library):
+    import shutil
+
+    fixture = Path(__file__).parent / "fixtures" / "tone.m4a"
+    (temp_library / "A").mkdir()
+    shutil.copy(fixture, temp_library / "A" / "Loud.M4A")
+    library.invalidate_library_index()
+
+    assert [row["path"] for row in library.library_index()] == ["A/Loud.M4A"]
+    assert library.library_track("A/Loud.M4A") == (temp_library / "A" / "Loud.M4A").resolve()
+
+
+def test_audio_files_match_every_suffix_in_any_case(temp_library):
+    names = ["a.MP3", "b.Flac", "c.OPUS", "d.ogg", "e.M4a"]
+    for name in names:
+        (temp_library / name).write_bytes(b"x")
+    # не аудио: чужое расширение, скрытая временная копия, папка «как файл»
+    (temp_library / "f.txt").write_bytes(b"x")
+    (temp_library / ".g.0123abcd.part").write_bytes(b"x")
+    (temp_library / "nyan.mp3").mkdir()
+
+    assert sorted(p.name for p in library.audio_files(temp_library)) == sorted(names)

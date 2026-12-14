@@ -23,7 +23,7 @@ from mutagen.mp4 import MP4, MP4Cover
 if not __package__:
     sys.path[0] = str(Path(__file__).resolve().parent.parent)
 
-from adder import config, enrich, ingest  # noqa: E402
+from adder import config, enrich, ingest, runtime  # noqa: E402
 
 
 def find_cover(artist: str, title: str):
@@ -62,6 +62,7 @@ def as_jpeg(data: bytes) -> bytes | None:
             input=data,
             capture_output=True,
             timeout=60,
+            env=runtime.child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

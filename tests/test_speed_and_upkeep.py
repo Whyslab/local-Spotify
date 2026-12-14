@@ -372,3 +372,23 @@ def test_warming_the_home_page_downloads_nothing(monkeypatch):
     monkeypatch.setattr(app_module, "_home_payload", lambda prefetch: prefetched.append(prefetch))
     app_module._warm_home()
     assert prefetched == [False]
+
+
+def test_the_analysis_stamp_is_read_from_an_index(tmp_path, monkeypatch):
+    """MAX(analyzed_at) шёл по таблице целиком, вместе с блобами эмбеддингов."""
+    monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "tasks.db")
+    db.db_init()
+    for table in ("sonic", "boundaries"):
+        plan = db.db_query(f"EXPLAIN QUERY PLAN SELECT MAX(analyzed_at) FROM {table}")
+        assert "INDEX" in " ".join(row["detail"] for row in plan), table
+
+
+def test_every_connection_runs_wal_with_normal_synchronous(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "tasks.db")
+    for _ in range(2):  # и первое соединение (включает WAL), и последующие
+        con = db.connect()
+        try:
+            assert con.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert con.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+        finally:
+            con.close()

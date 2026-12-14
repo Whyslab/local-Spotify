@@ -887,7 +887,7 @@ def _work() -> None:
                 return
             except Exception as exc:  # noqa: BLE001 — одна неудача не должна глушить остальные
                 logger.info("Трек со стороны %s не скачался: %s", key, exc)
-                kind = ingest.classify_error(str(exc))
+                kind = ingest.classify_exception(exc)
                 if kind in ("rate_limited", "network_error"):
                     # Проходит само. Неделя «failed» значила бы, что трек не
                     # скачается и тогда, когда YouTube уже снова отвечает;
@@ -921,7 +921,7 @@ def _search(query: str) -> list[dict]:
         timeout=60,
     )
     if done.returncode != 0:
-        raise RuntimeError(ingest.ytdlp_error(done.stderr))
+        raise ingest.YtDlpError(done.stderr)
     return (json.loads(done.stdout) or {}).get("entries") or []
 
 
@@ -946,7 +946,7 @@ def _download(video_id: str, key: str) -> Path:
         timeout=300,
     )
     if done.returncode != 0:
-        raise RuntimeError(ingest.ytdlp_error(done.stderr))
+        raise ingest.YtDlpError(done.stderr)
     produced = folder / f"{key}.dl.m4a"
     if not produced.is_file():
         found = sorted(folder.glob(f"{key}.dl.*"))

@@ -20,6 +20,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import runtime
 from .censor_words import drug_hits, hits
 
 if TYPE_CHECKING:
@@ -59,7 +60,7 @@ def decode_mono(path: Path, rate: int = RATE) -> np.ndarray:
     out = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(rate),
          "-f", "f32le", "-"],
-        capture_output=True, timeout=600, stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=600, stdin=subprocess.DEVNULL, env=runtime.child_env(),
     ).stdout  # fmt: skip
     return np.frombuffer(out, np.float32)
 
