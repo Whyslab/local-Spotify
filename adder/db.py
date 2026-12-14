@@ -53,6 +53,10 @@ def connect() -> sqlite3.Connection:
         con.execute("PRAGMA journal_mode=WAL")
         _WAL_DONE.add(key)
     con.execute("PRAGMA busy_timeout=30000")
+    # В WAL NORMAL не теряет согласованности базы, а fsync на каждый commit не
+    # нужен: при потере питания пропадает самое последнее, не вся база. Это
+    # свойство соединения, а не файла — ставится на каждом.
+    con.execute("PRAGMA synchronous=NORMAL")
     return con
 
 
@@ -250,6 +254,10 @@ def db_init():
     # таблицу и до первого расчёта.
     db_exec(SONIC_SCHEMA)
     db_exec(BOUNDARIES_SCHEMA)
+    # MAX(analyzed_at) — подпись «когда считали» (sonic, djorder, /api/...): без
+    # индекса каждый вызов читал таблицу целиком, вместе с блобами эмбеддингов.
+    db_exec("CREATE INDEX IF NOT EXISTS idx_sonic_analyzed_at ON sonic(analyzed_at)")
+    db_exec("CREATE INDEX IF NOT EXISTS idx_boundaries_analyzed_at ON boundaries(analyzed_at)")
 
     # «Клипы» — очередь на починку (adder/repair.py). status: probe (служба
     # смотрит текст, класть ли в «Клипы»), queued, working, ready, failed,

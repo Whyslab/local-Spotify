@@ -25,6 +25,8 @@ from pathlib import Path
 
 import mutagen
 
+from . import runtime
+
 logger = logging.getLogger(__name__)
 
 REFERENCE_LUFS = -18.0
@@ -44,6 +46,7 @@ def measure(path: Path, timeout: float = 300) -> tuple[float, float] | None:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=runtime.child_env(),
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning(
@@ -175,9 +178,7 @@ def backfill(
     root = root.resolve()
     analysis = _analysis(db_path)
     measured = tagged = failed = 0
-    files = sorted(
-        p for suffix in library.AUDIO_SUFFIXES for p in root.rglob(f"*{suffix}") if p.is_file()
-    )
+    files = library.audio_files(root)
     try:
         for path in files:
             if limit is not None and measured >= limit:

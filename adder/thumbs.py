@@ -70,6 +70,7 @@ def shrink(art: tuple[bytes, str], size: int) -> tuple[bytes, str]:
                 input=art[0],
                 capture_output=True,
                 timeout=15,
+                env=runtime.child_env(),
             )  # fmt: skip
         except (OSError, subprocess.TimeoutExpired):
             return art
@@ -83,6 +84,19 @@ def shrink(art: tuple[bytes, str], size: int) -> tuple[bytes, str]:
 def _stamp(path: Path) -> tuple[int, int, int]:
     st = path.stat()
     return st.st_mtime_ns, st.st_size, st.st_ctime_ns
+
+
+def version(path: Path) -> str | None:
+    """Версия файла для ссылки на обложку: та же строка, что ``stamp`` в индексе.
+
+    Меняется при любой записи в файл, в том числе при новой обложке, — ссылка
+    с этой версией никогда не покажет другую картинку, и её можно кэшировать
+    навсегда. None — файла уже нет.
+    """
+    try:
+        return "-".join(f"{n:x}" for n in _stamp(path))
+    except OSError:
+        return None
 
 
 @overload

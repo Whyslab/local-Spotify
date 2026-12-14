@@ -34,6 +34,17 @@ logger = logging.getLogger(__name__)
 AUDIO_SUFFIXES = (".m4a", ".mp3", ".flac", ".opus", ".ogg")
 
 
+def audio_files(root: Path) -> list[Path]:
+    """Все аудиофайлы под ``root``, по алфавиту; расширение — любого регистра.
+
+    Раньше искали ``rglob("*.mp3")``: на Linux это различает регистр, и «.MP3»
+    из чужой папки фонотека не видела. is_file() — не украшение: исполнитель
+    может зваться «nyan.mp3», и это папка. Скрытые временные файлы вроде
+    ``.имя.<хвост>.part`` расширения аудио не имеют и сюда не попадают.
+    """
+    return sorted(p for p in root.rglob("*") if p.suffix.lower() in AUDIO_SUFFIXES and p.is_file())
+
+
 def _has_picture(path: Path) -> bool:
     """Whether a non-MP4 file carries a cover. The easy tag view hides pictures."""
     try:
@@ -235,7 +246,7 @@ def _rebuild_index() -> list[dict]:
     rows = []
     # is_file() matters here: an artist folder can be named after a file.
     # This library has one called "nyan.mp3", and a glob for *.mp3 finds it.
-    files = sorted(p for suffix in AUDIO_SUFFIXES for p in root.rglob(f"*{suffix}") if p.is_file())
+    files = audio_files(root)
     seen = set()
     unreadable: list[str] = []
     for f in files:

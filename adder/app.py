@@ -1193,24 +1193,32 @@ def lyrics_custom(req: LyricsTextRequest, authenticated: bool = Depends(verify_t
 
 
 @app.get("/api/cover")
-def track_cover(path: str, size: int = 0, authenticated: bool = Depends(verify_token)):
+def track_cover(path: str, size: int = 0, v: str = "", authenticated: bool = Depends(verify_token)):
     """The artwork inside a track, for the panel beside the list.
 
     Served from the file rather than from Navidrome: the page already has a
     token for this service and would need a second one for that, and the
-    picture is in the file either way. Cached hard -- the bytes only change
-    when the file is retagged, and then its path is the same but the panel is
-    re-rendered anyway.
+    picture is in the file either way. Без версии кэш — сутки: байты меняются
+    при перетегировании, а путь остаётся прежним. С ``v`` (поле ``stamp`` из
+    списка треков) ответ вечный — но только если версия совпала с файлом
+    сейчас: устаревшая ссылка не должна закрепить в кэше чужую картинку.
     """
     absolute = _audio_file(path)
+    current = thumbs.version(absolute)
     # Тёплый запрос тегов не читает: thumbs помнит, какая миниатюра у файла.
     art = thumbs.cover(absolute, size)
     if art is None:
         raise HTTPException(status_code=404, detail="This track has no artwork")
+    # private, а не public: ответ под токеном, общий кэш его хранить не должен.
+    immutable = bool(v) and v == current
     return Response(
         content=art[0],
         media_type=art[1],
-        headers={"Cache-Control": "private, max-age=86400"},
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable"
+            if immutable
+            else "private, max-age=86400"
+        },
     )
 
 
@@ -1799,7 +1807,7 @@ def _queue_artist_track(item: dict) -> str:
     except runtime.ShutdownRequested:
         raise
     except Exception as exc:
-        if ingest.classify_error(str(exc)) == "rate_limited":
+        if ingest.classify_exception(exc) == "rate_limited":
             runtime.pause_youtube(config.RATE_LIMIT_BACKOFF)
         raise discography.TryLater(str(exc)) from exc
     if match is None:

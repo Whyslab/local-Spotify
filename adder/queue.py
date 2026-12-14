@@ -182,7 +182,7 @@ def process(tid: int, url: str):
         except Exception as e:
             error_str = str(e)[:300]
 
-            last_error_type = ingest.classify_error(error_str)
+            last_error_type = ingest.classify_exception(e)
             if last_error_type == "rate_limited":
                 # Every worker backs off, not just this one: a second worker
                 # still calling YouTube would only extend the ban.
@@ -200,6 +200,10 @@ def process(tid: int, url: str):
                     f"Retry {retry_count}/{config.MAX_RETRIES} after {backoff_time}s: {error_str}",
                     extra={"task_id": tid},
                 )
+                # Следующая попытка качает заново и кладёт файл под новым
+                # именем: файл этой так и остался бы в tmp до чистки по сроку.
+                _discard_temp(temp_path, tid)
+                temp_path = None
 
                 # Allow SIGTERM/shutdown to interrupt retry backoff immediately.
                 if runtime.shutdown_event.wait(backoff_time):

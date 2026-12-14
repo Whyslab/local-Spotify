@@ -947,16 +947,198 @@ def test_a_failed_move_in_place_puts_the_old_file_back(app, monkeypatch):
     run(app)
     path = config.LIBRARY / "A/Singles/New.m4a"
     before = path.read_bytes()
-    real_move = shutil.move
+    real_move = ingest.move_atomic
 
-    def failing(src, dst, *args, **kwargs):
+    def failing(src, dst):
         if Path(dst) == path:
             raise OSError("disk full")
-        return real_move(src, dst, *args, **kwargs)
+        return real_move(src, dst)
 
-    monkeypatch.setattr(ingest.shutil, "move", failing)
+    monkeypatch.setattr(ingest, "move_atomic", failing)
     task = _replace(app, monkeypatch, "A/Singles/New.m4a")
 
     assert task["status"] == "error"
     assert path.read_bytes() == before
     assert sorted(p.name for p in path.parent.iterdir()) == ["New.m4a"]
+
+
+def test_a_retry_starts_without_the_previous_attempts_file(app, monkeypatch):
+    """Попытка упала после скачивания: её файл не должен лежать в tmp, пока
+    идёт следующая (а у загрузки с другим именем — до чистки по сроку)."""
+    monkeypatch.setattr(config, "MAX_RETRIES", 2)
+    monkeypatch.setattr(config, "RETRY_BACKOFF_BASE", 0.0)
+    deezer(app, monkeypatch, None)
+    covers(app, monkeypatch, fallback_cover=PNG)
+    monkeypatch.setattr(ingest, "yt_meta", lambda url: {"id": "abc123", "title": "A - B"})
+    attempts = []
+
+    def download(url, vid):
+        # Свой файл у каждой попытки; прежний к этому моменту уже убран.
+        assert not list(runtime.TMP_DIR.glob("*_processing.*")), "leftover of the previous attempt"
+        target = runtime.TMP_DIR / f"try{len(attempts)}.m4a"
+        shutil.copy(FIXTURE, target)
+        attempts.append(target)
+        return target
+
+    monkeypatch.setattr(ingest, "yt_download", download)
+    real_ingest = ingest.ingest_temp_file
+
+    def flaky(tid, temp_path, *args):
+        if len(attempts) == 1:
+            raise TimeoutError("Read timed out")
+        return real_ingest(tid, temp_path, *args)
+
+    monkeypatch.setattr(ingest, "ingest_temp_file", flaky)
+
+    task = run(app)
+
+    assert task["status"] == "done", task["error"]
+    assert len(attempts) == 2
+    assert not attempts[0].exists()
+
+
+def _break_the_copy_half_way(monkeypatch):
+    """Диск «другой»: rename в фонотеку не проходит, а копирование рвётся на полпути."""
+    import errno
+    import os
+
+    real_rename, real_replace = os.rename, os.replace
+
+    def crossing(real):
+        def move(src, dst, *args, **kwargs):
+            if Path(dst).is_relative_to(config.LIBRARY) and Path(src).is_relative_to(
+                runtime.TMP_DIR
+            ):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real(src, dst, *args, **kwargs)
+
+        return move
+
+    # Что лежало в фонотеке под именем трека в тот миг, когда копирование оборвалось.
+    seen = []
+
+    def broken():
+        seen.append(sorted(p.name for p in config.LIBRARY.rglob("*.m4a")))
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    real_copyfile, real_copyfileobj = shutil.copyfile, shutil.copyfileobj
+
+    def half_file(src, dst, *args, **kwargs):  # так копирует shutil.move
+        if not Path(dst).is_relative_to(config.LIBRARY):
+            return real_copyfile(src, dst, *args, **kwargs)
+        with open(src, "rb") as source, open(dst, "wb") as target:
+            target.write(source.read(100))
+        broken()
+
+    def half_stream(fsrc, fdst, *args, **kwargs):  # так копирует ingest.move_atomic
+        if not Path(fdst.name).is_relative_to(config.LIBRARY):
+            return real_copyfileobj(fsrc, fdst, *args, **kwargs)
+        fdst.write(fsrc.read(100))
+        fdst.flush()
+        broken()
+
+    monkeypatch.setattr(os, "rename", crossing(real_rename))
+    monkeypatch.setattr(os, "replace", crossing(real_replace))
+    monkeypatch.setattr(shutil, "copyfile", half_file)
+    monkeypatch.setattr(shutil, "copyfileobj", half_stream)
+    return seen
+
+
+def test_a_copy_that_breaks_half_way_leaves_nothing_in_the_library(app, monkeypatch):
+    youtube(app, monkeypatch, {"title": "A - B", "uploader": "x"})
+    deezer(app, monkeypatch, None)
+    covers(app, monkeypatch, fallback_cover=PNG)
+    seen = _break_the_copy_half_way(monkeypatch)
+
+    task = run(app)
+
+    assert task["status"] == "error"
+    assert seen == [[]], "a half-copied file sat under the track's own name"
+    assert [p for p in config.LIBRARY.rglob("*") if p.is_file()] == []
+    library.invalidate_library_index()
+    assert library.library_index() == []
+
+
+def test_a_copy_between_disks_lands_whole_and_leaves_no_temp_file(app, monkeypatch):
+    import errno
+    import os
+
+    real_replace = os.replace
+    crossed = []
+
+    def replace(src, dst, *args, **kwargs):
+        if not crossed and Path(src).is_relative_to(runtime.TMP_DIR):
+            crossed.append(src)
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    source = runtime.TMP_DIR / "t.m4a"
+    shutil.copy(FIXTURE, source)
+    target = config.LIBRARY / "t.m4a"
+
+    ingest.move_atomic(source, target)
+
+    assert crossed
+    assert target.read_bytes() == FIXTURE.read_bytes()
+    assert not source.exists()
+    assert [p.name for p in config.LIBRARY.iterdir()] == ["t.m4a"]
+
+
+def test_an_uppercase_file_already_in_the_library_is_found_as_a_duplicate(app):
+    held = config.LIBRARY / "A" / "Singles" / "B.M4A"
+    held.parent.mkdir(parents=True)
+    shutil.copy(FIXTURE, held)
+    copy = runtime.TMP_DIR / "again.m4a"
+    shutil.copy(FIXTURE, copy)
+
+    assert ingest.find_duplicate_library_file(copy) == held
+
+
+def _two_covers(monkeypatch):
+    import subprocess
+
+    def jpeg(color):
+        return subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=64x64",
+             "-frames:v", "1", "-f", "mjpeg", "pipe:1"],
+            capture_output=True,
+            check=True,
+        ).stdout  # fmt: skip
+
+    return jpeg("red"), jpeg("blue")
+
+
+def test_a_cover_with_its_version_is_cached_for_good_and_a_stale_version_is_not(app, monkeypatch):
+    red, blue = _two_covers(monkeypatch)
+    youtube(app, monkeypatch, {"title": "A - B", "uploader": "x"})
+    deezer(app, monkeypatch, None)
+    monkeypatch.setattr(ingest, "fetch_cover_url", lambda url: (None, None))
+    monkeypatch.setattr(ingest, "fetch_cover", lambda a, t, th: (red, "jpg"))
+    run(app)
+    path = "A/Singles/B.m4a"
+    query = {"path": path, "size": 96}
+    forever = "private, max-age=31536000, immutable"
+    with _client(monkeypatch) as client:
+        old = library.row_for(path)["stamp"]
+
+        plain = client.get("/api/cover", params=query, headers=AUTH)
+        versioned = client.get("/api/cover", params={**query, "v": old}, headers=AUTH)
+        wrong = client.get("/api/cover", params={**query, "v": "0-0-0"}, headers=AUTH)
+        assert plain.headers["cache-control"] == "private, max-age=86400"
+        assert versioned.headers["cache-control"] == forever
+        assert wrong.headers["cache-control"] == "private, max-age=86400"
+
+        # Заменили обложку: у файла новая версия, у старой ссылки вечного кэша нет.
+        monkeypatch.setattr(ingest, "get_hd_cover", lambda a, t: (blue, "jpg"))
+        edit = {"path": path, "title": "B", "artists": ["A"], "refetch_cover": True}
+        assert client.patch("/api/track", json=edit, headers=AUTH).json()["cover"] == "updated"
+        library.invalidate_library_index()
+        new = library.row_for(path)["stamp"]
+        stale = client.get("/api/cover", params={**query, "v": old}, headers=AUTH)
+        fresh = client.get("/api/cover", params={**query, "v": new}, headers=AUTH)
+
+    assert new != old
+    assert stale.headers["cache-control"] == "private, max-age=86400"
+    assert fresh.headers["cache-control"] == forever
+    assert fresh.content != versioned.content

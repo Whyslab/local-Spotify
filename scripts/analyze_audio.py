@@ -244,7 +244,7 @@ def measure_all(jobs, workers: int):
 def library_files(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
     # is_file() is not decoration: one of the artists in this library is called
     # "nyan.mp3", so a glob for *.mp3 matches a directory.
-    return sorted(p for suffix in suffixes for p in root.rglob(f"*{suffix}") if p.is_file())
+    return sorted(p for p in root.rglob("*") if p.suffix.lower() in suffixes and p.is_file())
 
 
 def main() -> int:

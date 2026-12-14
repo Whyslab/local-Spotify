@@ -147,6 +147,28 @@ def configure_logging() -> None:
 configure_logging()
 
 
+# Имена переменных окружения, в которых лежат секреты службы (API_TOKEN,
+# LISTENBRAINZ_TOKEN, ...). Дочерним программам — yt-dlp, ffmpeg — они не нужны.
+_SECRET_MARKERS = ("TOKEN", "SECRET", "KEY", "PASSWORD")
+
+
+def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Окружение для дочернего процесса: своё, без секретов.
+
+    Каждый запуск внешней программы берёт окружение отсюда, а не из
+    ``os.environ``: yt-dlp гонит чужие плагины и сайты, ему токены службы ни к
+    чему. PATH, HOME, LANG, прокси и прочее остаётся.
+    """
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not any(marker in name.upper() for marker in _SECRET_MARKERS)
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
 def under_test() -> bool:
     """True while a pytest run is in progress."""
     return "PYTEST_CURRENT_TEST" in os.environ
