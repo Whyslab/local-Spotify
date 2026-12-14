@@ -331,6 +331,54 @@ def test_backup_rotation_removes_wal_and_shm(tmp_path):
     assert sides == ["adder_20260919_030000.db-shm"]
 
 
+def test_backup_snapshots_the_play_journal_too(tmp_path):
+    """journal.db (журнал прослушиваний) тоже в WAL: borg копировал её как
+    обычный файл, и копия без -wal могла не открыться (разбор 14.12.2026)."""
+    import shutil
+    import sqlite3
+    import subprocess
+
+    project = tmp_path / "project"
+    (project / "deploy").mkdir(parents=True)
+    (project / "adder").mkdir()
+    shutil.copy(Path(__file__).resolve().parent.parent / "deploy" / "backup.sh", project / "deploy")
+    con = sqlite3.connect(project / "adder" / "adder.db")
+    con.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
+    con.commit()
+    con.close()
+    # Открытая запись в WAL: строка ещё только в journal.db-wal, не в самом файле.
+    live = sqlite3.connect(project / "adder" / "journal.db")
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("PRAGMA wal_autocheckpoint=0")
+    live.execute("CREATE TABLE plays (id INTEGER PRIMARY KEY, track TEXT)")
+    live.execute("INSERT INTO plays (track) VALUES ('a.m4a')")
+    live.commit()
+    backups = tmp_path / "backups"
+    # Двенадцать старых снимков журнала: остаются последние десять.
+    backups.mkdir()
+    for day in range(10, 22):
+        (backups / f"journal_202609{day}_030000.db").write_bytes(b"db")
+
+    try:
+        run = subprocess.run(
+            ["bash", str(project / "deploy" / "backup.sh")],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "BACKUP_DIR": str(backups)},
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        live.close()
+    assert run.returncode == 0, run.stderr
+    snapshots = sorted(backups.glob("journal_*.db"))
+    assert len(snapshots) == 10
+    newest = max(snapshots, key=lambda p: p.stat().st_mtime)
+    copy = sqlite3.connect(newest)
+    try:
+        assert copy.execute("SELECT track FROM plays").fetchall() == [("a.m4a",)]
+    finally:
+        copy.close()
+
+
 def test_backup_keeps_the_playlists_of_the_library(tmp_path):
     """Подборки (*.m3u в корне фонотеки) — в ночной снимок: свежая правка
     жила только в недельной копии borg (разбор 19.11.2026)."""

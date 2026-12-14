@@ -21,14 +21,18 @@ mkdir -p "$BACKUP_DIR"
 PYTHON="$PROJECT_ROOT/.venv/bin/python"
 [[ -x "$PYTHON" ]] || PYTHON=python3
 
-# Backup SQLite database (Problem #20)
-if [ -f "$ADDER_DIR/adder.db" ]; then
+# Backup SQLite databases (Problem #20): adder.db (tasks, measurements) and
+# journal.db (the play journal). Both run in WAL mode, so the copy borg makes
+# of the live files may miss what is still in -wal and not open (14.12.2026:
+# journal.db had no snapshot at all).
+snapshot_db() {
+    local name="$1"
     # The online backup API copies a consistent snapshot even while the
-    # service is writing -- a plain copy of adder.db misses what is still in
-    # adder.db-wal. Always through Python: the sqlite3 CLI's ".backup '$path'"
+    # service is writing -- a plain copy misses what is still in the -wal
+    # file. Always through Python: the sqlite3 CLI's ".backup '$path'"
     # broke on a path with a quote in it. The copy is then read back in full:
     # a snapshot nobody has opened is not yet a backup.
-    "$PYTHON" - "$ADDER_DIR/adder.db" "$BACKUP_DIR/adder_$TIMESTAMP.db" <<'PY'
+    "$PYTHON" - "$ADDER_DIR/$name.db" "$BACKUP_DIR/${name}_$TIMESTAMP.db" <<'PY'
 import sqlite3
 import sys
 
@@ -39,16 +43,29 @@ with dst:
     src.backup(dst)
 src.close()
 check = dst.execute("PRAGMA integrity_check").fetchone()[0]
-tasks = dst.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+tables = dst.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]
+has_tasks = dst.execute(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+).fetchone()
+tasks = dst.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] if has_tasks else None
 dst.close()
 if check != "ok":
     sys.exit(f"snapshot failed its integrity check: {check}")
-print(f"  integrity ok, {tasks} tasks")
+if not tables:
+    sys.exit("snapshot holds no tables")
+print(f"  integrity ok, {tables} tables" + (f", {tasks} tasks" if tasks is not None else ""))
 PY
-    chmod 600 "$BACKUP_DIR/adder_$TIMESTAMP.db"
-    echo "✓ Database backed up: adder_$TIMESTAMP.db"
+    chmod 600 "$BACKUP_DIR/${name}_$TIMESTAMP.db"
+    echo "✓ Database backed up: ${name}_$TIMESTAMP.db"
+}
+
+if [ -f "$ADDER_DIR/adder.db" ]; then
+    snapshot_db adder
 else
     echo "⚠ Database not found at $ADDER_DIR/adder.db"
+fi
+if [ -f "$ADDER_DIR/journal.db" ]; then
+    snapshot_db journal
 fi
 
 # Backup configuration
@@ -109,13 +126,13 @@ fi
 cd "$BACKUP_DIR"
 # Only regular files of this script's own naming, newest first by mtime, and
 # names passed NUL-separated: parsing ls split names on spaces and quotes.
-for pattern in 'adder_[0-9]*.db' 'env_[0-9]*' 'playlists_[0-9]*.tar.gz' 'm3u_[0-9]*.tar.gz'; do
+for pattern in 'adder_[0-9]*.db' 'journal_[0-9]*.db' 'env_[0-9]*' 'playlists_[0-9]*.tar.gz' 'm3u_[0-9]*.tar.gz'; do
     find . -maxdepth 1 -type f -name "$pattern" -printf '%T@\t%p\0' \
         | sort -zrn | tail -zn +11 | cut -zf2- | xargs -0r rm --
 done
 # A snapshot opened in WAL mode leaves -wal/-shm beside it; they went on living
 # after their database was rotated away.
-for side in adder_*.db-wal adder_*.db-shm; do
+for side in adder_*.db-wal adder_*.db-shm journal_*.db-wal journal_*.db-shm; do
     [ -e "$side" ] || continue
     [ -e "${side%-*}" ] || rm -- "$side"
 done
@@ -123,7 +140,7 @@ done
 echo ""
 echo "=== Backup Summary ==="
 echo "Music Library = primary data (backed up separately)"
-echo "SQLite DB = tasks, play journal, audio measurements, blind trials (backed up above)"
+echo "SQLite DBs = adder.db (tasks, audio measurements, blind trials) and journal.db (play journal), backed up above"
 echo "Playlist covers and history, playlists (.m3u) = backed up above"
 echo ".env = configuration/secrets (backed up above)"
 echo ""
