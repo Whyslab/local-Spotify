@@ -2,6 +2,7 @@
 .env
 .env.local
 *.env.*
+!.env.example
 
 # Dependencies
 .venv/
@@ -29,6 +30,9 @@ dist/
 # Pre-edit backup copies (e.g. app.py.backup-before-web, app.js.before-ui) -
 # useful locally while editing, but not meant to be committed or served.
 *backup*
+# …но не настоящие файлы проекта с этим словом в имени
+!deploy/backup.sh
+!tests/test_backup*.py
 *before-*
 
 # Test tooling

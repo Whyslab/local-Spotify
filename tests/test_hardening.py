@@ -606,7 +606,7 @@ def test_only_this_machine_and_tailscale_get_an_answer(monkeypatch):
 
     monkeypatch.setattr(config, "ALLOWED_NETWORKS", config.parse_nets(""))
     allowed = app_module.OnlyAllowedNets.allowed
-    for host in ("127.0.0.1", "::1", "100.96.179.45", "fd7a:115c:a1e0::1", "::ffff:127.0.0.1"):
+    for host in ("127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1", "::ffff:127.0.0.1"):
         assert allowed(host, ("127.0.0.1", 8787)), host
     for host in ("10.0.0.36", "192.168.1.20", "8.8.8.8", "::ffff:10.0.0.36", "fe80::1", "junk"):
         assert not allowed(host, ("0.0.0.0", 8787)), host
@@ -651,7 +651,7 @@ def test_the_lan_gets_403_before_anything_else(monkeypatch):
     sent.clear()
     asyncio.run(guard(dict(scope, client=None), receive, send))
     assert reached == [] and sent[0]["status"] == 403
-    asyncio.run(guard(dict(scope, client=("100.96.179.45", 5000)), receive, send))
+    asyncio.run(guard(dict(scope, client=("100.101.102.103", 5000)), receive, send))
     assert reached == ["/health"]
 
 
