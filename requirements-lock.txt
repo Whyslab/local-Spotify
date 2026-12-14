@@ -4,6 +4,7 @@
 # rebuilt venv gets the versions that run today. CI does not use it (it runs
 # Python 3.12 and 3.14, and one freeze may not install on both).
 # yt-dlp and yt-dlp-ejs are left out on purpose: a weekly timer upgrades them.
+# certifi too: it is the one package the owner keeps updating (CA roots).
 # Packages are not upgraded by hand, except certifi.
 #
 # Regenerate only after a green CI run, from the venv that passed it:
@@ -13,7 +14,6 @@ annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.14.2
 ast_serialize==0.11.2
-certifi==2026.10.23
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.4.2
