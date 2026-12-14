@@ -371,7 +371,7 @@ curl -X POST http://127.0.0.1:8787/api/add \
 ./deploy/install.sh
 ```
 
-Скрипт не продолжит без `.venv` или с пустым/заглушечным `API_TOKEN`; запишет юнит для `LIBRARY_PATH` и включит lingering; поставит три таймера — ночную разметку ReplayGain и анализ аудио, ночную выгрузку полок и еженедельное обновление yt-dlp, которое само откатывается, если новая версия не читает YouTube. `sudo` ему не нужен, порты файрвола он не открывает. С телефона и ноутбука служба доступна только через Tailscale: адрес в tailnet или `tailscale serve`. Служба слушает все адреса, но отвечает только этой машине и адресам Tailscale (`ALLOWED_NETS`); домашней сети — 403. Старое правило файрвола «Adder LAN» от прежних установок больше не нужно: удали его руками (`sudo ufw status numbered`, затем `sudo ufw delete <номер>`).
+Скрипт не продолжит без `.venv` или с пустым/заглушечным `API_TOKEN`; запишет юнит для `LIBRARY_PATH` и включит lingering; поставит четыре таймера — ночную разметку ReplayGain и анализ аудио, ночную выгрузку полок, еженедельное обновление yt-dlp, которое само откатывается, если новая версия не читает YouTube, и ночной целостный снимок `adder.db` перед бэкапом машины. `sudo` ему не нужен, порты файрвола он не открывает. С телефона и ноутбука служба доступна только через Tailscale: адрес в tailnet или `tailscale serve`. Служба слушает все адреса, но отвечает только этой машине и адресам Tailscale (`ALLOWED_NETS`); домашней сети — 403. Старое правило файрвола «Adder LAN» от прежних установок больше не нужно: удали его руками (`sudo ufw status numbered`, затем `sudo ufw delete <номер>`).
 
 ```bash
 systemctl --user status music-adder
@@ -454,16 +454,31 @@ CI (`.github/workflows/ci.yml`) на каждый push и pull request запу�
 
 ```text
 local-Spotify/
-├── adder/                  # Сервис приёма и обработки треков
-│   ├── app.py               # FastAPI-приложение, воркеры, вся бизнес-логика
-│   ├── config.py             # Загрузка и валидация конфигурации из .env
-│   ├── server.py              # Точка входа (uvicorn)
-│   ├── fix_covers.py           # Офлайн-добивка отсутствующих и битых обложек
+├── adder/                                                               # Сервис приёма, обработки и сервер плеера
+│   ├── app.py                                                           # FastAPI-приложение: только HTTP-слой
+│   ├── runtime.py, config.py, server.py                                 # Общее состояние, конфигурация из .env, точка входа (uvicorn)
+│   ├── db.py, queue.py                                                  # Таблица задач в SQLite; фоновая очередь, повторы, воркеры
+│   ├── ingest.py, sources.py, enrich.py                                 # От ссылки или названия до трека с тегами в библиотеке
+│   ├── library.py, library_health.py                                    # Библиотека на диске; что с ней не так и как исправить
+│   ├── duplicates.py, censor.py, censor_words.py                        # Дубли; заглушенные и чистые записи
+│   ├── covers.py, thumbs.py, webcovers.py                               # Обложки подборок, миниатюры, картинки Deezer
+│   ├── artist_photos.py, fix_covers.py                                  # Фото артистов; офлайн-добивка отсутствующих обложек
+│   ├── loudness.py, opusgain.py, analysis.py                            # ReplayGain, громкость Opus, плановый анализ аудио
+│   ├── playlists.py, shelves.py, moods.py                               # Подборки (.m3u), полки главной, подборки по настроению
+│   ├── weekly.py, releases.py, discography.py, stats.py                 # Подборка недели, новые релизы, дискографии, статистика
+│   ├── shuffle.py, deck.py, djorder.py, sonic.py, taste.py              # Перемешивания: колода, порядок «как диджей», по звучанию, счёт трека
+│   ├── similar.py, artist_graph.py, playlist_similar.py, radio.py, outside.py # Похожие артисты и треки, радио, треки не из библиотеки
+│   ├── transitions.py                                                   # Переходы «как диджей» между треками
+│   ├── studio.py, repair.py, lyrics.py                                  # Студийные версии, очередь починки, тексты песен
+│   ├── handoff.py, journal.py, listenbrainz.py, notify.py, signing.py   # Продолжить на другом устройстве, журнал, ListenBrainz, уведомления, подписанные ссылки
 │   └── requirements.txt
-├── web/                     # Статический веб-интерфейс (vanilla JS)
-├── scripts/                 # Офлайн-инструменты: аудит библиотеки, поиск дублей, миграция плейлиста
-├── tests/                   # pytest
-├── deploy/                   # systemd unit, install/backup-скрипты
+├── web/                                                                 # Статический веб-интерфейс (vanilla JS): app.js, views.js, player.js, mix.js, sw.js, ...
+├── scripts/                                                             # Офлайн-инструменты: аудиты, анализ, замеры; см. scripts/README.md
+├── deploy/                                                              # systemd-юниты и таймеры, скрипты установки, бэкапа и venv
+├── desktop/                                                             # Настольный запуск плеера
+├── docs/                                                                # Заметки по настройке iPhone
+├── tests/                                                               # pytest
+├── AUDIT.md                                                             # Находки аудита, открытые — сверху
 └── .env.example
 ```
 
@@ -483,8 +498,8 @@ local-Spotify/
 
 ## 🗺️ Roadmap
 
-* [ ] Удаление и переорганизация треков через API
-* [ ] Импорт целых альбомов и плейлистов, а не только отдельных ссылок
+* [x] Удаление и правка треков через API (`DELETE /api/library`, `PATCH /api/track`)
+* [x] Импорт целых альбомов и плейлистов, а не только отдельных ссылок (`/api/import-album`, `/api/import-playlist`)
 * [ ] Docker-образ для развёртывания без systemd
 * [ ] Метрики (Prometheus) поверх текущего `/health`
 

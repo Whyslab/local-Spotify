@@ -371,7 +371,7 @@ For continuous background operation the service runs as a systemd user unit. The
 ./deploy/install.sh
 ```
 
-The script refuses to continue without `.venv` or with an unset/placeholder `API_TOKEN`; writes the unit for `LIBRARY_PATH` and enables lingering; and installs three timers — nightly ReplayGain tagging and audio analysis, nightly shelf export, and a weekly yt-dlp update that rolls itself back if the new version cannot read YouTube. It needs no `sudo` and opens no firewall port. Phones and laptops reach the service only through Tailscale: the tailnet address, or `tailscale serve`. The service listens on all addresses but answers only this machine and Tailscale addresses (`ALLOWED_NETS`); the home LAN gets 403. The old «Adder LAN» firewall rule from earlier installs is no longer needed: delete it by hand (`sudo ufw status numbered`, then `sudo ufw delete <number>`).
+The script refuses to continue without `.venv` or with an unset/placeholder `API_TOKEN`; writes the unit for `LIBRARY_PATH` and enables lingering; and installs four timers — nightly ReplayGain tagging and audio analysis, nightly shelf export, a weekly yt-dlp update that rolls itself back if the new version cannot read YouTube, and a nightly consistent snapshot of `adder.db` ahead of the machine backup. It needs no `sudo` and opens no firewall port. Phones and laptops reach the service only through Tailscale: the tailnet address, or `tailscale serve`. The service listens on all addresses but answers only this machine and Tailscale addresses (`ALLOWED_NETS`); the home LAN gets 403. The old «Adder LAN» firewall rule from earlier installs is no longer needed: delete it by hand (`sudo ufw status numbered`, then `sudo ufw delete <number>`).
 
 ```bash
 systemctl --user status music-adder
@@ -454,16 +454,31 @@ Found a vulnerability? Please open a private security advisory on the repository
 
 ```text
 local-Spotify/
-├── adder/                  # Ingest and processing service
-│   ├── app.py              # FastAPI app, workers, business logic
-│   ├── config.py           # Loads and validates configuration from .env
-│   ├── server.py           # Entry point (uvicorn)
-│   ├── fix_covers.py       # Offline backfill for missing or broken cover art
+├── adder/                                                               # Ingest, processing and the player's server
+│   ├── app.py                                                           # FastAPI app: the HTTP surface, nothing else
+│   ├── runtime.py, config.py, server.py                                 # Shared state, .env configuration, entry point (uvicorn)
+│   ├── db.py, queue.py                                                  # SQLite task table; background queue, retries, workers
+│   ├── ingest.py, sources.py, enrich.py                                 # From a link or a name to a tagged track in the library
+│   ├── library.py, library_health.py                                    # The library on disk; what is wrong with it and how to fix it
+│   ├── duplicates.py, censor.py, censor_words.py                        # Duplicate copies; censored vs clean recordings
+│   ├── covers.py, thumbs.py, webcovers.py                               # Playlist covers, thumbnails, Deezer images
+│   ├── artist_photos.py, fix_covers.py                                  # Artist photos; offline backfill of missing covers
+│   ├── loudness.py, opusgain.py, analysis.py                            # ReplayGain, Opus gain, scheduled audio analysis
+│   ├── playlists.py, shelves.py, moods.py                               # Playlists (.m3u), home-page shelves, mood mixes
+│   ├── weekly.py, releases.py, discography.py, stats.py                 # Weekly mix, new releases, whole discographies, listening stats
+│   ├── shuffle.py, deck.py, djorder.py, sonic.py, taste.py              # Shuffles: deck, DJ order, sound-based, track scoring
+│   ├── similar.py, artist_graph.py, playlist_similar.py, radio.py, outside.py # Similar artists and tracks, radio, tracks from outside the library
+│   ├── transitions.py                                                   # DJ-style transitions between tracks
+│   ├── studio.py, repair.py, lyrics.py                                  # Studio versions, repair queue, lyrics
+│   ├── handoff.py, journal.py, listenbrainz.py, notify.py, signing.py   # Continue on another device, action log, ListenBrainz, notifications, signed stream URLs
 │   └── requirements.txt
-├── web/                    # Static web interface (vanilla JS)
-├── scripts/                # Offline tools: library audit, duplicate finder, playlist migration
-├── tests/                  # pytest
-├── deploy/                 # systemd unit, install/backup scripts
+├── web/                                                                 # Static web interface (vanilla JS): app.js, views.js, player.js, mix.js, sw.js, ...
+├── scripts/                                                             # Offline tools: audits, analysis, measurements; see scripts/README.md
+├── deploy/                                                              # systemd units and timers, install, backup and venv scripts
+├── desktop/                                                             # Desktop launcher for the player
+├── docs/                                                                # iPhone setup notes
+├── tests/                                                               # pytest
+├── AUDIT.md                                                             # Audit findings, open ones first
 └── .env.example
 ```
 
@@ -479,13 +494,12 @@ This is a self-hosted home project. It is not intended for:
 
 Before downloading third-party content, make sure you have the right to do so.
 
-
 ---
 
 ## 🗺️ Roadmap
 
-* [ ] Deleting and reorganising tracks through the API
-* [ ] Importing whole albums and playlists, not just individual links
+* [x] Deleting and editing tracks through the API (`DELETE /api/library`, `PATCH /api/track`)
+* [x] Importing whole albums and playlists, not just individual links (`/api/import-album`, `/api/import-playlist`)
 * [ ] A Docker image, for deployment without systemd
 * [ ] Prometheus metrics on top of the current `/health`
 
