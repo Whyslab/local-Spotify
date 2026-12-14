@@ -2,6 +2,7 @@
 
 import ast
 import sys
+import threading
 from pathlib import Path
 
 from adder import ingest, runtime
@@ -34,6 +35,9 @@ def test_child_env_drops_secrets_and_keeps_the_rest(monkeypatch):
 def test_yt_dlp_really_starts_without_the_secrets(monkeypatch):
     for name, value in SECRETS.items():
         monkeypatch.setenv(name, value)
+    # Флаг остановки — общий на процесс: тест раньше в прогоне мог оставить его
+    # поднятым, и run_yt_dlp выходил бы с ShutdownRequested.
+    monkeypatch.setattr(runtime, "shutdown_event", threading.Event())
     code = "import os; print(','.join(sorted(os.environ)))"
 
     done = ingest.run_yt_dlp([sys.executable, "-c", code], timeout=30)
