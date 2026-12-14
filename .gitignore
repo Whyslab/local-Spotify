@@ -125,3 +125,6 @@ adder/artist-graph.json.tmp
 # под «*backup*», но явно — надёжнее.
 adder/repair/
 adder/repair-backup/
+
+# Previous venv kept by deploy/rebuild-venv.sh until deleted by hand
+.venv.old/

@@ -1,11 +1,20 @@
 name: CI
 
 on:
+  # main only: a branch with an open pull request would run twice otherwise.
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A newer run on the same ref cancels the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    timeout-minutes: 40  # a run takes about 13 minutes
     runs-on: ubuntu-24.04  # 26.04: Playwright не ставит туда браузеры (15.11.2026)
     # 3.12 is the oldest supported; 3.14 is what the machine runs (Arch).
     strategy:

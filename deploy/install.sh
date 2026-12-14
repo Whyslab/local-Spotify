@@ -34,6 +34,17 @@ if [[ -z "$API_TOKEN_VALUE" || "$API_TOKEN_VALUE" == "CHANGE_ME_TO_A_LONG_RANDOM
   exit 1
 fi
 
+# A deploy restarts the service on new code, which may migrate adder.db. Take a
+# consistent copy first (backup.sh uses the SQLite backup API and reads it back);
+# no copy, no deploy. adder/snapshots/ is gitignored and shared with music-db-snapshot.
+if [[ -f "$REPO/adder/adder.db" ]]; then
+  echo "Snapshot of adder.db before deploy..."
+  if ! BACKUP_DIR="$REPO/adder/snapshots" "$REPO/deploy/backup.sh"; then
+    echo "ERROR: the database snapshot failed; nothing was changed." >&2
+    exit 1
+  fi
+fi
+
 mkdir -p "$HOME/.config/systemd/user"
 
 # Keep systemd in sync with the library path the service itself uses. The
@@ -100,13 +111,32 @@ done
 mkdir -p "$REPO/trash" "$LIBRARY_PATH_VALUE"
 
 systemctl --user daemon-reload
-systemctl --user enable --now music-adder
+# "enable --now" does not restart a service that is already running, so a re-run
+# left the old code serving: enable, then restart.
+systemctl --user enable music-adder
+systemctl --user restart music-adder
 systemctl --user enable --now music-analysis.timer music-shelves.timer music-ytdlp-update.timer \
   music-db-snapshot.timer
 loginctl enable-linger "$USER"
 
 PORT_VALUE="$(env_value PORT)"
 PORT_VALUE="${PORT_VALUE:-8787}"
+
+# Wait for /health (about 30 s): a unit that started and then died must fail the deploy.
+healthy=0
+for ((attempt = 0; attempt < 30; attempt++)); do
+  code="$(curl -s --max-time 2 -o /dev/null -w %{http_code} "http://127.0.0.1:$PORT_VALUE/health" || true)"
+  if [[ "$code" == "200" ]]; then
+    healthy=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$healthy" != 1 ]]; then
+  echo "ERROR: music-adder did not answer http://127.0.0.1:$PORT_VALUE/health with 200 in 30 s." >&2
+  journalctl --user -u music-adder -n 30 --no-pager >&2 || true
+  exit 1
+fi
 
 # Сеть: снаружи службу видно через Tailscale (телефон и ноутбук ходят на адрес
 # tailnet и на tailscale serve :9443). Порт домашней сети установщик больше не
