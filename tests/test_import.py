@@ -493,7 +493,7 @@ def test_an_upload_is_written_and_queued_off_the_event_loop(client, env, monkeyp
 
 def test_a_stashed_upload_keeps_the_usual_permissions(env):
     """copy2 переносит права дальше, в фонотеку: файл 0600 от mkstemp
-    Navidrome — другой пользователь — прочесть бы не смог."""
+    процесс другого пользователя (плеер, бэкап) прочесть бы не смог."""
     _, stashed = ingest.stash_upload(b"audio", "a.mp3")
     usual = ingest.import_dir() / "usual"
     usual.write_bytes(b"x")
@@ -501,9 +501,9 @@ def test_a_stashed_upload_keeps_the_usual_permissions(env):
     assert stashed.stat().st_mode & 0o777 == usual.stat().st_mode & 0o777
 
 
-def test_an_upload_is_readable_by_other_users_like_navidrome(tmp_path, monkeypatch):
+def test_an_upload_is_readable_by_other_users(tmp_path, monkeypatch):
     # mkstemp would give 0600, and copy2 carries the mode into the library,
-    # where Navidrome (another user) could not read the track.
+    # where another user's process could not read the track.
     import os
 
     from adder import ingest

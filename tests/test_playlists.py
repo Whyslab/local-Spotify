@@ -65,7 +65,7 @@ def test_write_without_a_revision_is_allowed(temp_library):
 
 
 def test_a_failed_write_leaves_the_previous_file_intact(temp_library, monkeypatch):
-    """The nightmare is an empty .m3u: Navidrome mirrors it within ten seconds."""
+    """The nightmare is an empty .m3u: a player re-reading the file mirrors it at once."""
     playlists.create("precious", ["A.m4a", "B.m4a", "C.m4a"])
     before = playlists.playlist_path("precious").read_text(encoding="utf-8")
 
@@ -189,7 +189,7 @@ def test_listing_reports_counts_and_revisions(temp_library):
 @pytest.mark.parametrize("breaker", ["\n", "\r", "\x85", " ", "\x0b"])
 def test_a_tag_cannot_add_a_line_to_the_playlist_file(monkeypatch, breaker):
     """#EXTINF собирался из тегов как есть: название с переводом строки
-    дописывало в .m3u строку-путь, и Navidrome читал её как трек."""
+    дописывало в .m3u строку-путь, и плеер читал её как трек."""
     row = {
         "path": "A/B.m4a",
         "artist": f"Evil{breaker}#EXTM3U",
@@ -206,7 +206,7 @@ def test_a_tag_cannot_add_a_line_to_the_playlist_file(monkeypatch, breaker):
 
 
 def test_a_unicode_line_break_in_a_file_name_stays_one_entry(temp_library):
-    """Navidrome режет .m3u только по \n, а parse() резал и по U+2028 и
+    """Внешние плееры режут .m3u только по \n, а parse() резал и по U+2028 и
     \x85: путь с таким символом становился двумя несуществующими, подборка
     росла на каждой синхронизации, а проверка замены файл не видела."""
     odd = "A/Singles/Foo\u2028Bar\x85Baz.m4a"

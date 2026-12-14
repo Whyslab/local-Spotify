@@ -3,8 +3,9 @@
 Tracks from YouTube differ a lot in how loud they were mastered, and a shuffle
 jumps between them. The fix players have agreed on is ReplayGain: measure each
 track's integrated loudness, store how far it is from a reference level in a
-tag, and let the player turn it down (or up) by that much. Navidrome and most
-Subsonic clients read the tag; this project's own web player applies it too.
+tag, and let the player turn it down (or up) by that much. The tag is
+the standard one, so other players read it as well; this project's own web
+player applies it.
 
 Measured with ffmpeg's ebur128 filter (EBU R 128, the same measurement
 ReplayGain 2.0 is defined on) against the ReplayGain 2.0 reference of -18 LUFS.

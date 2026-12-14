@@ -88,7 +88,7 @@ def test_a_failed_write_keeps_the_previous_cover(temp_env, monkeypatch):
 
 
 def test_rename_carries_the_cover_across(temp_env):
-    """Navidrome loses the cover on a rename; the local copy is what restores it."""
+    """A rename moves the cover with the file; the local copy is what restores it for external players."""
     covers.store("old", PNG)
     covers.rename("old", "new")
 

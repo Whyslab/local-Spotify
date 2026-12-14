@@ -2550,7 +2550,7 @@ function openLibraryMenu(button, card, t, rows) {
 
 /* Правка тегов — на месте строки, как и удаление. Исполнители через «;»:
  * запятая встречается в самих именах («Tyler, The Creator»). Файл не
- * переезжает: Navidrome группирует по тегам, а не по папкам. */
+ * переезжает: альбомы собираются по тегам, а не по папкам. */
 function askEdit(card, t, rows) {
     const form = document.createElement("form");
     form.className = "confirm edit-tags";

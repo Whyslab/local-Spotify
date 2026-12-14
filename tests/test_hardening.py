@@ -418,7 +418,7 @@ def test_install_env_value_matches_dotenv(tmp_path):
     """install.sh writes LIBRARY_PATH into the unit; it must read .env as the service does.
 
     It used to strip quotes only: "export X=…" and a trailing "# comment" reached
-    the unit and Navidrome's config as part of the path.
+    the unit (and the config of the service then in use) as part of the path.
     """
     import subprocess
     import sys
@@ -454,7 +454,7 @@ def test_install_env_value_matches_dotenv(tmp_path):
 @pytest.mark.parametrize(
     "value",
     [
-        r'"/srv/a\\b"',  # a backslash: an escape in Navidrome's TOML and the unit
+        r'"/srv/a\\b"',  # a backslash: an escape in a TOML config and the unit
         r'"/srv/a\"b"',
         "/srv/100%",
         r'"/srv/music\n"',  # dotenv turns it into a newline; $(...) would eat it

@@ -99,7 +99,7 @@ def test_dot_names_cannot_step_out_of_the_library(name):
     assert sanitize_filename(name) == "Unknown"
 
 
-def test_leading_dot_would_hide_the_track_from_navidrome():
+def test_leading_dot_would_hide_the_track_from_scanners():
     assert sanitize_filename(".hidden") == "hidden"
 
 

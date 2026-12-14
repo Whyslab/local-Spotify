@@ -62,7 +62,7 @@ MAX_PROBES = 5
 # Те же размеры, что thumbs.SIZES: по ним уборка находит миниатюры проб.
 THUMB_SIZES = (96, 300, 600)
 ACTIVE_STATUSES = frozenset({"queued", "downloading", "tagging"})
-COUNTED_TABLES = ("tasks", "plays", "audio_features", "navidrome_ops")
+COUNTED_TABLES = ("tasks", "plays", "audio_features")
 # Ночные таймеры (03:05/03:30/04:30 + случайная задержка): ни снимок базы, ни
 # анализ не должны увидеть пробы.
 QUIET_WINDOW = ((2, 45), (5, 15))
@@ -430,9 +430,8 @@ def lyrics_key(rel_path: str) -> str:
 def read_env(path: Path) -> dict[str, str]:
     """adder/.env as python-dotenv parses it; the process environment wins, as in config."""
     values = {k: v for k, v in dotenv_values(path).items() if v is not None}
-    for key in ("API_TOKEN", "NAVIDROME_URL", "NAVIDROME_USER", "NAVIDROME_PASSWORD"):
-        if key in os.environ:
-            values[key] = os.environ[key]
+    if "API_TOKEN" in os.environ:
+        values["API_TOKEN"] = os.environ["API_TOKEN"]
     return values
 
 
@@ -444,7 +443,7 @@ def api_token(env: dict[str, str]) -> str:
 
 
 def secrets_of(env: dict[str, str]) -> list[str]:
-    return [v for v in (env.get("API_TOKEN", "").strip(), env.get("NAVIDROME_PASSWORD", "")) if v]
+    return [v for v in (env.get("API_TOKEN", "").strip(),) if v]
 
 
 def dump_safely(data: Any, secret_values: Iterable[str]) -> str:
@@ -584,147 +583,12 @@ def probe_rows(
 
 
 # ---------------------------------------------------------------------------
-# Navidrome (its native API; never sent the service token)
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Navidrome:
-    url: str
-    user: str
-    password: str
-
-    @classmethod
-    def from_env(cls, env: dict[str, str]) -> Navidrome | None:
-        user, password = env.get("NAVIDROME_USER", "").strip(), env.get("NAVIDROME_PASSWORD", "")
-        if not user or not password:
-            return None
-        url = env.get("NAVIDROME_URL", "http://127.0.0.1:4533").rstrip("/")
-        return cls(url, user, password) if url else None
-
-
-NAVIDROME_UNUSED = "Navidrome credentials are not in adder/.env"
-
-
-async def navidrome_state(client: httpx.AsyncClient, nd: Navidrome | None) -> dict:
-    """Missing-file count (admin "Missing Files", /api/missing) and playlist names.
-
-    Each is None when it cannot be read; residue then stays red until a person
-    has looked.
-    """
-    state: dict[str, Any] = {"missing": None, "playlists": None, "note": None}
-    if nd is None:
-        state["note"] = NAVIDROME_UNUSED
-        return state
-    try:
-        login = await client.post(
-            f"{nd.url}/auth/login", json={"username": nd.user, "password": nd.password}
-        )
-        login.raise_for_status()
-        headers = {"x-nd-authorization": f"Bearer {login.json()['token']}"}
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
-        state["note"] = f"Navidrome login failed ({type(exc).__name__})"
-        return state
-    try:
-        missing = await client.get(
-            f"{nd.url}/api/missing", params={"_start": 0, "_end": 1}, headers=headers
-        )
-        missing.raise_for_status()
-        state["missing"] = int(missing.headers["x-total-count"])
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
-        state["note"] = f"missing-file count unavailable ({type(exc).__name__})"
-    try:
-        listing = await client.get(f"{nd.url}/api/playlist", headers=headers)
-        listing.raise_for_status()
-        state["playlists"] = sorted(str(p.get("name")) for p in listing.json() or [])
-    except (httpx.HTTPError, ValueError, AttributeError) as exc:
-        state["note"] = f"playlists unavailable ({type(exc).__name__})"
-    return state
-
-
-# ---------------------------------------------------------------------------
 # Snapshot and residue
 # ---------------------------------------------------------------------------
 
 
-def probe_missing_ids(missing: list[dict], probe_paths: set[str]) -> list[str]:
-    """Ids of Navidrome's "missing" entries that are exactly the probes' files."""
-    return [str(m["id"]) for m in missing if m.get("id") and m.get("path") in probe_paths]
-
-
-async def navidrome_auth(client: httpx.AsyncClient, nd: Navidrome) -> dict[str, str]:
-    login = await client.post(
-        f"{nd.url}/auth/login", json={"username": nd.user, "password": nd.password}
-    )
-    login.raise_for_status()
-    return {"x-nd-authorization": f"Bearer {login.json()['token']}"}
-
-
-async def navidrome_never_scanned(
-    client: httpx.AsyncClient, nd: Navidrome, probe_paths: set[str]
-) -> set[str]:
-    """Probe paths Navidrome has no song for at all, live or missing.
-
-    A probe deleted before Navidrome's scanner reached it never shows up in
-    /api/missing. ``GET /api/song?path=`` (its react-admin filter, a
-    ``LIKE 'path%'`` over media_file, missing rows included) tells the two
-    apart; only an exact path counts. Raises when Navidrome cannot be asked.
-    """
-    headers = await navidrome_auth(client, nd)
-    unknown = set()
-    for path in sorted(probe_paths):
-        response = await client.get(
-            f"{nd.url}/api/song",
-            params={"path": path, "_start": 0, "_end": 100},
-            headers=headers,
-        )
-        response.raise_for_status()
-        if not any(row.get("path") == path for row in response.json() or []):
-            unknown.add(path)
-    return unknown
-
-
-async def purge_navidrome_probes(
-    client: httpx.AsyncClient,
-    nd: Navidrome | None,
-    probe_paths: set[str],
-    wait: float = 60.0,
-    step: float = 5.0,
-) -> list[str]:
-    """7.4 step 6: Navidrome keeps deleted files as "missing"; remove the probes'.
-
-    Only entries whose path is one of the probes' result paths are touched
-    (``DELETE /api/missing?id=…``, what its admin "Missing Files" page sends).
-    Its scanner notices a deletion some seconds later, so this polls for
-    ``wait`` seconds. Returns the paths it removed.
-    """
-    if nd is None or not probe_paths:
-        return []
-    headers = await navidrome_auth(client, nd)
-    removed: list[str] = []
-    deadline = time.monotonic() + wait
-    while True:
-        listing = await client.get(
-            f"{nd.url}/api/missing", params={"_start": 0, "_end": 5000}, headers=headers
-        )
-        listing.raise_for_status()
-        rows = listing.json() or []
-        ids = probe_missing_ids(rows, probe_paths)
-        if ids:
-            response = await client.delete(
-                f"{nd.url}/api/missing", params=[("id", i) for i in ids], headers=headers
-            )
-            response.raise_for_status()
-            removed += [m["path"] for m in rows if str(m.get("id")) in ids]
-        if set(removed) >= probe_paths or time.monotonic() >= deadline:
-            return removed
-        await asyncio.sleep(step)
-
-
 async def collect_state(
     client: httpx.AsyncClient,
-    nd_client: httpx.AsyncClient,
-    nd: Navidrome | None,
     paths: Paths,
     manifest: dict | None = None,
     library_before: set[str] | None = None,
@@ -732,16 +596,12 @@ async def collect_state(
     library_rows = await get_library(client)
     listing = await client.get("/api/playlists")
     listing.raise_for_status()
-    navidrome = await navidrome_state(nd_client, nd)
     state = {
         "taken_at": now_iso(),
         "library_paths": sorted(r["path"] for r in library_rows),
         "playlists": {p["name"]: p.get("revision") for p in listing.json()},
         "counts": table_counts(paths.db),
         "max_task_id": max((r["id"] for r in task_rows(paths.db)), default=0),
-        "navidrome_missing": navidrome["missing"],
-        "navidrome_playlists": navidrome["playlists"],
-        "navidrome_note": navidrome["note"],
     }
     if manifest is not None:
         before = library_before or set()
@@ -809,17 +669,6 @@ def residue_problems(snapshot: dict, current: dict) -> list[str]:
         was, is_now = snapshot["playlists"].get(name), current["playlists"].get(name)
         if was != is_now:
             problems.append(f"playlist {name!r}: revision {was} -> {is_now}")
-    # Navidrome не настроен (нет логина) — его шаги не проверяются вовсе.
-    unused = str(current.get("navidrome_note") or "").startswith(NAVIDROME_UNUSED)
-    if unused:
-        pass
-    elif current["navidrome_playlists"] is None:
-        problems.append(
-            f"Navidrome playlists unknown ({current.get('navidrome_note')}): "
-            f"check by hand that {PROBE_PLAYLIST!r} is gone"
-        )
-    elif PROBE_PLAYLIST in current["navidrome_playlists"]:
-        problems.append(f"Navidrome still has playlist {PROBE_PLAYLIST!r}")
     for table in COUNTED_TABLES:
         was, is_now = snapshot["counts"].get(table), current["counts"].get(table)
         if was != is_now:
@@ -827,20 +676,6 @@ def residue_problems(snapshot: dict, current: dict) -> list[str]:
     for table, count in (current.get("probe_rows") or {}).items():
         if count:
             problems.append(f"table {table}: {count} row(s) of the probes")
-    was, is_now = snapshot.get("navidrome_missing"), current.get("navidrome_missing")
-    if unused:
-        pass
-    elif was is None or is_now is None:
-        problems.append(
-            "Navidrome missing-file count unknown "
-            f"(snapshot {was}, now {is_now}; {current.get('navidrome_note')}): "
-            "open Navidrome -> Missing Files and check by hand that no probe is listed"
-        )
-    elif is_now != was:
-        problems.append(
-            f"Navidrome missing files: {was} before, {is_now} now -- "
-            "purge the probes there (7.4, step 6)"
-        )
     for path in current.get("leftover_files") or []:
         problems.append(f"file left behind: {path}")
     check = current.get("db_snapshot") or {}
@@ -918,7 +753,7 @@ async def cleanup(
 ) -> list[str]:
     """7.4 step 5. Touches only what the manifest names; returns what went wrong.
 
-    It never marks the manifest clean: finish_cleanup does, after Navidrome.
+    It never marks the manifest clean: finish_cleanup does, after the late-write pass.
     """
     errors: list[str] = []
     notes: list[str] = []
@@ -1922,7 +1757,7 @@ async def cmd_run(args: argparse.Namespace, paths: Paths) -> int:
     print(table(report))
     print(f"\nreport: {report_path}")
     if manifest is not None:
-        print("next: residue (and the Navidrome step of 7.4.6 if it is red)")
+        print("next: residue")
     return 0
 
 
@@ -1931,97 +1766,36 @@ async def _cleanup_after(
 ) -> None:
     if report.get("cleanup"):
         return
-    errors, purged = await _finish(client, paths, manifest)
-    report["cleanup"] = {
-        "errors": errors,
-        "notes": manifest.get("cleanup_notes", []),
-        "navidrome_purged": purged,
-    }
-
-
-def deleted_probe_paths(manifest: dict, snapshot: dict | None) -> set[str]:
-    """Result paths the cleanup removed: probes' own tracks, never a pre-existing one."""
-    before = set(snapshot["library_paths"]) if snapshot else None
-    if before is None:
-        return set()
-    return {
-        e["result_path"]
-        for e in manifest.get("probes", [])
-        if e.get("deleted")
-        and not e.get("navidrome_purged")
-        and not e.get("navidrome_never_scanned")
-        and e.get("result_path")
-        and e["result_path"] not in before
-    }
+    errors = await _finish(client, paths, manifest)
+    report["cleanup"] = {"errors": errors, "notes": manifest.get("cleanup_notes", [])}
 
 
 async def finish_cleanup(
     client: httpx.AsyncClient,
-    nd_client: httpx.AsyncClient,
-    nd: Navidrome | None,
     paths: Paths,
     manifest: dict,
     snapshot: dict | None,
-    wait: float = 60.0,
-    step: float = 5.0,
     settle: float = 20.0,
-) -> tuple[list[str], list[str]]:
-    """cleanup, then the Navidrome purge (7.4 steps 5-6); returns (errors, purged).
+) -> list[str]:
+    """cleanup, then the same removal again once ``settle`` seconds have passed.
 
-    The manifest is marked clean only when both went through. A probe path
-    left over after ``wait`` passes only if Navidrome has no song for it at
-    all (deleted before its scanner got there: ``navidrome_never_scanned``);
-    one it still knows, or a failed lookup, is an error.
-
-    The probes' rows and files are removed once more ``settle`` seconds after
-    the cleanup: on the live run (08.10) the lyrics search wrote a probe's
+    The manifest is marked clean only when there are no errors. The second pass
+    exists because on the live run (08.10) the lyrics search wrote a probe's
     file half a second after the probe was deleted.
     """
     cleaned = time.monotonic()
     errors = await cleanup(client, paths, manifest, snapshot)
-    pending = deleted_probe_paths(manifest, snapshot)
-    purged: list[str] = []
-    # Без логина Navidrome в adder/.env — Navidrome не используется (служба
-    # отвязана 24.11, код удалён 02.12.2026): чистить в нём нечего.
-    if pending and nd is not None:
-        try:
-            purged = await purge_navidrome_probes(nd_client, nd, pending, wait, step)
-        except (httpx.HTTPError, KeyError, ValueError) as exc:
-            errors.append(f"Navidrome purge failed ({type(exc).__name__}): see 7.4 step 6")
-        never: set[str] = set()
-        if left := pending - set(purged):
-            # Проба, удалённая до сканера, в «отсутствующих» не появится никогда.
-            try:
-                never = await navidrome_never_scanned(nd_client, nd, left)
-            except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
-                errors.append(
-                    f"Navidrome song lookup failed ({type(exc).__name__}): {sorted(left)}"
-                )
-            else:
-                if known := sorted(left - never):
-                    errors.append(f"Navidrome still knows these paths, run again: {known}")
-        for entry in manifest.get("probes", []):
-            if entry.get("result_path") in purged:
-                entry["navidrome_purged"] = True
-            elif entry.get("result_path") in never:
-                entry["navidrome_never_scanned"] = True
     await asyncio.sleep(max(0.0, settle - (time.monotonic() - cleaned)))
     library_before = set(snapshot["library_paths"]) if snapshot else None
     errors += remove_probe_leftovers(paths, manifest, library_before)
     if not errors:
         manifest["cleaned_at"] = now_iso()
     write_json(paths.manifest, manifest)
-    return errors, purged
+    return errors
 
 
-async def _finish(
-    client: httpx.AsyncClient, paths: Paths, manifest: dict
-) -> tuple[list[str], list[str]]:
-    env = read_env(paths.env)
-    async with httpx.AsyncClient(timeout=30, trust_env=False) as nd_client:
-        return await finish_cleanup(
-            client, nd_client, Navidrome.from_env(env), paths, manifest, read_json(paths.snapshot)
-        )
+async def _finish(client: httpx.AsyncClient, paths: Paths, manifest: dict) -> list[str]:
+    return await finish_cleanup(client, paths, manifest, read_json(paths.snapshot))
 
 
 async def cmd_snapshot(args: argparse.Namespace, paths: Paths) -> int:
@@ -2031,18 +1805,13 @@ async def cmd_snapshot(args: argparse.Namespace, paths: Paths) -> int:
     if manifest_open(read_json(paths.manifest)):
         raise SystemExit("probes are not cleaned up yet; a snapshot now would include them")
     env = read_env(paths.env)
-    async with (
-        make_client(args.base_url, api_token(env)) as client,
-        httpx.AsyncClient(timeout=30, trust_env=False) as nd_client,
-    ):
-        state = await collect_state(client, nd_client, Navidrome.from_env(env), paths)
+    async with make_client(args.base_url, api_token(env)) as client:
+        state = await collect_state(client, paths)
     write_json(paths.snapshot, state, secrets_of(env))
     print(
         f"snapshot: {len(state['library_paths'])} tracks, {len(state['playlists'])} playlists, "
-        f"rows {state['counts']}, Navidrome missing {state['navidrome_missing']}"
+        f"rows {state['counts']}"
     )
-    if state["navidrome_missing"] is None:
-        print(f"Navidrome missing count unknown: {state['navidrome_note']}")
     return 0
 
 
@@ -2054,9 +1823,7 @@ async def cmd_cleanup(args: argparse.Namespace, paths: Paths) -> int:
         return 0
     env = read_env(paths.env)
     async with make_client(args.base_url, api_token(env)) as client:
-        errors, purged = await _finish(client, paths, manifest)
-    for path in purged:
-        print(f"Navidrome: removed missing entry {path}")
+        errors = await _finish(client, paths, manifest)
     for note in manifest.get("cleanup_notes", []):
         print(f"note: {note}")
     for error in errors:
@@ -2072,17 +1839,9 @@ async def cmd_residue(args: argparse.Namespace, paths: Paths) -> int:
         raise SystemExit("no snapshot to compare with")
     manifest = read_json(paths.manifest)
     env = read_env(paths.env)
-    async with (
-        make_client(args.base_url, api_token(env)) as client,
-        httpx.AsyncClient(timeout=30, trust_env=False) as nd_client,
-    ):
+    async with make_client(args.base_url, api_token(env)) as client:
         current = await collect_state(
-            client,
-            nd_client,
-            Navidrome.from_env(env),
-            paths,
-            manifest or {"probes": []},
-            set(snapshot["library_paths"]),
+            client, paths, manifest or {"probes": []}, set(snapshot["library_paths"])
         )
     problems = residue_problems(snapshot, current)
     check = current.get("db_snapshot") or {}

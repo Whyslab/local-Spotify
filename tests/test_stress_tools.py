@@ -416,7 +416,7 @@ def test_cleanup_deletes_exactly_the_manifest_paths(paths, tmp_path):
     assert not probe_lyrics.exists()
     assert kept_lyrics.exists()
     saved = json.loads(paths.manifest.read_text())
-    # Чистой уборку объявляет finish_cleanup, после Navidrome.
+    # Чистой уборку объявляет finish_cleanup, после второго прохода.
     assert saved["cleaned_at"] is None
     assert saved["probes"][0]["deleted"] is True
     assert saved["probes"][1]["kept_existing"] is True
@@ -461,66 +461,42 @@ def test_trash_removal_stays_inside_trash(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def residue_handler(library_paths, missing, pending=0, sync_rows=()):
+def residue_handler(library_paths):
     def handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        if request.url.port == 8787:
-            assert request.headers.get("authorization") == "Bearer t"
-        else:
-            assert "authorization" not in request.headers, "service token sent to Navidrome"
-        if path == "/api/library":
+        assert request.headers.get("authorization") == "Bearer t"
+        if request.url.path == "/api/library":
             return httpx.Response(200, json=[{"path": p} for p in library_paths])
-        if request.url.port == 8787 and path == "/api/playlists":
+        if request.url.path == "/api/playlists":
             return httpx.Response(200, json=[{"name": "Mix", "revision": "r1"}])
-        if path == "/health":
-            if pending is None:
-                return httpx.Response(500)
-            return httpx.Response(200, json={"status": "healthy", "navidrome_pending": pending})
-        if path == "/api/sync":
-            result = {"navidrome": "ok", "playlists": list(sync_rows)}
-            return httpx.Response(200, json={"queued": pending, "last_result": result})
-        if path == "/auth/login":
-            return httpx.Response(200, json={"token": "nd"})
-        if path == "/api/missing":
-            if missing is None:
-                return httpx.Response(500)
-            return httpx.Response(200, json=[], headers={"X-Total-Count": str(missing)})
-        if path == "/api/playlist":
-            return httpx.Response(200, json=[{"name": "Mix"}])
         return httpx.Response(404)
 
     return handler
 
 
-def state_of(paths, library_paths, missing, manifest=None, before=None, **service):
-    handler = residue_handler(library_paths, missing, **service)
-    nd = stress.Navidrome("http://127.0.0.1:4533", "admin", "pw")
+def state_of(paths, library_paths, manifest=None, before=None):
+    handler = residue_handler(library_paths)
 
     async def go():
-        transport = httpx.MockTransport(handler)
-        async with (
-            httpx.AsyncClient(
-                base_url="http://127.0.0.1:8787",
-                headers={"Authorization": "Bearer t"},
-                transport=transport,
-            ) as client,
-            httpx.AsyncClient(transport=transport) as nd_client,
-        ):
-            return await stress.collect_state(client, nd_client, nd, paths, manifest, before)
+        async with httpx.AsyncClient(
+            base_url="http://127.0.0.1:8787",
+            headers={"Authorization": "Bearer t"},
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            return await stress.collect_state(client, paths, manifest, before)
 
     return asyncio.run(go())
 
 
 def test_residue_passes_when_clean(paths):
-    snapshot = state_of(paths, ["A/Singles/a.m4a"], 3)
+    snapshot = state_of(paths, ["A/Singles/a.m4a"])
     manifest = stress.new_manifest([PROBE_1], None)
     manifest["probes"][0].update(task_ids=[11], result_path="Probe/Singles/One.m4a")
-    current = state_of(paths, ["A/Singles/a.m4a"], 3, manifest, set(snapshot["library_paths"]))
+    current = state_of(paths, ["A/Singles/a.m4a"], manifest, set(snapshot["library_paths"]))
     assert stress.residue_problems(snapshot, current) == []
 
 
-def test_residue_flags_track_task_row_and_missing_increase(paths):
-    snapshot = state_of(paths, ["A/Singles/a.m4a"], 3)
+def test_residue_flags_track_and_task_row(paths):
+    snapshot = state_of(paths, ["A/Singles/a.m4a"])
     manifest = stress.new_manifest([PROBE_1], None)
     manifest["probes"][0].update(task_ids=[11], result_path="Probe/Singles/One.m4a")
     sql(
@@ -531,7 +507,6 @@ def test_residue_flags_track_task_row_and_missing_increase(paths):
     current = state_of(
         paths,
         ["A/Singles/a.m4a", "Probe/Singles/One.m4a"],
-        4,
         manifest,
         set(snapshot["library_paths"]),
     )
@@ -539,38 +514,19 @@ def test_residue_flags_track_task_row_and_missing_increase(paths):
     assert "Probe/Singles/One.m4a" in problems
     assert "table tasks: 0 rows in the snapshot, 1 now" in problems
     assert "table tasks: 1 row(s) of the probes" in problems
-    assert "Navidrome missing files: 3 before, 4 now" in problems
 
 
 def test_residue_skips_home_shelves_rebuilt_every_night(paths):
     from adder import shelves
 
     assert stress.SHELF_PREFIX == shelves.PREFIX
-    snapshot = state_of(paths, ["A/Singles/a.m4a"], 3)
+    snapshot = state_of(paths, ["A/Singles/a.m4a"])
     snapshot["playlists"] = {"★ Mix": 4, "★ Gone": 1, "Mine": 2}
     current = dict(snapshot, playlists={"★ Mix": 5, "★ New": 1, "Mine": 2})
     assert stress.residue_problems(snapshot, current) == []
 
     current["playlists"] = {"★ Mix": 5, "Mine": 3}
     assert stress.residue_problems(snapshot, current) == ["playlist 'Mine': revision 2 -> 3"]
-
-
-def test_residue_is_red_when_navidrome_count_is_unknown(paths):
-    snapshot = state_of(paths, ["A/Singles/a.m4a"], 3)
-    current = state_of(paths, ["A/Singles/a.m4a"], None, {"probes": []}, set())
-    problems = stress.residue_problems(snapshot, current)
-    assert len(problems) == 1
-    assert "unknown" in problems[0]
-    assert "check by hand" in problems[0]
-
-
-def test_residue_skips_navidrome_when_it_is_not_used(paths):
-    """С 02.12.2026 Navidrome не используется: без его логина residue не краснеет."""
-    snapshot = state_of(paths, ["A/Singles/a.m4a"], None)
-    current = state_of(paths, ["A/Singles/a.m4a"], None, {"probes": []}, set())
-    current["navidrome_playlists"] = None
-    current["navidrome_note"] = stress.NAVIDROME_UNUSED
-    assert stress.residue_problems(snapshot, current) == []
 
 
 def test_nightly_snapshot_check_finds_probe_and_leaves_no_files(paths):
@@ -781,45 +737,6 @@ def test_leftover_probe_playlist_history_is_flagged(paths):
     assert left == [str(paths.playlist_history / "zz-stress-probe")]
 
 
-def test_navidrome_purge_removes_only_the_probes_missing_entries():
-    nd = stress.Navidrome("http://nd", "admin", "pw")
-    missing = [
-        {"id": "p1", "path": "Kevin MacLeod/Singles/Outback Call.m4a"},
-        {"id": "old", "path": "Baby Melo/Singles/Slappy Tap.m4a"},
-    ]
-    deleted: list[list[str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/login":
-            return httpx.Response(200, json={"token": "t"})
-        assert request.headers["x-nd-authorization"] == "Bearer t"
-        if request.method == "GET" and request.url.path == "/api/missing":
-            gone = {i for batch in deleted for i in batch}
-            return httpx.Response(200, json=[m for m in missing if m["id"] not in gone])
-        if request.method == "DELETE" and request.url.path == "/api/missing":
-            deleted.append(request.url.params.get_list("id"))
-            return httpx.Response(200, json={})
-        return httpx.Response(404)
-
-    async def go():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await stress.purge_navidrome_probes(
-                client, nd, {"Kevin MacLeod/Singles/Outback Call.m4a"}, wait=0, step=0
-            )
-
-    assert asyncio.run(go()) == ["Kevin MacLeod/Singles/Outback Call.m4a"]
-    assert deleted == [["p1"]], "an entry that was missing before the test is left alone"
-
-
-def test_purge_targets_only_deleted_probes_that_were_not_there_before():
-    manifest = stress.new_manifest([PROBE_1, PROBE_2], None)
-    manifest["probes"][0].update(result_path="P/Singles/One.m4a", deleted=True)
-    manifest["probes"][1].update(result_path="Old/Singles/Kept.m4a", deleted=True)
-    snapshot = {"library_paths": ["Old/Singles/Kept.m4a"]}
-    assert stress.deleted_probe_paths(manifest, snapshot) == {"P/Singles/One.m4a"}
-    assert stress.deleted_probe_paths(manifest, None) == set()
-
-
 # ---------------------------------------------------------------------------
 # Review hardening: what cleanup may delete, and where the tool may run
 # ---------------------------------------------------------------------------
@@ -946,64 +863,13 @@ def test_probe_playlist_is_ours_only_once_the_post_succeeded(paths):
     assert json.loads(paths.manifest.read_text())["playlist_requested"] is False
 
 
-def test_cleanup_is_marked_clean_only_after_navidrome_forgot_the_probes(paths):
+def test_cleanup_is_marked_clean_only_without_errors(paths):
     manifest = stress.new_manifest([PROBE_1], None)
     manifest["probes"][0].update(task_ids=[11], result_path="P/Singles/One.m4a", deleted=True)
     stress.write_json(paths.manifest, manifest)
-    snapshot = {"library_paths": []}
-    nd = stress.Navidrome("http://nd", "admin", "pw")
-    scanned = []
-
-    def service(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[])
-
-    def navidrome(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/login":
-            return httpx.Response(200, json={"token": "t"})
-        if request.method == "GET" and request.url.path == "/api/song":
-            # Сканер удаления ещё не видел: для Navidrome это живая песня.
-            live = [] if scanned else [{"path": "P/Singles/One.m4a", "missing": False}]
-            return httpx.Response(200, json=live)
-        if request.method == "GET" and request.url.path == "/api/missing":
-            return httpx.Response(200, json=[{"id": "p1", "path": p} for p in scanned])
-        if request.method == "DELETE" and request.url.path == "/api/missing":
-            scanned.clear()
-            return httpx.Response(200, json={})
-        return httpx.Response(404)
-
-    async def go(nd_):
-        async with (
-            client_for(service) as client,
-            httpx.AsyncClient(transport=httpx.MockTransport(navidrome)) as nd_client,
-        ):
-            return await stress.finish_cleanup(
-                client, nd_client, nd_, paths, manifest, snapshot, wait=0, step=0, settle=0
-            )
-
-    def saved():
-        return json.loads(paths.manifest.read_text())
-
-    # Без логина Navidrome не используется: уборка в нём не нужна и не мешает.
-    untouched = paths.manifest.read_text()
-    kept = json.loads(json.dumps(manifest))
-    errors, purged = asyncio.run(go(None))
-    assert not any("Navidrome" in e for e in errors), errors
-    assert purged == []
-    paths.manifest.write_text(untouched)
-    manifest.clear()
-    manifest.update(kept)
-
-    # Сканер ещё не заметил удаления: «отсутствующего» нет, уборка не окончена.
-    errors, purged = asyncio.run(go(nd))
-    assert purged == []
-    assert any("P/Singles/One.m4a" in e for e in errors)
-    assert saved()["cleaned_at"] is None
-
-    scanned.append("P/Singles/One.m4a")
-    errors, purged = asyncio.run(go(nd))
-    assert (errors, purged) == ([], ["P/Singles/One.m4a"])
-    assert saved()["cleaned_at"]
-    assert saved()["probes"][0]["navidrome_purged"] is True
+    errors = asyncio.run(finish(paths, manifest, lambda r: httpx.Response(200, json=[])))
+    assert errors == []
+    assert json.loads(paths.manifest.read_text())["cleaned_at"]
 
 
 @pytest.mark.parametrize("command", ["run", "snapshot", "cleanup", "residue"])
@@ -1032,52 +898,14 @@ def test_checkout_must_be_the_one_the_service_runs_from(paths, tmp_path):
     assert "WorkingDirectory" in str(stress.checkout_problem(paths, str(tmp_path / "elsewhere")))
 
 
-def navidrome_songs_handler(missing: list[dict], songs, deleted: list[list[str]]):
-    """Navidrome's native API: /api/missing, /api/song?path= (prefix, as LIKE 'p%')."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/login":
-            return httpx.Response(200, json={"token": "t"})
-        assert request.headers["x-nd-authorization"] == "Bearer t"
-        if request.method == "GET" and request.url.path == "/api/missing":
-            gone = {i for batch in deleted for i in batch}
-            return httpx.Response(200, json=[m for m in missing if m["id"] not in gone])
-        if request.method == "DELETE" and request.url.path == "/api/missing":
-            deleted.append(request.url.params.get_list("id"))
-            return httpx.Response(200, json={})
-        if request.method == "GET" and request.url.path == "/api/song":
-            if songs is None:
-                return httpx.Response(500)
-            prefix = request.url.params["path"]
-            return httpx.Response(200, json=[s for s in songs if s["path"].startswith(prefix)])
-        return httpx.Response(404)
-
-    return handler
-
-
-def run_finish(paths, manifest, handler):
-    stress.write_json(paths.manifest, manifest)
-    nd = stress.Navidrome("http://nd", "admin", "pw")
-
+def finish(paths, manifest, handler):
     async def go():
-        async with (
-            client_for(lambda r: httpx.Response(200, json=[])) as client,
-            httpx.AsyncClient(transport=httpx.MockTransport(handler)) as nd_client,
-        ):
+        async with client_for(handler) as client:
             return await stress.finish_cleanup(
-                client,
-                nd_client,
-                nd,
-                paths,
-                manifest,
-                {"library_paths": []},
-                wait=0,
-                step=0,
-                settle=0,
+                client, paths, manifest, {"library_paths": []}, settle=0
             )
 
-    errors, purged = asyncio.run(go())
-    return errors, purged, json.loads(paths.manifest.read_text())
+    return go()
 
 
 def deleted_probes(*result_paths):
@@ -1085,47 +913,6 @@ def deleted_probes(*result_paths):
     for entry, result in zip(manifest["probes"], result_paths, strict=True):
         entry.update(result_path=result, deleted=True)
     return manifest
-
-
-def test_a_probe_navidrome_never_scanned_does_not_block_the_cleanup(paths):
-    known, never = "K/Singles/Known.m4a", "Kevin MacLeod/Singles/Strength of the Titans.m4a"
-    manifest = deleted_probes(known, never)
-    deleted: list[list[str]] = []
-    songs = [
-        {"path": known, "missing": True},
-        # Тот же префикс, другой файл: LIKE 'путь%' находит и его.
-        {"path": never + ".bak", "missing": False},
-    ]
-    handler = navidrome_songs_handler([{"id": "k1", "path": known}], songs, deleted)
-
-    errors, purged, saved = run_finish(paths, manifest, handler)
-
-    assert (errors, purged) == ([], [known])
-    assert deleted == [["k1"]]
-    assert saved["cleaned_at"]
-    assert saved["probes"][0]["navidrome_purged"] is True
-    assert saved["probes"][1]["navidrome_never_scanned"] is True
-    assert "navidrome_purged" not in saved["probes"][1]
-
-
-def test_a_probe_navidrome_still_plays_stays_an_error(paths):
-    live = "L/Singles/Live.m4a"
-    handler = navidrome_songs_handler([], [{"path": live, "missing": False}], [])
-    errors, purged, saved = run_finish(paths, deleted_probes(live), handler)
-    assert purged == []
-    assert any(live in e for e in errors)
-    assert saved["cleaned_at"] is None
-    assert "navidrome_never_scanned" not in saved["probes"][0]
-
-
-def test_a_failed_navidrome_lookup_stays_an_error(paths):
-    lost = "Kevin MacLeod/Singles/Strength of the Titans.m4a"
-    handler = navidrome_songs_handler([], None, [])
-    errors, purged, saved = run_finish(paths, deleted_probes(lost), handler)
-    assert any("lookup failed" in e for e in errors)
-    assert not any("still knows" in e for e in errors), "a failed lookup proves nothing"
-    assert saved["cleaned_at"] is None
-    assert "navidrome_never_scanned" not in saved["probes"][0]
 
 
 def test_what_the_service_writes_after_the_cleanup_is_cleaned_too(paths, monkeypatch):
@@ -1144,7 +931,6 @@ def test_what_the_service_writes_after_the_cleanup_is_cleaned_too(paths, monkeyp
         return errors
 
     monkeypatch.setattr(stress, "cleanup", cleanup_then_late_write)
-    songs: list[dict] = []
-    errors, _, saved = run_finish(paths, manifest, navidrome_songs_handler([], songs, []))
+    errors = asyncio.run(finish(paths, manifest, lambda r: httpx.Response(200, json=[])))
     assert not late.exists()
-    assert errors == [] and saved["cleaned_at"]
+    assert errors == [] and json.loads(paths.manifest.read_text())["cleaned_at"]
