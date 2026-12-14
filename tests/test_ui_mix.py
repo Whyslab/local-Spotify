@@ -346,10 +346,14 @@ WEBKIT_TIMING = """
     const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
         get() { const t = real.get.call(this); return t > 0 && !this.paused ? t + 1.0 : t; },
-        // 3–8 мс в любую сторону — не ближе: иначе B мог бы встать без подгонки.
+        // На 5 мс, у каждого элемента попеременно вперёд и назад. Не случайно:
+        // плеер вычитает прошлый промах из следующей перемотки, и два случайных
+        // промаха, совпавшие до 0,5 мс, ставили B без подгонки — тест падал
+        // изредка (CI 13.12.2026). Попеременно остаток после перемотки — 10 мс:
+        // ни мимо подгонки связкой (до 12 мс), ни «уже встал» (до 0,5 мс).
         set(v) {
-            const off = (0.003 + Math.random() * 0.005) * (Math.random() < 0.5 ? -1 : 1);
-            real.set.call(this, Math.max(0, v + off));
+            this.__miss = this.__miss === 0.005 ? -0.005 : 0.005;
+            real.set.call(this, Math.max(0, v + this.__miss));
         },
         configurable: true,
     });
@@ -369,8 +373,10 @@ def test_webkit_timing_is_made_up_for(server, browser):
         last = page.evaluate("mix.last")
         assert last["docked"] is True and abs(last["delta"]) <= 0.0005, last
         assert last["lag"] == pytest.approx(1.0, abs=0.06)
-        # Подгонка связкой: последний шаг до стыка — мелкий сдвиг, не перемотка.
-        assert any(0.5 < abs(ms) <= 12 for ms, _ in last["trace"]), last
+        # Подогнан, а не перемотан в точку: мелкий сдвиг связкой или, когда
+        # перемотка Chromium сама ушла мимо на кусок буфера (21 мс), — скоростью
+        # B. Та в 0,5 мс иногда попадает сразу, без доводки связкой (CI 13.12.2026).
+        assert last["nudges"] >= 1 or any(0.5 < abs(ms) <= 12 for ms, _ in last["trace"]), last
         wait_event(page, events, "mix")
         assert errors == []
     finally:

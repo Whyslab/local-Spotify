@@ -107,7 +107,7 @@ GONE_KEEP = 500
 # Смена звучания после пропусков подряд (см. начало файла).
 STEER_AFTER = 3
 STEER_PULL = 8  # сколько треков другого звучания встаёт вперёд
-STEER_SEARCH = 150  # где их искать: в начале остатка круга
+STEER_SEARCH = 150  # где их искать: в начале остатка круга (при only — среди треков очереди)
 # Подбор ничего не дал — следующая попытка не раньше.
 MIX_DRY_SECONDS = 3600
 
@@ -580,12 +580,13 @@ def _leased_by_others(key: str, device: str, now: float) -> set[str]:
 Cloud = Callable[[str], int | None]
 
 
-def _steer(state: dict, meta: Meta, cloud: Cloud) -> bool:
+def _steer(state: dict, meta: Meta, cloud: Cloud, wanted: set[str] | None = None) -> bool:
     """Поставить вперёд треки других облаков, чем у пропущенных подряд.
 
     Только перестановка остатка круга: сыгранное, круг и состав не меняются.
     Раз пропущенные в этом круге (``moved``) вперёд не тянутся, соседние
-    вытянутые не делят артиста."""
+    вытянутые не делят артиста. ``wanted`` — перемешивание очереди: вперёд
+    только её треки, другие плеер не сыграет."""
     skipped = state.pop("steer", None) or []
     avoid = {c for c in (cloud(p) for p in skipped) if c is not None}
     if not avoid:
@@ -595,7 +596,8 @@ def _steer(state: dict, meta: Meta, cloud: Cloud) -> bool:
     moved = set(state["moved"]) | set(skipped)
     picks: list[str] = []
     last: set[str] = set()
-    for path in remaining[:STEER_SEARCH]:
+    near = [p for p in remaining if wanted is None or p in wanted][:STEER_SEARCH]
+    for path in near:
         if path in moved:
             continue
         c = cloud(path)
@@ -609,6 +611,10 @@ def _steer(state: dict, meta: Meta, cloud: Cloud) -> bool:
         if len(picks) == STEER_PULL:
             break
     if len(picks) < 2:
+        if wanted is not None:
+            # Очередь короткая или не та — просьба ждёт выдачи, где её можно
+            # выполнить (рецензия 14.12.2026); дослушанный трек её снимет.
+            state["steer"] = skipped
         return False
     chosen = set(picks)
     done = [p for p in state["order"] if p in heard]
@@ -629,9 +635,12 @@ def _count_streak(state: dict, path: str, early_skip: bool) -> bool:
     следующая выдача меняет звучание. Возвращает, поменялось ли состояние."""
     streak = state.get("streak", [])
     if not early_skip:
-        if not streak:
+        # Дослушал — серия с начала, и несработавшая просьба (выдачи после
+        # пропусков не было: без сети) уже не про «сейчас» (журнал 14.12.2026).
+        if not streak and "steer" not in state:
             return False
         state["streak"] = []
+        state.pop("steer", None)
         return True
     if path not in streak:
         streak = [*streak, path][-STEER_AFTER:]
@@ -687,20 +696,22 @@ def take(
             )
             state = _roll(state, members, meta, rng, now, weight)
             changed = True
+        wanted = set(only) if only is not None else None
         steered = False
-        if only is None and cloud is not None and state.get("steer"):
+        if cloud is not None and state.get("steer"):
             # Пропущено подряд — дальше другое звучание. Облака трека
             # неизвестны (звук не разобран) — просьба снимается в _steer:
             # иначе висела бы до конца круга. Без ``cloud`` (служба не стала
-            # грузить пространство) просьба ждёт следующей выдачи.
-            steered = _steer(state, meta, cloud)
+            # грузить пространство) просьба ждёт следующей выдачи. Перемешивание
+            # очереди (кнопка в плеере, ``only``) — тоже: так айфон и слушает
+            # (журнал 14.12.2026), вперёд — только треки очереди.
+            steered = _steer(state, meta, cloud, wanted)
             changed = True
         remaining = _remaining(state)
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and members:
             tail = (state["heard"] + remaining)[-junction_size(len(state["order"])) :]
             state["next"] = build(members, meta, rng, tail, weight)
             changed = True
-        wanted = set(only) if only is not None else None
         extras: list[str] = []
         if mix is not None and wanted is None and members:
 
