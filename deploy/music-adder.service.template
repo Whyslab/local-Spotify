@@ -1,10 +1,15 @@
 [Unit]
 Description=local-Spotify music service
+# Give up after 10 failed starts in 5 minutes (with RestartSec=5 below) instead of
+# restarting every 100 ms and filling the journal when the code is broken.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 WorkingDirectory=%REPO%
 ExecStart="%REPO%/.venv/bin/python" -m adder.server
 Restart=on-failure
+RestartSec=5
 
 # Send SIGTERM to the main process only. The workers terminate their own
 # yt-dlp/ffmpeg children via os.killpg (see terminate_process in adder/app.py),

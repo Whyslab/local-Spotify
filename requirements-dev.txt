@@ -4,8 +4,9 @@
 #   .venv/bin/pip install -r requirements-dev.txt
 -r adder/requirements.txt
 pytest>=9.0.3,<10
-# Unpinned on purpose, as in CI: ruff format output follows the latest release.
-ruff
+# Pinned exactly: unpinned ruff turned CI red when a new release changed the
+# format output. Raise it on purpose, with `ruff format` run in the same commit.
+ruff==0.17.6
 # Browser tests (tests/test_ui.py). Pinned exactly: each Playwright release
 # drives one Chromium build, installed by `python -m playwright install chromium`.
 playwright==1.56.0

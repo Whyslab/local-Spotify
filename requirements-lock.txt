@@ -1,0 +1,72 @@
+# Pinned versions of the live venv (a constraints file, not a requirements list:
+# it only fixes versions, it installs nothing by itself).
+# Used by deploy/rebuild-venv.sh as `pip install -c requirements-lock.txt ...`, so a
+# rebuilt venv gets the versions that run today. CI does not use it (it runs
+# Python 3.12 and 3.14, and one freeze may not install on both).
+# yt-dlp and yt-dlp-ejs are left out on purpose: a weekly timer upgrades them.
+# Packages are not upgraded by hand, except certifi.
+#
+# Regenerate only after a green CI run, from the venv that passed it:
+#   .venv/bin/python -m pip freeze | grep -v -i -E "^(yt[-_]dlp)" > requirements-lock.txt
+# and put this header back on top.
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.14.2
+ast_serialize==0.11.2
+certifi==2026.10.23
+cffi==2.1.1
+charset-normalizer==3.5.1
+click==8.4.2
+cloudpickle==3.1.2
+decorator==5.3.1
+fastapi==0.142.2
+flatbuffers==25.12.19
+greenlet==3.5.6
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.19
+iniconfig==2.3.0
+joblib==1.6.0
+lazy-loader==0.5
+librosa==1.0.0
+librt==0.16.0
+llvmlite==0.49.0
+msgpack==1.2.4
+mutagen==1.48.1
+mypy==2.4.0
+mypy_extensions==1.1.0
+narwhals==2.25.0
+numba==0.67.0
+numpy==2.5.2
+onnxruntime==1.32.0
+opentelemetry-api==1.46.1
+packaging==26.3
+pathspec==1.1.1
+platformdirs==4.11.7
+playwright==1.56.0
+pluggy==1.6.0
+pooch==1.9.0
+protobuf==7.36.2
+pycparser==3.0
+pydantic==2.13.4
+pydantic_core==2.46.4
+pyee==13.0.1
+Pygments==2.21.0
+pytest==9.1.1
+python-dotenv==1.2.3
+python-multipart==0.0.32
+requests==2.34.2
+ruff==0.17.6
+scikit-learn==1.9.0
+scipy==1.18.1
+soundfile==0.14.0
+soxr==1.1.0
+starlette==1.7.0
+threadpoolctl==3.6.0
+types-requests==2.33.0.20260906
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+urllib3==2.8.0
+uvicorn==0.40.0
+ytmusicapi==1.12.3
