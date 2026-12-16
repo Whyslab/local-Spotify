@@ -13,8 +13,12 @@
   позже со своим heard_at и засчитывается тогда же. Любое прослушивание трека
   (из колоды, из другой подборки, включённое руками) отмечает его во всех
   колодах, где он есть, — решение владельца 19.11.2026.
-* Пропуск в первые 30 с — не «сыграно»: трек уезжает во вторую половину
-  оставшейся части. Второй ранний пропуск за круг — уже сыгран.
+* Пропуск в первые 30 с и «убрал из очереди» — не «сыграно»: трек уезжает во
+  вторую половину оставшейся части. Второй раз за круг — уже сыгран. Как и
+  прослушивание, это касается всех колод, где трек есть (одобрено 14.12.2026;
+  раньше — только своей, и пропущенное в подборке могло тут же сыграть из
+  фонотеки), но только при обычном перемешивании: пропуск в альбоме по
+  порядку, в умном и в радио колод не трогает.
 * Два устройства сразу берут из одной колоды. Чтобы они не играли одно и то же,
   первые ``LEASE_SIZE`` выданных устройству треков на время брони не выдаются
   другим. Бронь — в памяти: перезапуск службы её снимает, а колода остаётся.
@@ -893,28 +897,26 @@ def _mark(state: dict, path: str, skipped: bool, played_seconds: float, rng: ran
     if path in state["heard"] or path not in state["order"]:
         return False
     if skipped and played_seconds < SKIP_SECONDS and path not in state["moved"]:
-        # (Сюда доходит только пропуск в этой же колоде — см. heard.)
         _push_back(state, path, rng)
         return True
     state["heard"].append(path)
     return True
 
 
-def removed(path: str, key: str, rng: random.Random | None = None) -> bool:
-    """Трек убрали из очереди этой колоды: во вторую половину остатка круга,
-    как ранний пропуск (штраф — adder/taste.py). Второй раз за круг — уже
-    «сыгран»: убирают дважды — значит, в этом круге он не нужен."""
+def removed(path: str, rng: random.Random | None = None) -> list[str]:
+    """Трек убрали из очереди обычного перемешивания: во всех колодах, где он
+    есть, — во вторую половину остатка круга, как ранний пропуск (штраф —
+    adder/taste.py). Второй раз за круг — уже «сыгран»: убирают дважды —
+    значит, в этом круге он не нужен. Возвращает ключи поменявшихся колод."""
     rng = rng or random.Random()
+    changed: list[str] = []
     with _LOCK:
-        state = _load(key)
-        if state is None or path not in state["order"] or path in state["heard"]:
-            return False
-        if path in state["moved"]:
-            state["heard"].append(path)
-        else:
-            _push_back(state, path, rng)
-        _save(key, state)
-        return True
+        for row in db.db_query("SELECT key FROM decks"):
+            state = _load(row["key"])
+            if state is not None and _mark(state, path, True, 0.0, rng):
+                _save(row["key"], state)
+                changed.append(row["key"])
+    return changed
 
 
 def heard(
@@ -973,9 +975,9 @@ def heard(
             if path not in state["order"] and not in_next:
                 continue
             early_skip = skipped and played_seconds < SKIP_SECONDS
-            if early_skip and source_key != key:
-                # «Любое прослушивание — во всех колодах» (решение 19.11.2026), а
-                # пропуск — не прослушивание: двигает трек только в своей колоде.
+            if early_skip and source_key is None:
+                # Пропуск не из колоды (альбом по порядку, умное, радио) — не
+                # про обычное перемешивание: он только в журнале и во вкусе.
                 continue
             rolled = False
             own_round = source_key == key and source_round is not None

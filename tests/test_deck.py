@@ -494,19 +494,11 @@ def test_a_replaced_track_keeps_its_place_and_heard_mark(client):
     assert new not in take(client)["order"]
 
 
-def test_an_early_skip_moves_a_track_only_in_its_own_deck(client):
-    (config.LIBRARY / "Мой.m3u").write_text(
-        "\n".join(r["path"] for r in ROWS[:20]) + "\n", encoding="utf-8"
-    )
-    playlist = take(client, playlist="Мой")
-    library_order = take(client)["order"]
-    path = playlist["order"][0]
-    play(client, path, deck_tag={"key": playlist["key"], "round": 1}, skipped=True)
-    assert take(client)["order"] == library_order
-    # Пропуск без колоды (альбом по порядку) — тоже ничего не двигает.
-    play(client, library_order[0], skipped=True)
-    assert take(client)["order"] == library_order
-    assert take(client, playlist="Мой")["order"][0] != path
+def test_a_skip_outside_a_deck_moves_nothing(client):
+    """Альбом по порядку, умное, радио: пропуск — не про обычное перемешивание."""
+    order = take(client)["order"]
+    play(client, order[0], skipped=True)
+    assert take(client)["order"] == order
 
 
 def test_a_new_track_does_not_open_the_next_round(client):
@@ -1043,7 +1035,7 @@ def test_plays_and_other_decks_do_not_wait_for_a_heavy_take():
     def others():
         _heard(played, 1, skipped=False, seconds=170.0, key=PL)
         _heard(skipped, 1, key=PL)
-        deck.removed(dropped, PL)
+        deck.removed(dropped)
         _steer_take()
 
     mix, in_time = _during(others)
@@ -1202,3 +1194,91 @@ def test_a_play_does_not_wait_for_the_sound_space(client, monkeypatch):
     after = take(client, playlist="Мой")
     assert in_time == [True]
     assert path not in after["order"]
+
+
+# ---------------------------------------------------------------------------
+# «Убрал» и ранний пропуск — во всех колодах, где трек есть (одобрено 14.12.2026)
+#
+# Что должно держаться:
+# 1. Раз за круг — трек во второй половине остатка каждой такой колоды и в её
+#    ``moved``; сыгранное и состав колоды не меняются. Второй раз — «сыгран».
+# 2. Колоды без этого трека и те, где он уже сыгран, не меняются вовсе.
+# 3. Пропущенное до начала круга (дошло без сети позже) этот круг не трогает.
+# 4. Серию «три подряд» считает только своя колода.
+
+OTHER = "playlist:Другая"
+
+
+def _skip(path):
+    _heard(path, 1, key=PL)
+
+
+@pytest.mark.parametrize("push", [_skip, deck.removed], ids=["пропуск", "убрал"])
+def test_a_skip_or_removal_moves_the_track_in_every_deck_that_has_it(push):
+    _take()
+    for key, members in ((OTHER, MEMBERS[:30]), ("playlist:Без него", MEMBERS[1:])):
+        deck.take(key, members, META, "laptop", rng=random.Random(5))
+    deck.take(deck.LIBRARY_KEY, list(META), META, "laptop", rng=random.Random(6))
+    path = MEMBERS[0]
+    holders = (PL, OTHER, deck.LIBRARY_KEY)
+    for key in holders:  # первым в каждой: сдвиг виден
+        state = deck._load(key)
+        state["order"].remove(path)
+        state["order"].insert(0, path)
+        deck._save(key, state)
+    before = {key: deck._load(key) for key in holders}
+    untouched = deck._stored("playlist:Без него")
+
+    push(path)
+    for key in holders:
+        state = deck._load(key)
+        assert state["moved"] == [path] and state["heard"] == [], key
+        assert sorted(state["order"]) == sorted(before[key]["order"])
+        assert state["order"].index(path) >= (len(state["order"]) - 1) // 2, key
+    assert deck._stored("playlist:Без него") == untouched
+
+    push(path)
+    assert all(deck._load(key)["heard"] == [path] for key in holders)
+    stored = [deck._stored(key) for key in holders]
+    push(path)  # уже сыгран — больше ничего
+    assert [deck._stored(key) for key in holders[1:]] == stored[1:]
+
+
+def test_a_late_skip_does_not_touch_a_round_that_began_after_it():
+    _take()
+    deck.take(OTHER, MEMBERS, META, "laptop", rng=random.Random(5))
+    stored = deck._stored(OTHER)
+    deck.heard(
+        MEMBERS[0],
+        started=time.time() - 3600,
+        played_seconds=4.0,
+        skipped=True,
+        source_key=PL,
+        source_round=1,
+    )
+    assert deck._load(PL)["moved"] == [MEMBERS[0]]
+    assert deck._stored(OTHER) == stored
+
+
+def test_the_skip_streak_belongs_to_one_deck():
+    _take()
+    deck.take(OTHER, MEMBERS, META, "laptop", rng=random.Random(5))
+    for path in MEMBERS[:3]:
+        _skip(path)
+    assert deck.wants_steer(PL) is True
+    assert deck.wants_steer(OTHER) is False
+    assert sorted(deck._load(OTHER)["moved"]) == sorted(MEMBERS[:3])
+
+
+def test_a_removal_reaches_every_deck_through_the_api(client):
+    (config.LIBRARY / "Мой.m3u").write_text("\n".join(MEMBERS) + "\n", encoding="utf-8")
+    key = take(client, playlist="Мой")["key"]
+    path = next(p for p in take(client)["order"] if p in MEMBERS)
+    r = client.post("/api/feedback", json={"path": path, "kind": "removed", "deck": key})
+    assert r.json()["deck_moved"] is True
+    assert take(client)["moved"] == take(client, playlist="Мой")["moved"] == [path]
+    # Из умной очереди или радио (без колоды) — только штраф.
+    other = next(p for p in MEMBERS if p != path)
+    r = client.post("/api/feedback", json={"path": other, "kind": "removed", "mode": "smart"})
+    assert r.json()["deck_moved"] is False
+    assert take(client)["moved"] == [path]
