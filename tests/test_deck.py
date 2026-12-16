@@ -1091,6 +1091,20 @@ def test_two_devices_asking_at_once_do_not_get_the_same_tracks():
     assert own == [p for p in answers["phone"]["order"] if p not in held]
 
 
+def test_mixed_tracks_are_not_handed_to_two_devices_either():
+    """Подмешанное из фонотеки бронируется вместе с треками колоды, между
+    которыми стоит: раньше оба устройства играли одно и то же пятым треком."""
+    head = deck.LEASE_SIZE + deck.LEASE_SIZE // (deck.MIX_EVERY - 1)
+    laptop = _take(mix=_mixer(OUTSIDERS, []))
+    phone = deck.take(PL, MEMBERS, META, "phone", mix=_mixer(OUTSIDERS, []))
+    near = set(laptop["order"][:head])
+    assert near & set(OUTSIDERS)
+    assert not near & set(phone["order"][:head])
+    assert phone["extra"]
+    # Своя бронь себе не мешает: сверка отдаёт то же.
+    assert _take(mix=_mixer(OUTSIDERS, []))["order"][:head] == laptop["order"][:head]
+
+
 def test_a_take_ends_even_if_the_deck_is_touched_every_time(monkeypatch):
     """Колоду трогают при каждом расчёте: последний идёт под замком, и ничего
     из сыгранного за это время не теряется."""

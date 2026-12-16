@@ -780,6 +780,7 @@ def take(
     def finish(planned: tuple[dict, list[str], list[str], bool]) -> dict[str, Any]:
         state, remaining, extras, steered = planned
         busy = _leased_by_others(key, device, now)
+        extras = [p for p in extras if p not in busy]
         order = [p for p in remaining if p not in busy and (wanted is None or p in wanted)]
         if not order:
             # Всё несыгранное забронировано другим устройством: лучше повтор,
@@ -796,9 +797,11 @@ def take(
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next"):
             nxt = [p for p in state["next"] if wanted is None or p in wanted][:NEXT_SHOWN]
         if device:
+            # Подмешанное между ними — тоже: иначе оба устройства сыграли бы его.
+            near = order[:LEASE_SIZE]
             _LEASES.setdefault(key, {})[device] = (
                 now + LEASE_SECONDS,
-                frozenset(order[:LEASE_SIZE]),
+                frozenset(near + extras[: len(near) // (MIX_EVERY - 1)]),
             )
         if extras:
             order = _interleave(order, extras)
