@@ -196,6 +196,7 @@ def collect(rows: list[dict]) -> dict:
                 t["heard"] = d.get("heard") or {}
                 t["heard_flags"] = d.get("flags") or []
                 t["interrupted"] = bool(d.get("interrupted"))
+                t["why"] = d.get("why") or "причина не записана"
                 t["key"] = d.get("key") or ""
                 if d.get("predicted"):
                     t["predicted_flags"] = d["predicted"].get("flags") or []
@@ -295,6 +296,9 @@ def render(report: dict, show_all: bool = False) -> str:
     how = ", ".join(f"{k} {v}" for k, v in outcomes.items()) or "—"
     out.append(f"Переходов «как диджей»: {len(ts)} ({how})")
     out.append(f"  с замером звука: {len(heard)}; с проблемой (любой): {len(bad)}")
+    unmeasured = Counter(t["why"] for t in ts if t.get("interrupted"))
+    if unmeasured:
+        out.append("  замер прерван: " + ", ".join(f"{k} {v}" for k, v in unmeasured.most_common()))
     flags = Counter(f for t in ts for f in t.get("heard_flags", []))
     if flags:
         out.append("  слышно у плеера: " + ", ".join(f"{k} {v}" for k, v in flags.most_common()))

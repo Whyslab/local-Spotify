@@ -939,3 +939,126 @@ def test_mute_is_not_written_down_as_silence(opened):
     wait(page, "player.audio.currentTime > 6.5", timeout=15)
     assert page.evaluate("window.__j.filter(e => e.a === 'sound:silence').length") == 0
     page.evaluate("toggleMute()")
+
+
+def test_a_quiet_slider_does_not_hide_the_measurement(opened):
+    """Журнал 15–16.12.2026: слушают на 4 %, а всё тише 5 % измеритель считал
+    «без звука» — 119 замеров из 121 пропали. Числа не зависят от ползунка."""
+    page, _, _ = opened
+    page.evaluate(CATCH_JOURNAL)
+    page.evaluate("setVolumeFromSlider(4)")
+    start_and_reach_the_bridge(page, "a", "e")
+    wait(page, "player.index === 1", timeout=25)
+    heard = journaled(page, "mix:heard")[0]["d"]
+    assert not heard.get("interrupted"), heard
+    # Провал на месте, а громкость — та же, что была бы на полной (шум −20 дБ с лишним).
+    assert "dip" in heard["flags"] and heard["heard"]["dip"] > 15, heard
+    assert heard["heard"]["pre"] > -30, heard
+
+
+def test_an_interrupted_measurement_says_why(opened):
+    page, _, _ = opened
+    page.evaluate(CATCH_JOURNAL)
+    start_and_reach_the_bridge(page)
+    wait(page, "player.index === 1", timeout=25)
+    page.evaluate("setVolumeFromSlider(40)")
+    heard = journaled(page, "mix:heard")[0]["d"]
+    assert heard["interrupted"] is True and heard["why"] == "крутили громкость", heard
+
+
+# ---------------- Айфон не даёт включить B (журнал 14.12.2026) ----------------
+
+REFUSE_B = """
+    // iOS: элементу, которого не касались в нажатии, play() отказывает.
+    const realPlay = HTMLMediaElement.prototype.play;
+    const refusal = () => new DOMException('not allowed', 'NotAllowedError');
+    HTMLMediaElement.prototype.play = function () {
+        if (window.__refuseB !== undefined && typeof player !== 'undefined' && this !== player.audio) {
+            return new Promise((_, no) => setTimeout(() => no(refusal()), window.__refuseB));
+        }
+        return realPlay.call(this);
+    };
+"""
+
+
+def test_a_refused_incoming_track_is_known_before_anything_is_heard(server, browser):
+    """Отказ приходил, когда из связки уже звучал B, и музыка прыгала назад в
+    хвост A — четыре перехода подряд, после чего «как диджей» выключили."""
+    context, page, errors, _, events = _open(server, browser, REFUSE_B)
+    try:
+        page.evaluate(CATCH_JOURNAL)
+        page.evaluate("window.__refuseB = 0")
+        start_and_reach_the_bridge(page)
+        cancel = journaled(page, "mix:cancel")[0]["d"]
+        assert cancel["phase"] == "listen", cancel  # связка не звучала
+        assert page.evaluate("player.index === 0 && !player.audio.paused")
+        gain = "mix.nodes.get(player.audio).gain.gain.value"
+        wait(page, f"{gain} > 0.1", timeout=3)
+        # A доиграл — B включается обычным путём, с начала.
+        wait(page, "player.index === 1 && !player.audio.paused", timeout=30)
+        assert page.evaluate("player.audio.currentTime") < 3
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_late_refusal_goes_on_with_b_not_back_to_a(server, browser):
+    """Отказ пришёл поздно, из связки уже звучит B — продолжать B с того же
+    места, а не возвращаться в конец A."""
+    context, page, errors, _, _ = _open(server, browser, REFUSE_B)
+    try:
+        page.evaluate(CATCH_JOURNAL)
+        page.evaluate("window.__refuseB = 3000")
+        start_and_reach_the_bridge(page)
+        cancel = journaled(page, "mix:cancel", timeout=25)[0]["d"]
+        assert cancel["phase"] == "bridge" and cancel["aEnded"] is False, cancel
+        wait(page, "player.index === 1 && !player.audio.paused", timeout=3)
+        wait(page, "player.audio.currentTime > 2.5 && player.audio.currentTime < 8", timeout=4)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_repeat_one_chosen_in_the_bridge_does_not_jump_to_b(server, browser):
+    context, page, errors, _, _ = _open(server, browser, REFUSE_B)
+    try:
+        page.evaluate(CATCH_JOURNAL)
+        page.evaluate("window.__refuseB = 3000")
+        start_and_reach_the_bridge(page)
+        wait(page, "mix.run && mix.run.phase === 'bridge'", timeout=15)
+        page.evaluate("player.repeat = 'one'")
+        journaled(page, "mix:cancel", timeout=25)
+        page.wait_for_timeout(500)
+        assert page.evaluate("player.index") == 0
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_click_prepares_the_spare_element_for_ios(server, browser):
+    """Запасной элемент должен получить load() внутри настоящего нажатия — иначе
+    iOS не даст ему play() без нажатия (сам запрет есть только на айфоне)."""
+    spy = """
+        window.__loads = [];
+        const realLoad = HTMLMediaElement.prototype.load;
+        HTMLMediaElement.prototype.load = function () {
+            window.__loads.push({ spare: typeof player !== 'undefined' && this !== player.audio,
+                active: navigator.userActivation.isActive, src: this.getAttribute('src') });
+            return realLoad.call(this);
+        };
+    """
+    context, page, errors, _, _ = _open(server, browser, spy)
+    try:
+        page.evaluate(START_DJ)
+        wait(page, "!player.audio.paused && player.audio.currentTime > 0.3")
+        page.evaluate("deck.length = 1; window.__loads = []")  # запасного ещё нет
+        page.locator("#playerMore").click()
+        page.locator("body").press("Escape")
+        loads = [x for x in page.evaluate("window.__loads") if x["spare"]]
+        assert loads == [{"spare": True, "active": True, "src": None}]
+        page.locator("#playerMore").click()  # второе нажатие — уже готов
+        assert len([x for x in page.evaluate("window.__loads") if x["spare"]]) == 1
+        assert page.evaluate("!player.audio.paused")
+        assert errors == []
+    finally:
+        context.close()

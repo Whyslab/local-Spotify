@@ -31,6 +31,7 @@
 const MIX_LISTEN = 1.2;      // с: столько слушать A (две половины — для сверки)
 const MIX_SWAP = 0.03;       // с: длина замены одного на другое (звук тот же)
 const MIX_MATCH = 0.8;       // нижняя граница сходства услышанного с образцом
+const MIX_REFUSAL_MS = 400;  // столько ждать отказа play() у B до замены
 const MIX_DOCK_TOLERANCE = 0.0005;  // с: B «встал», если расходится меньше
 const MIX_SEEK_ABOVE = 0.012;  // с: дальше — перемотать B, ближе — подогнать связку
 const MIX_SLEW = 0.005;        // доля скорости связки при подгонке
@@ -186,8 +187,23 @@ function mixAttach(el) {
     }
 }
 
+/* iOS даёт включать звук без нажатия только элементу, который трогали в самом
+ * нажатии. Запасной элемент (трек B) впервые звучит посреди перехода — без
+ * нажатия, и 14.12.2026 айфон отказал ему четыре раза подряд. load() внутри
+ * нажатия снимает запрет и ничего не играет (элемент пуст). */
+const mixOpened = new WeakSet();
+function mixOpenSpare() {
+    if (mix.run || !mixEnabled()) return;
+    const spare = spareDeck();
+    if (mixOpened.has(spare) || spare.getAttribute("src")) return;
+    mixOpened.add(spare);
+    spare.load();
+}
+document.addEventListener("click", mixOpenSpare, true);
+
 /* Включили «как диджей» кнопкой: подключить то, что играет сейчас. */
 function mixEnable() {
+    mixOpenSpare();
     if (mixAttach(player.audio)) applyVolume();
 }
 
@@ -519,6 +535,12 @@ async function mixStart(prep) {
     try {
         const nA = mix.nodes.get(a);
         const tap = await mixTap(nA);
+        // 0. Пустить B без звука уже сейчас. Отказ («нельзя без нажатия», айфон в
+        // кармане) виден сразу — тогда переход не начинается, и стык обычный.
+        // Раньше B пускался под конец связки: он уже звучал из неё, приходил
+        // отказ, и музыка прыгала назад в хвост A (14.12.2026, четыре раза).
+        const opened = mixOpenNext(run);
+        opened.catch(() => {});  // ждут его ниже; отмена раньше — не «необработанная»
         // 1. Где сейчас A в начале связки: по двум половинам — и сверить их.
         // Слушать по кругу: currentTime говорит, где A у декодера, а не что звучит.
         // В WebKit звук доходит до графа на секунду позже — первый круг бывает до связки.
@@ -546,6 +568,10 @@ async function mixStart(prep) {
         run.zero = zeroTwo / sr;
         // На сколько currentTime опережает звук: у B будет так же.
         run.lag = Math.min(3, Math.max(0, said - saidAt - plan.a_from + run.zero));
+        check(run);
+
+        // B пущен (или ещё грузится — тогда ждёт mixDock), а не отвергнут.
+        await opened;
         check(run);
 
         // 2. Связка — в такт с A, сначала без звука; потом замена.
@@ -588,11 +614,12 @@ async function mixStart(prep) {
     }
 }
 
-async function mixDock(run) {
+/* Элемент B: источник, граф (без звука) и play(). Ждёт отказа play() не дольше
+ * MIX_REFUSAL_MS — отказ приходит сразу, а медленная загрузка переходу не мешает:
+ * run.playing дождётся mixDock. */
+async function mixOpenNext(run) {
     const ctx = mix.ctx;
-    const sr = ctx.sampleRate;
     const { prep } = run;
-    const plan = prep.plan;
     // Следующий — по пути: номера в очереди могли сдвинуться, трек тот же.
     const track = player.queue[peekNext()];
     if (!track || track.path !== prep.to) throw new MixError("очередь изменилась");
@@ -613,8 +640,21 @@ async function mixDock(run) {
     nB.gain.gain.setValueAtTime(0, ctx.currentTime);
     b.src = stream.url;
     b.playbackRate = 1;
+    run.playing = b.play();
+    run.playing.catch(() => {});
+    await Promise.race([run.playing, new Promise(r => setTimeout(r, MIX_REFUSAL_MS))]);
+}
 
-    // Пустить B заранее — на время, где связка уже чистый B (с поправкой на запуск).
+async function mixDock(run) {
+    const ctx = mix.ctx;
+    const sr = ctx.sampleRate;
+    const { prep, b, stream } = run;
+    const plan = prep.plan;
+    const nB = mix.nodes.get(b);
+    const track = player.queue[peekNext()];
+    if (!track || track.path !== prep.to) throw new MixError("очередь изменилась");
+
+    // Поставить B заранее — на время, где связка уже чистый B (с поправкой на запуск).
     await ctxWait(run.zero + plan.b_solo_at - 1.0);
     check(run);
     // Где B должен быть сейчас по часам; lead — поправка на запуск и перемотку,
@@ -623,7 +663,8 @@ async function mixDock(run) {
     let lead = 0;
     const seekB = () => { b.currentTime = Math.max(0, plan.b_from + (ctx.currentTime - run.zero - plan.b_solo_at) + lead); };
     seekB();
-    await b.play();
+    await run.playing;
+    if (b.paused) await b.play();  // короткий B успел кончиться, или его остановила система
     check(run);
     const tap = await mixTap(nB);
     await ctxWait(run.zero + plan.b_solo_at + 0.1);
@@ -813,7 +854,8 @@ function mixRelease(run) {
 /* Отмена: человек что-то нажал, или переход не вышел. До замены и пока A ещё
  * играет — назад к A (он шёл без звука на своём месте). A уже доиграл — к B,
  * туда, куда дошёл переход (follow; playAt зовёт без него — он сам включает
- * другой трек). */
+ * другой трек). Переход не вышел сам (не кнопка), а в связке уже главный B, —
+ * тоже к B: назад в хвост A — это прыжок посреди музыки. */
 function mixCancel(reason, follow = true) {
     const run = mix.run;
     if (!run) return;
@@ -822,6 +864,13 @@ function mixCancel(reason, follow = true) {
             phase: run.phase, follow, aEnded: Boolean(run.aEnded), hasB: Boolean(run.b) }, run.prep.from);
     }
     const at = run.zero === undefined ? 0 : mixPositionOfNext(run);
+    const { plan, to } = run.prep;
+    /* Только если B всё ещё следующий и звук идёт: прерванный системой звук
+     * ведёт mixStateChanged, иначе B играл бы в тишину. */
+    const ahead = player.queue[peekNext()];
+    const broken = reason instanceof Error && run.phase === "bridge" && mix.ctx.state === "running"
+        && mix.ctx.currentTime > run.zero + (plan.lead + plan.b_solo_at) / 2
+        && player.repeat !== "one" && Boolean(ahead) && ahead.path === to;
     mixRelease(run);
     if (run.b) {
         run.b.pause();
@@ -835,8 +884,8 @@ function mixCancel(reason, follow = true) {
     }
     if (run.a !== player.audio) return;
     applyVolume();
-    if (follow && run.aEnded) {
-        mixToNext(at, false);
+    if (follow && (run.aEnded || broken)) {
+        mixToNext(at, false, to);
         return;
     }
     // Кнопка и система рисовались, пока переход ещё шёл, — перерисовать.
@@ -851,10 +900,12 @@ function mixPositionOfNext(run) {
     return Math.max(0, plan.b_from + (t - plan.b_solo_at));
 }
 
-function mixToNext(at, paused) {
+/* at — место в треке path; следующим стал другой (очередь поменяли) — с начала. */
+function mixToNext(at, paused, path) {
     reportPlay(true);
     const next = stepInOrder(1);
-    if (next >= 0) playAt(next, 0, 1, { startAt: at, paused });
+    const same = next >= 0 && player.queue[next] && player.queue[next].path === path;
+    if (next >= 0) playAt(next, 0, 1, { startAt: same ? at : 0, paused });
     else renderPlayer();
 }
 
@@ -864,7 +915,7 @@ function mixPauseOnNext() {
     if (!run) return;
     const at = mixPositionOfNext(run);
     mixCancel(null, false);
-    mixToNext(at, true);
+    mixToNext(at, true, run.prep.to);
 }
 
 /* Подписки: шаг перехода — на каждом timeupdate; пауза, перемотка или сбой
@@ -913,6 +964,9 @@ onAudio("error", () => { if (mix.run) mixCancel(new MixError("ошибка ух�
  * (включён «как диджей»): без него плеер звук не трогает и не слышит.
  * Громкость здесь — дБ полной шкалы без взвешивания K (служба меряет LUFS),
  * поэтому сравниваются разности — провал, скачок, — а не сами уровни.
+ * Измеритель стоит после ползунка, поэтому замеры делятся на его уровень:
+ * числа — «как на полной громкости» при любом ползунке. До 16.12.2026 всё тише
+ * 5 % отбрасывалось, а слушают и на 4 %: 119 замеров из 121 пропали.
  * Пороги щелчка и скачка на замене пока не сверены с живой музыкой: в
  * журнал идут и сами числа, по ним пороги и подправить.
  */
@@ -922,7 +976,7 @@ const SILENT_POWER = 1e-7;      // мощность ниже — тишина (�
 const SILENCE_REPORT = 1.5;     // с: тишина посреди трека дольше — в журнал
 const CLIP_PEAK = 0.999;
 const CLIP_WINDOWS = 3;         // окон по 5 мс у предела — перегруз; один пик декодера — нет
-const QUIET_VOLUME = 0.05;      // ползунок ниже — на выходе и так почти тишина
+const QUIET_VOLUME = 0.005;     // ползунок ниже (то есть 0) — на выходе нечего мерить
 const HEARD_DIP = 6;            // дБ: провал в наложении (порог службы и аудита)
 const HEARD_BUMP = 3;           // дБ: всплеск в наложении
 const HEARD_STEP = 2;           // дБ: скачок громкости на замене связки треком B
@@ -958,6 +1012,11 @@ function meterStart() {
 function meterTake(chunk) {
     if (!mix.ctx) return;
     const sr = mix.ctx.sampleRate;
+    const level = bridgeLevel();
+    if (level >= QUIET_VOLUME) {
+        const k = 1 / (level * level);
+        for (let j = 0; j < chunk.p.length; j++) { chunk.p[j] *= k; chunk.h[j] *= k; }
+    }
     meter.chunks.push(chunk);
     const oldest = chunk.frame - METER_KEEP * sr;
     while (meter.chunks.length && meter.chunks[0].frame < oldest) meter.chunks.shift();
@@ -1074,10 +1133,17 @@ function mixHeard(rec, waited = false) {
         from: rec.from };
     /* Человек вмешался (пауза, «дальше», перемотка) — громкость уже не о переходе. */
     const b = player.audio;
-    const volumeMoved = player.muted || rec.muted || player.userVolume !== rec.volume || rec.volume < QUIET_VOLUME;
-    if (player.generation !== rec.generation || b.paused || rec.touched || volumeMoved) {
-        rec.heard = { interrupted: true };
-        if (typeof journal === "function") journal("mix:heard", { ...base, interrupted: true, flags: [] }, rec.to);
+    /* Почему не измерено — в журнал: без причины 119 пропавших замеров
+     * (15.12.2026) выглядели как обычные нажатия. */
+    const why = player.generation !== rec.generation ? "другой трек"
+        : rec.touched ? "пауза или перемотка"
+        : b.paused ? "на паузе"
+        : player.muted || rec.muted ? "без звука"
+        : player.userVolume !== rec.volume ? "крутили громкость"
+        : rec.volume < QUIET_VOLUME ? "громкость 0" : "";
+    if (why) {
+        rec.heard = { interrupted: true, why };
+        if (typeof journal === "function") journal("mix:heard", { ...base, interrupted: true, why, flags: [] }, rec.to);
         return;
     }
     const from = rec.startAt - 3.2;

@@ -40,11 +40,13 @@ def make_track(
     level: float = 0.3,
     soft: float = 0.0,
     fade_out: float = 0.0,
+    silence: float = 0.0,
 ):
     """Бас-барабан на каждую долю с ``intro`` секунды, до неё — один аккорд.
 
     soft — первые столько секунд вчетверо тише (вступление, которое B играет
-    под A); fade_out — столько секунд в конце трек затихает до нуля."""
+    под A); fade_out — столько секунд в конце трек затихает до нуля; silence —
+    столько секунд пустоты дописано после конца музыки."""
     rng = np.random.default_rng(int(tempo * 10 + intro))
     n = int(seconds * SR)
     t = np.arange(n) / SR
@@ -66,6 +68,7 @@ def make_track(
         m = int(fade_out * SR)
         x[-m:] *= np.linspace(1.0, 0.0, m)
     x *= min(1.0, 0.98 / np.abs(x).max())  # громкий трек — у самого предела, но не за ним
+    x = np.concatenate([x, np.zeros(int(silence * SR))])
     stereo = np.stack([x, x * 0.9], axis=1).astype(np.float32)
     raw = path.with_suffix(".wav")
     import soundfile as sf
@@ -553,3 +556,21 @@ def test_a_failed_assessment_does_not_fail_the_bridge(tracks, monkeypatch):
     bridge, plan = render(tracks, "a120", "b123")
     assert len(bridge) > 0
     assert plan["quality"]["flags"] == [] and "сломано" in plan["quality"]["error"]
+
+
+@pytest.mark.parametrize("silence", [40.0, 64.0, 130.0])
+def test_emptiness_at_the_end_of_the_file_is_not_played(tmp_path, tracks, silence):
+    """«Yamakasi» (15.12.2026): после музыки 64 с пустоты, и переход ждал конца
+    файла. Теперь он там же, где у этого трека без пустоты."""
+    padded = make_track(tmp_path / "padded.m4a", 120, 70, silence=silence)
+    job = {"b": str(tracks["b123"]), "tempo_a": None, "tempo_b": None}
+    _, plan = rt.render({**job, "a": str(padded)})
+    _, plain = rt.render({**job, "a": str(tracks["a120"])})
+    assert plan["a_from"] + plan["lead"] < 70.0, plan
+    assert abs(plan["a_from"] - plain["a_from"]) < 1.0, (plan["a_from"], plain["a_from"])
+    assert plan["quality"]["jump"] < 20, plan["quality"]
+
+
+def test_the_end_of_sound_is_found_in_a_wholly_silent_file(tmp_path):
+    empty = make_track(tmp_path / "empty.m4a", 120, 5, level=0.0, silence=90.0)
+    assert rt.audible_end(empty, 95.0) == 95.0

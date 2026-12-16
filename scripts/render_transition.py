@@ -275,19 +275,37 @@ def duration(path: Path) -> float:
     return float(json.loads(out)["format"]["duration"])
 
 
+def loud_frames(x: np.ndarray) -> np.ndarray:
+    """Громче ли SILENCE_DB каждое окно в 50 мс."""
+    import numpy as np
+
+    hop = int(0.05 * SR)
+    frames = len(x) // hop
+    rms = np.sqrt(np.mean(x[: frames * hop].reshape(frames, hop, 2) ** 2, axis=(1, 2)) + 1e-12)
+    return 20 * np.log10(rms) > SILENCE_DB
+
+
 def loud_edges(x: np.ndarray) -> tuple[int, int]:
     """Первый и последний отсчёт громче SILENCE_DB (окна по 50 мс)."""
     import numpy as np
 
     hop = int(0.05 * SR)
-    frames = len(x) // hop
-    if frames == 0:
-        return 0, len(x)
-    rms = np.sqrt(np.mean(x[: frames * hop].reshape(frames, hop, 2) ** 2, axis=(1, 2)) + 1e-12)
-    loud = np.nonzero(20 * np.log10(rms) > SILENCE_DB)[0]
+    loud = np.nonzero(loud_frames(x))[0]
     if len(loud) == 0:
         return 0, len(x)
     return int(loud[0] * hop), int(min(len(x), (loud[-1] + 1) * hop))
+
+
+def audible_end(path: Path, dur: float) -> float:
+    """Где в файле кончается звук (с): назад от конца кусками по WINDOW_A."""
+    end = dur
+    while end > 0:
+        start = max(0.0, end - WINDOW_A)
+        x = decode(path, start, end - start)
+        if loud_frames(x).any():
+            return start + loud_edges(x)[1] / SR
+        end = start
+    return dur  # весь файл тише порога — как есть
 
 
 def _kweight(x: np.ndarray) -> np.ndarray:
@@ -785,6 +803,13 @@ def _render(
     dur_a = duration(path_a)
     a0 = max(0.0, dur_a - WINDOW_A)  # позиция в файле A первого отсчёта окна
     a = decode(path_a, a0, dur_a - a0 + 1.0) * fa
+    # Пустота в конце файла длиной в полокна и больше: окно — до конца звука, а не
+    # файла. У «Yamakasi» (15.12.2026) там 64 с тишины: окно было пустым целиком,
+    # переход ставился в конец файла, и до него минуту не звучало ничего.
+    if a0 > 0 and not loud_frames(a[int(WINDOW_A / 2 * SR) :]).any():
+        dur_a = audible_end(path_a, dur_a)
+        a0 = max(0.0, dur_a - WINDOW_A)
+        a = decode(path_a, a0, dur_a - a0 + 1.0) * fa
     b = decode(path_b, 0.0, WINDOW_B) * fb
     _, a_end_i = loud_edges(a)
     b_start_i, _ = loud_edges(b)

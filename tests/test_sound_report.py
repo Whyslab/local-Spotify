@@ -277,3 +277,23 @@ def test_the_players_copy_of_the_service_verdict_counts_without_the_render_line(
     first = report["transitions"][0]
     assert "rendered_flags" not in first
     assert any(p == "служба: dip" for p in first["problems"]), first["problems"]
+
+
+def test_lost_measurements_are_counted_with_their_reason(tmp_path):
+    """15.12.2026 из 121 замера пропали 119, а отчёт сказал только «с замером: 2»."""
+    rows = []
+    for i, extra in enumerate(({"why": "крутили громкость"}, {})):
+        ts = 1_800_000_000.0 + i * 100
+        rows += [
+            {"action": "mix:start", "track": A, "ts": ts, "detail": {"case": "cut", "to": B}},
+            {"action": "mix:adopt", "track": B, "ts": ts + 9, "detail": {"docked": True}},
+            {
+                "action": "mix:heard",
+                "track": B,
+                "ts": ts + 13,
+                "detail": {"from": A, "interrupted": True, "flags": [], **extra},
+            },
+        ]
+    text = sr.render(sr.collect(sr.load(_db(tmp_path, rows), None, None)))
+    assert "с замером звука: 0" in text
+    assert "замер прерван: крутили громкость 1, причина не записана 1" in text
