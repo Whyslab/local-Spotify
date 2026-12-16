@@ -273,6 +273,7 @@ def _render(job: dict) -> dict:
         capture_output=True,
         text=True,
         timeout=TIMEOUT,
+        env=runtime.child_env(),  # ffmpeg внутри читает чужие файлы — ключи ему ни к чему
     )
     try:
         answer = json.loads(result.stdout.strip().splitlines()[-1])

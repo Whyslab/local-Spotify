@@ -32,7 +32,11 @@ snapshot_db() {
     # file. Always through Python: the sqlite3 CLI's ".backup '$path'"
     # broke on a path with a quote in it. The copy is then read back in full:
     # a snapshot nobody has opened is not yet a backup.
-    "$PYTHON" - "$ADDER_DIR/$name.db" "$BACKUP_DIR/${name}_$TIMESTAMP.db" <<'PY'
+    # Written under another name until it has passed: a bad copy must not pass
+    # for a snapshot or take a place in the rotation. "|| return 1" by hand:
+    # set -e is off inside a function called with "||".
+    local part="$BACKUP_DIR/.${name}_$TIMESTAMP.partial"
+    "$PYTHON" - "$ADDER_DIR/$name.db" "$part" <<'PY' || { rm -f -- "$part" "$part-wal" "$part-shm"; return 1; }
 import sqlite3
 import sys
 
@@ -55,7 +59,8 @@ if not tables:
     sys.exit("snapshot holds no tables")
 print(f"  integrity ok, {tables} tables" + (f", {tasks} tasks" if tasks is not None else ""))
 PY
-    chmod 600 "$BACKUP_DIR/${name}_$TIMESTAMP.db"
+    chmod 600 "$part" || return 1
+    mv -- "$part" "$BACKUP_DIR/${name}_$TIMESTAMP.db" || return 1
     echo "✓ Database backed up: ${name}_$TIMESTAMP.db"
 }
 
@@ -64,8 +69,10 @@ if [ -f "$ADDER_DIR/adder.db" ]; then
 else
     echo "⚠ Database not found at $ADDER_DIR/adder.db"
 fi
+# The journal is not worth losing the rest for: a damaged one is reported, and the
+# settings, covers and playlists below are still copied.
 if [ -f "$ADDER_DIR/journal.db" ]; then
-    snapshot_db journal
+    snapshot_db journal || echo "⚠ journal.db was NOT backed up (see above); the rest goes on" >&2
 fi
 
 # Backup configuration

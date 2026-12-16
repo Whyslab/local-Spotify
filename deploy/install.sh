@@ -36,10 +36,12 @@ fi
 
 # A deploy restarts the service on new code, which may migrate adder.db. Take a
 # consistent copy first (backup.sh uses the SQLite backup API and reads it back);
-# no copy, no deploy. adder/snapshots/ is gitignored and shared with music-db-snapshot.
+# no copy, no deploy. adder/snapshots/ is gitignored; a folder of its own, or ten
+# deploys in a row would push the nightly copies out of the rotation.
 if [[ -f "$REPO/adder/adder.db" ]]; then
-  echo "Snapshot of adder.db before deploy..."
-  if ! BACKUP_DIR="$REPO/adder/snapshots" "$REPO/deploy/backup.sh"; then
+  SNAPSHOTS="$REPO/adder/snapshots/deploy"
+  echo "Snapshot of adder.db before deploy: $SNAPSHOTS"
+  if ! BACKUP_DIR="$SNAPSHOTS" "$REPO/deploy/backup.sh"; then
     echo "ERROR: the database snapshot failed; nothing was changed." >&2
     exit 1
   fi
@@ -114,7 +116,12 @@ systemctl --user daemon-reload
 # "enable --now" does not restart a service that is already running, so a re-run
 # left the old code serving: enable, then restart.
 systemctl --user enable music-adder
-systemctl --user restart music-adder
+systemctl --user reset-failed music-adder 2> /dev/null || true  # a crash loop blocks a manual start too
+if ! systemctl --user restart music-adder; then
+  echo "ERROR: systemctl could not restart music-adder." >&2
+  journalctl --user -u music-adder -n 30 --no-pager >&2 || true
+  exit 1
+fi
 systemctl --user enable --now music-analysis.timer music-shelves.timer music-ytdlp-update.timer \
   music-db-snapshot.timer
 loginctl enable-linger "$USER"
@@ -134,6 +141,7 @@ for ((attempt = 0; attempt < 30; attempt++)); do
 done
 if [[ "$healthy" != 1 ]]; then
   echo "ERROR: music-adder did not answer http://127.0.0.1:$PORT_VALUE/health with 200 in 30 s." >&2
+  echo "The database as it was before this deploy: $REPO/adder/snapshots/deploy" >&2
   journalctl --user -u music-adder -n 30 --no-pager >&2 || true
   exit 1
 fi

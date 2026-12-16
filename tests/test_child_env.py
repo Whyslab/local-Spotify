@@ -48,9 +48,9 @@ def test_yt_dlp_really_starts_without_the_secrets(monkeypatch):
     assert "XDG_CACHE_HOME" in seen
 
 
-# Эти два запускают собственные скрипты службы: те импортируют adder.config,
+# Этот запускает собственный скрипт службы: тот импортирует adder.config,
 # а он без API_TOKEN не стартует.
-OWN_PYTHON_CHILDREN = {"analysis.py", "transitions.py"}
+OWN_PYTHON_CHILDREN = {"analysis.py"}
 
 
 def test_every_external_program_is_started_with_the_filtered_environment():

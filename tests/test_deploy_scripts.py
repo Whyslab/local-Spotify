@@ -22,7 +22,11 @@ echo "$(basename "$0") $*" >> "$STUB_LOG"
 """
 
 STUBS = {
-    "systemctl": STUB,
+    # SYSTEMCTL_FAIL: the verb that fails, e.g. "start" (the unit's start limit).
+    "systemctl": STUB
+    + """[[ -n "${SYSTEMCTL_FAIL:-}" && " $* " == *" $SYSTEMCTL_FAIL "* ]] && exit 1
+exit 0
+""",
     "loginctl": STUB,
     "sleep": STUB,
     "journalctl": STUB + 'echo "JOURNAL-TAIL"\n',
@@ -34,12 +38,15 @@ STUBS = {
   -c) echo 3.99 ;;
   -m) mkdir -p "$3/bin"
       printf 'version = 3.99.0\\n' > "$3/pyvenv.cfg"
-      cp "$STUB_DIR/venv-pip" "$3/bin/pip" ;;
+      cp "$STUB_DIR/venv-pip" "$3/bin/pip"
+      printf '#!/bin/bash\\nexec "%s" "$@"\\n' "$REAL_PYTHON" > "$3/bin/python"
+      chmod +x "$3/bin/python" ;;
 esac
 """,
     # What the new venv's pip does; PIP_FAIL=all or PIP_FAIL=constrained (only with -c).
     "venv-pip": STUB.replace('$(basename "$0")', "pip")
     + """[[ "${PIP_FAIL:-}" == all ]] && exit 1
+[[ -n "${PIP_SIGNAL:-}" ]] && { kill -s "$PIP_SIGNAL" "$PPID"; exit 0; }
 if [[ "${PIP_FAIL:-}" == constrained && " $* " == *" -c "* ]]; then exit 1; fi
 exit 0
 """,
@@ -91,6 +98,7 @@ def sandbox(tmp_path):
             "PATH": f"{stubs}:{os.environ['PATH']}",
             "STUB_LOG": str(log),
             "STUB_DIR": str(stubs),
+            "REAL_PYTHON": sys.executable,
             **extra_env,
         }
         env.pop("LIBRARY_PATH", None)
@@ -114,7 +122,7 @@ def test_install_snapshots_restarts_and_checks_health(sandbox):
     proc, calls = sandbox("install.sh")
     assert proc.returncode == 0, proc.stderr
     # A real, readable snapshot of adder.db, taken by backup.sh.
-    snaps = list((sandbox.repo / "adder" / "snapshots").glob("adder_*.db"))
+    snaps = list((sandbox.repo / "adder" / "snapshots" / "deploy").glob("adder_*.db"))
     assert len(snaps) == 1
     with sqlite3.connect(snaps[0]) as db:
         assert db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
@@ -191,3 +199,66 @@ def test_unit_template_does_not_restart_in_a_tight_loop():
     assert "StartLimitIntervalSec=300" in unit
     assert "StartLimitBurst=10" in unit
     assert "RestartSec=5" in service
+
+
+def test_install_stops_and_shows_the_journal_when_the_restart_fails(sandbox):
+    proc, calls = sandbox("install.sh", SYSTEMCTL_FAIL="restart")
+    assert proc.returncode != 0
+    assert "could not restart" in proc.stderr and "JOURNAL-TAIL" in proc.stderr
+    assert "systemctl --user reset-failed music-adder" in calls
+
+
+def test_a_damaged_journal_does_not_stop_the_deploy_or_the_rest_of_the_backup(sandbox):
+    (sandbox.repo / "adder" / "journal.db").write_bytes(b"this is not a database" * 100)
+    proc, _ = sandbox("install.sh")
+    assert proc.returncode == 0, proc.stderr
+    assert "journal.db was NOT backed up" in proc.stderr
+    folder = sandbox.repo / "adder" / "snapshots" / "deploy"
+    kinds = sorted(p.name.split("_")[0] for p in folder.iterdir())
+    assert kinds == ["adder", "env"]  # and no stump of the journal
+
+
+def test_rebuild_asks_the_port_of_the_service(sandbox):
+    proc, calls = sandbox("rebuild-venv.sh")
+    assert proc.returncode == 0, proc.stderr
+    asked = [c for c in calls if c.startswith("curl ")]
+    assert asked and all("127.0.0.1:8799/health" in c for c in asked), asked
+
+
+def test_rebuild_restores_old_venv_when_the_service_does_not_start(sandbox):
+    """The start limit of the unit, used up by the crash loop, refuses a manual start."""
+    proc, calls = sandbox("rebuild-venv.sh", SYSTEMCTL_FAIL="start")
+    assert proc.returncode != 0
+    assert "could not start" in proc.stderr and "did not start either" in proc.stderr
+    assert (sandbox.repo / ".venv" / "OLD-MARKER").exists()
+    start = calls.index("systemctl --user start music-adder")
+    assert "systemctl --user reset-failed music-adder" in calls[:start]
+
+
+@pytest.mark.parametrize("name", ["HUP", "TERM"])
+def test_an_interrupted_rebuild_restores_the_old_venv(sandbox, name):
+    """The ssh session dropped while pip was working."""
+    proc, calls = sandbox("rebuild-venv.sh", PIP_SIGNAL=name)
+    assert proc.returncode != 0 and "interrupted" in proc.stderr
+    assert (sandbox.repo / ".venv" / "OLD-MARKER").exists()
+    assert calls[-1] == "systemctl --user start music-adder"
+
+
+@pytest.mark.parametrize("args", [[], ["--force"]])
+def test_after_a_killed_rebuild_the_good_venv_is_not_lost(sandbox, args):
+    """SIGKILL or a power cut: no trap runs, only the mark in the half-built venv is left."""
+    proc, _ = sandbox("rebuild-venv.sh", PIP_SIGNAL="KILL")
+    assert proc.returncode != 0
+    assert (sandbox.repo / ".venv.old" / "OLD-MARKER").exists()
+    proc, _ = sandbox("rebuild-venv.sh", *args)
+    assert proc.returncode == 0, proc.stderr
+    assert "nothing to do" not in proc.stdout
+    assert (sandbox.repo / ".venv.old" / "OLD-MARKER").exists()
+
+
+def test_a_restored_venv_whose_python_is_gone_is_reported(sandbox):
+    """After an upgrade the old venv points at a Python that is no longer there."""
+    (sandbox.repo / ".venv" / "bin" / "python").unlink()
+    proc, _ = sandbox("rebuild-venv.sh", PIP_FAIL="all")
+    assert proc.returncode != 0
+    assert "does not start" in proc.stderr
