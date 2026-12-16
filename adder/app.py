@@ -745,7 +745,12 @@ def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
 def tasks(authenticated: bool = Depends(verify_token)):
     rows = db.db_query("SELECT * FROM tasks ORDER BY id DESC LIMIT 50")
     for row in rows:
-        _describe_task(row)
+        row["gone"] = row["status"] == "done" and _can_requeue(row)
+    # «Заменён» — по исчезнувшим, одной пачкой запросов: по запросу-другому на
+    # каждую из 50 строк, да ещё каждый со своим соединением, — на каждый опрос.
+    moved = library.replaced_by_many([row["result_path"] for row in rows if row["gone"]])
+    for row in rows:
+        row["replaced"] = row["gone"] and moved.get(row["result_path"]) is not None
     return rows
 
 
@@ -3742,9 +3747,7 @@ def health(credentials: HTTPAuthorizationCredentials = Security(security)):
             if db_status == "ok"
             else []
         ),
-        "plays_logged": (
-            db.db_query("SELECT COUNT(*) AS n FROM plays")[0]["n"] if db_status == "ok" else 0
-        ),
+        "plays_logged": db.plays_logged() if db_status == "ok" else 0,
     }
 
     if not healthy:

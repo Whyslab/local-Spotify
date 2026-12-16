@@ -642,6 +642,25 @@ def ytdlp_base() -> list[str]:
     return command
 
 
+# Последний ответ check_dependencies и то, по чему он получен: /health зовёт его
+# раз в три секунды, а shutil.which обходит весь PATH по каждому имени.
+_DEPS_CACHE: tuple[tuple, tuple, dict[str, str]] | None = None
+
+
+def _stat_key(path: str) -> tuple | None:
+    try:
+        st = os.stat(path or ".")
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_mode, st.st_ino)
+
+
+def _path_stamp() -> tuple:
+    """PATH и состояние каждой его папки: файл появился или исчез — mtime папки."""
+    path = os.environ.get("PATH", "")
+    return (path, *(_stat_key(folder) for folder in path.split(os.pathsep)))
+
+
 def check_dependencies() -> dict[str, str]:
     """Report the external programs yt-dlp relies on that are missing from PATH.
 
@@ -649,11 +668,34 @@ def check_dependencies() -> dict[str, str]:
     without them every task fails in post-processing. Deno is the JavaScript
     runtime yt-dlp uses by default to solve YouTube's player challenges;
     without it some videos still download, others lose formats or fail.
+
+    Ответ помнится, пока не изменились PATH, его папки и найденные файлы
+    (заменён, лишён права на запуск): программу поставили или убрали —
+    следующий вызов видит это сразу, без перезапуска службы.
     """
-    return {
-        "ffmpeg": "ok" if shutil.which("ffmpeg") and shutil.which("ffprobe") else "missing",
-        "js_runtime": "ok" if shutil.which("deno") else "missing",
+    global _DEPS_CACHE
+    stamp = _path_stamp()
+    cached = _DEPS_CACHE
+    if cached and cached[0] == stamp and all(_stat_key(p) == k for p, k in cached[1]):
+        return dict(cached[2])
+    names = ("ffmpeg", "ffprobe", "deno")
+    found = {name: shutil.which(name) for name in names}
+    result = {
+        "ffmpeg": "ok" if found["ffmpeg"] and found["ffprobe"] else "missing",
+        "js_runtime": "ok" if found["deno"] else "missing",
     }
+    # За чем следить: за найденным и за любым файлом с этим именем в PATH — и
+    # за неисполняемым тоже: chmod +x не меняет mtime папки, а ответ меняет.
+    watched = {
+        p
+        for folder in os.environ.get("PATH", "").split(os.pathsep)
+        for name in names
+        if os.path.lexists(p := os.path.join(folder or ".", name))
+    } | {p for p in found.values() if p}
+    seen = tuple((p, _stat_key(p)) for p in sorted(watched))
+    # Найденный путь, которого нет на диске, ничем не подтвердить — не помним.
+    _DEPS_CACHE = (stamp, seen, result) if all(_stat_key(p) for p in found.values() if p) else None
+    return dict(result)
 
 
 def log_missing_dependencies() -> None:

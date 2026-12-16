@@ -459,12 +459,33 @@ def delete(name: str) -> dict:
     return {"deleted": name, "trash": str(destination)}
 
 
+# Строка списка по файлу: (отпечаток файла, строка). /health опрашивается раз в
+# три секунды, и без этого каждый опрос читал и хешировал каждую .m3u заново.
+_LISTING_CACHE: dict[str, tuple[tuple, dict]] = {}
+# Отпечаток, снятый раньше чем за это время до «сейчас», доверия не заслуживает:
+# правка в ту же долю секунды при том же размере оставила бы тот же mtime
+# (грубые часы файловой системы). Такую строку читаем заново, пока файл не «остынет».
+_RACY_NS = 2_000_000_000
+
+
+def _stamp(st: os.stat_result) -> tuple:
+    # inode меняется при замене файла (так пишет сама служба), ctime — при любой
+    # правке, даже с возвращённым mtime.
+    return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+
+
 def listing() -> list[dict]:
-    """Every playlist in the library root, with its size and revision."""
+    """Every playlist in the library root, with its size and revision.
+
+    Файл, не менявшийся с прошлого вызова (тот же mtime, размер, inode и ctime),
+    не читается: строка берётся из памяти. Любая правка — службой или руками —
+    меняет отпечаток, и файл читается заново.
+    """
     root = config.LIBRARY
     if not root.exists():
         return []
     out = []
+    seen = set()
     for path in sorted(root.glob(f"*{SUFFIX}")):
         # Только то, что можно открыть по имени: скрытый «.sync-conflict.m3u»
         # или имя длиннее 120 знаков иначе попадали в список, а любое действие
@@ -474,21 +495,39 @@ def listing() -> list[dict]:
                 continue
         except HTTPException:
             continue
+        key = str(path)
         try:
-            paths = parse(path.read_text(encoding="utf-8"))
+            stamp = _stamp(path.stat())
+        except OSError:
+            continue
+        seen.add(key)
+        cached = _LISTING_CACHE.get(key)
+        if cached and cached[0] == stamp:
+            out.append(dict(cached[1]))
+            continue
+        try:
+            # Одно чтение: и дорожки, и ревизия — из одних и тех же байтов
+            # (раньше файл читался дважды, и между чтениями его могли поменять).
+            raw = path.read_bytes()
+            paths = parse(raw.decode("utf-8"))
         except (OSError, UnicodeDecodeError) as exc:
             # Одна .m3u не в UTF-8 (скопированная откуда-то в cp1251) не должна
             # ронять список подборок и /health вместе с ним.
             logger.warning("Playlist file %s skipped: %s", path.name, exc)
             continue
-        out.append(
-            {
-                "name": path.stem,
-                "tracks": len(paths),
-                # Первый трек — для обложки подборки без своей картинки.
-                "first": paths[0] if paths else None,
-                "revision": revision_of(path),
-                "updated_at": int(path.stat().st_mtime),
-            }
-        )
+        entry = {
+            "name": path.stem,
+            "tracks": len(paths),
+            # Первый трек — для обложки подборки без своей картинки.
+            "first": paths[0] if paths else None,
+            "revision": hashlib.sha256(raw).hexdigest()[:16],
+            "updated_at": int(stamp[0] // 1_000_000_000),
+        }
+        if time.time_ns() - stamp[0] > _RACY_NS:
+            _LISTING_CACHE[key] = (stamp, entry)
+        else:
+            _LISTING_CACHE.pop(key, None)
+        out.append(dict(entry))
+    for gone in set(_LISTING_CACHE) - seen:
+        _LISTING_CACHE.pop(gone, None)
     return out

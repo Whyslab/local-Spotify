@@ -176,6 +176,50 @@ def replaced_by(rel_path: str) -> str | None:
     return None
 
 
+def replaced_by_many(rel_paths: list[str]) -> dict[str, str | None]:
+    """``replaced_by`` для списка путей — двумя запросами, а не двумя на каждый.
+
+    /api/tasks зовёт его для «исчезнувших» треков из 50 строк. Первый шаг цепочки
+    берётся пачкой; если он указывает на существующий файл — это ответ, а
+    длинная цепочка (замена заменённого) разбирается тем же ``replaced_by``.
+    """
+    from . import db
+
+    wanted = list(dict.fromkeys(rel_paths))
+    if not wanted:
+        return {}
+    marks = ",".join("?" * len(wanted))
+    first: dict[str, str] = {}
+    try:
+        # Порядок и приоритет те же, что у replaced_by: сначала swaps, потом задачи.
+        for row in db.db_query(
+            f"SELECT old_path, new_path FROM swaps WHERE old_path IN ({marks}) ORDER BY rowid",
+            tuple(wanted),
+        ):
+            first.setdefault(row["old_path"], row["new_path"])
+        for row in db.db_query(
+            f"SELECT replace_of, result_path FROM tasks WHERE replace_of IN ({marks})"
+            " AND status = 'done' AND result_path IS NOT NULL ORDER BY id DESC",
+            tuple(wanted),
+        ):
+            first.setdefault(row["replace_of"], row["result_path"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Replacements not looked up: %s", exc)
+        return dict.fromkeys(wanted)
+    out: dict[str, str | None] = {}
+    for path in wanted:
+        step = first.get(path)
+        if step is None:
+            out[path] = None
+            continue
+        try:
+            library_track(step)
+            out[path] = step
+        except HTTPException:
+            out[path] = replaced_by(path)
+    return out
+
+
 def library_relative(rel_path: str) -> str:
     """The canonical library-relative form of ``rel_path``, as the index keys it.
 

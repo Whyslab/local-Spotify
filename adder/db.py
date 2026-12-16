@@ -5,7 +5,9 @@ of short statements per track, and a shared connection would have to be guarded
 across threads anyway.
 """
 
+import os
 import sqlite3
+import time
 from contextlib import suppress
 
 from . import runtime
@@ -58,6 +60,43 @@ def connect() -> sqlite3.Connection:
     # свойство соединения, а не файла — ставится на каждом.
     con.execute("PRAGMA synchronous=NORMAL")
     return con
+
+
+# Число прослушиваний для /health, который страница опрашивает раз в три секунды:
+# COUNT(*) по журналу на 400 дней каждый раз — лишняя работа. Ответ помнится,
+# пока файл базы и его WAL не изменились (любая запись — службой или руками —
+# меняет mtime или размер одного из них).
+_PLAYS_CACHE: tuple[tuple, int] | None = None
+# Отпечаток моложе этого не доверяем: запись в ту же долю секунды при том же
+# размере оставила бы тот же mtime (грубые часы файловой системы).
+_RACY_NS = 2_000_000_000
+
+
+def _db_stamp() -> tuple:
+    stamp: list = [str(runtime.DB_PATH)]
+    for suffix in ("", "-wal"):
+        try:
+            st = os.stat(f"{runtime.DB_PATH}{suffix}")
+        except OSError:
+            stamp.append(None)
+        else:
+            stamp.append((st.st_mtime_ns, st.st_size, st.st_ino))
+    return tuple(stamp)
+
+
+def plays_logged() -> int:
+    """COUNT(*) FROM plays, пересчитанный только после изменения базы."""
+    global _PLAYS_CACHE
+    # Отпечаток — до запроса: запись посреди запроса даст отпечаток старше
+    # ответа, и следующий вызов пересчитает, а не поверит устаревшему.
+    stamp = _db_stamp()
+    cached = _PLAYS_CACHE
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    count = db_query("SELECT COUNT(*) AS n FROM plays")[0]["n"]
+    newest = max((part[0] for part in stamp[1:] if part), default=0)
+    _PLAYS_CACHE = (stamp, count) if time.time_ns() - newest > _RACY_NS else None
+    return count
 
 
 def db_exec(sql: str, params=()):
