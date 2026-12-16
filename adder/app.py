@@ -2951,9 +2951,8 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
 
 def _cloud_lookup(meta: dict[str, dict]):
     """Облако звучания трека (adder/sonic.py) — для смены звучания в колоде
-    после пропусков подряд. Пространство грузится здесь, до замка колод
-    (deck.take держит его на всех колодах, а холодная сборка — секунды).
-    Сбой не роняет выдачу: без облаков колода просто не меняет звучание."""
+    после пропусков подряд. Сбой не роняет выдачу: без облаков колода просто
+    не меняет звучание."""
     try:
         space = sonic.load_space(list(meta.values()))
     except Exception:
@@ -3049,15 +3048,16 @@ class FeedbackRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     kind: Literal["removed"]
     mode: str = Field(default="", max_length=20)
-    # Колода, из которой трек стоял в очереди: убранный уезжает в её конец.
+    # Колода, из которой трек стоял в очереди; пусто — не обычное перемешивание.
     deck: str = Field(default="", max_length=1100)
 
 
 @app.post("/api/feedback")
 def feedback(req: FeedbackRequest, authenticated: bool = Depends(verify_token)):
-    """Убрали из очереди — штраф треку (adder/taste.py) и место в конце круга колоды."""
+    """Убрали из очереди — штраф треку (adder/taste.py), а при обычном
+    перемешивании — ещё и место в конце круга всех колод, где он есть."""
     taste.record_removed(req.path, req.mode)
-    moved = deck.removed(req.path, req.deck) if req.deck else False
+    moved = bool(req.deck and deck.removed(req.path))
     logger.info(
         "Убран из очереди (%s): %s",
         req.mode or "?",

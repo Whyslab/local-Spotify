@@ -1,6 +1,7 @@
 """Колода обычного перемешивания (adder/deck.py, /api/deck/*, разбор 19.11.2026)."""
 
 import random
+import threading
 import time
 
 import pytest
@@ -440,8 +441,10 @@ def test_a_play_writes_only_the_decks_it_changes(client):
     (config.LIBRARY / "Мой.m3u").write_text(ROWS[0]["path"] + "\n", encoding="utf-8")
     first = take(client)
     take(client, playlist="Мой")
-    # Трек не из «Моего»: подборку не трогаем.
-    path = next(p for p in first["order"] if p != ROWS[0]["path"])
+    # Трек не из «Моего» и не подмешанный к нему (library_mix): подборку не трогаем.
+    own = {ROWS[0]["path"], *deck._load(deck.playlist_key("Мой"))["extra"]}
+    assert len(own) > 1
+    path = next(p for p in first["order"] if p not in own)
     assert deck.heard(
         path,
         started=time.time() - 170,
@@ -493,19 +496,11 @@ def test_a_replaced_track_keeps_its_place_and_heard_mark(client):
     assert new not in take(client)["order"]
 
 
-def test_an_early_skip_moves_a_track_only_in_its_own_deck(client):
-    (config.LIBRARY / "Мой.m3u").write_text(
-        "\n".join(r["path"] for r in ROWS[:20]) + "\n", encoding="utf-8"
-    )
-    playlist = take(client, playlist="Мой")
-    library_order = take(client)["order"]
-    path = playlist["order"][0]
-    play(client, path, deck_tag={"key": playlist["key"], "round": 1}, skipped=True)
-    assert take(client)["order"] == library_order
-    # Пропуск без колоды (альбом по порядку) — тоже ничего не двигает.
-    play(client, library_order[0], skipped=True)
-    assert take(client)["order"] == library_order
-    assert take(client, playlist="Мой")["order"][0] != path
+def test_a_skip_outside_a_deck_moves_nothing(client):
+    """Альбом по порядку, умное, радио: пропуск — не про обычное перемешивание."""
+    order = take(client)["order"]
+    play(client, order[0], skipped=True)
+    assert take(client)["order"] == order
 
 
 def test_a_new_track_does_not_open_the_next_round(client):
@@ -984,3 +979,309 @@ def test_a_queue_shuffle_hears_about_the_new_sound_through_the_api(client, monke
     for path in first["order"][:3]:
         play(client, path, deck_tag=tag, skipped=True)
     assert take(client, device="phone", paths=queue)["steered"] is True
+
+
+# ---------------------------------------------------------------------------
+# Тяжёлое — вне общего замка (ревью 14.12.2026, №17; журнал: выдача 5,4 с)
+#
+# Что должно держаться:
+# 1. Пока выдача подбирает похожее, загружает звучание или собирает круг,
+#    прослушивание, «убрал» и выдача другой колоды её не ждут.
+# 2. Пришедшее за время расчёта не теряется: сыгранное остаётся сыгранным,
+#    пропущенное — переставленным, и ответ выдачи это уже знает.
+# 3. Два устройства, спросившие разом, не получают одни и те же ближайшие
+#    треки и начинают один и тот же круг.
+# 4. Выдача кончается, сколько бы раз колоду ни тронули посреди расчёта.
+# 5. Подбор похожего из-за чужого события не считается второй раз.
+# 6. Переименованная посреди расчёта колода не возвращается под старым именем.
+
+WAIT = 5.0  # с: столько ждёт то, что ждать не должно вовсе
+
+
+def _aside(work) -> bool:
+    """Выполнить ``work`` в другом потоке, как запрос с другого устройства.
+    False — не дождались: замок держит идущая выдача."""
+    errors = []
+
+    def run():
+        try:
+            work()
+        except BaseException as exc:  # noqa: BLE001 — упавший поток не «успел»
+            errors.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(WAIT)
+    if errors:
+        raise errors[0]
+    return not thread.is_alive()
+
+
+def _during(work, pool=OUTSIDERS):
+    """Подмес, посреди которого (один раз) случается ``work``."""
+    done = []
+
+    def mix(exclude):
+        if not done:
+            done.append(None)
+            done[0] = _aside(work)
+        return [p for p in pool if p not in exclude]
+
+    return mix, done
+
+
+def test_plays_and_other_decks_do_not_wait_for_a_heavy_take():
+    first = _take()
+    played, skipped, dropped = first["order"][:3]
+
+    def others():
+        _heard(played, 1, skipped=False, seconds=170.0, key=PL)
+        _heard(skipped, 1, key=PL)
+        deck.removed(dropped)
+        _steer_take()
+
+    mix, in_time = _during(others)
+    after = _take(mix=mix)
+    assert in_time == [True]
+    assert played not in after["order"]
+
+
+def test_a_skip_that_arrives_during_a_take_is_not_lost():
+    first = _take()
+    played, skipped = first["order"][:2]
+
+    def events():
+        _heard(played, 1, skipped=False, seconds=170.0, key=PL)
+        _heard(skipped, 1, key=PL)
+
+    mix, in_time = _during(events)
+    after = _take(mix=mix)
+    assert in_time == [True]
+    state = deck._load(PL)
+    assert state["heard"] == [played]
+    assert state["moved"] == [skipped] == after["moved"]
+    own = [p for p in after["order"] if p in MEMBERS]
+    assert played not in own and after["left"] == len(MEMBERS) - 1
+    assert own.index(skipped) >= len(own) // 2 - 1
+    # И подмес, ради которого считали, — в ответе и в колоде.
+    assert after["extra"] and state["extra"]
+
+
+def test_two_devices_asking_at_once_do_not_get_the_same_tracks():
+    """И колоды ещё нет: оба собирают круг, остаётся один."""
+    answers = {}
+
+    def phone():
+        answers["phone"] = deck.take(PL, MEMBERS, META, "phone", rng=random.Random(2))
+
+    mix, in_time = _during(phone)
+    laptop = _take(mix=mix)
+    assert in_time == [True]
+    own = [p for p in laptop["order"] if p in MEMBERS]
+    assert not set(own[: deck.LEASE_SIZE]) & set(answers["phone"]["order"][: deck.LEASE_SIZE])
+    assert laptop["round"] == answers["phone"]["round"] == 1
+    # Один круг на двоих: порядок ноутбука — тот же, без брони телефона.
+    held = set(answers["phone"]["order"][: deck.LEASE_SIZE])
+    assert own == [p for p in answers["phone"]["order"] if p not in held]
+
+
+def test_mixed_tracks_are_not_handed_to_two_devices_either():
+    """Подмешанное из фонотеки бронируется вместе с треками колоды, между
+    которыми стоит: раньше оба устройства играли одно и то же пятым треком."""
+    head = deck.LEASE_SIZE + deck.LEASE_SIZE // (deck.MIX_EVERY - 1)
+    laptop = _take(mix=_mixer(OUTSIDERS, []))
+    phone = deck.take(PL, MEMBERS, META, "phone", mix=_mixer(OUTSIDERS, []))
+    near = set(laptop["order"][:head])
+    assert near & set(OUTSIDERS)
+    assert not near & set(phone["order"][:head])
+    assert phone["extra"]
+    # Своя бронь себе не мешает: сверка отдаёт то же.
+    assert _take(mix=_mixer(OUTSIDERS, []))["order"][:head] == laptop["order"][:head]
+
+
+def test_a_take_ends_even_if_the_deck_is_touched_every_time(monkeypatch):
+    """Колоду трогают при каждом расчёте: последний идёт под замком, и ничего
+    из сыгранного за это время не теряется."""
+    order = _take()["order"]
+    real, played, waited = deck._sync, [], []
+
+    def sync(state, members, rng):
+        if threading.current_thread() is threading.main_thread() and not (
+            waited and not waited[-1]
+        ):
+            path = order[len(waited)]
+            thread = threading.Thread(
+                target=_heard,
+                args=(path, 1),
+                kwargs={"skipped": False, "seconds": 170.0, "key": PL},
+            )
+            thread.start()
+            # Под замком ждать нечего, а занятая машина не должна ронять тест.
+            thread.join(WAIT if len(waited) < deck.TRIES else 0.5)
+            waited.append(not thread.is_alive())
+            played.append((path, thread))
+        return real(state, members, rng)
+
+    monkeypatch.setattr(deck, "_sync", sync)
+    answer = _take()
+    for _, thread in played:
+        thread.join(WAIT)
+    # TRIES расчётов без замка и последний под ним — его событие ждёт.
+    assert waited == [True] * deck.TRIES + [False]
+    assert [p for p in order if p not in answer["order"]] == order[: deck.TRIES]
+    assert deck._load(PL)["heard"] == [path for path, _ in played]
+
+
+def test_the_mix_is_not_chosen_again_because_of_a_play():
+    first = _take()
+    calls = []
+
+    def mix(exclude):
+        calls.append(1)
+        _aside(lambda: _heard(first["order"][len(calls)], 1, key=PL))
+        return list(OUTSIDERS)
+
+    assert _take(mix=mix)["extra"]
+    assert len(calls) == 1
+
+
+def test_a_play_during_a_reshuffle_is_not_lost(monkeypatch):
+    first = _take()
+    played, in_time = first["order"][0], []
+    real = deck.build
+
+    def build(*args, **kwargs):
+        if not in_time:
+            in_time.append(None)
+            in_time[0] = _aside(
+                lambda: _heard(played, 1, skipped=False, seconds=170.0, key=PL),
+            )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(deck, "build", build)
+    after = deck.reshuffle(PL, MEMBERS, META, "laptop", rng=random.Random(2))
+    assert in_time == [True]
+    assert deck._load(PL)["heard"] == [played]
+    assert sorted(after["order"]) == sorted(set(MEMBERS) - {played})
+
+
+def test_a_deck_renamed_during_a_take_does_not_come_back_under_the_old_name():
+    _take()
+    mix, in_time = _during(lambda: deck.rename_playlist("Мой", "Новый"))
+    answer = _take(mix=mix)
+    assert in_time == [True]
+    assert sorted(p for p in answer["order"] if p in MEMBERS) == sorted(MEMBERS)
+    assert [r["key"] for r in db.db_query("SELECT key FROM decks")] == [deck.playlist_key("Новый")]
+
+
+def test_a_play_does_not_wait_for_the_sound_space(client, monkeypatch):
+    """Через службу: пространство звучания собирается впервые, а /api/plays
+    с другого устройства отвечает."""
+    from adder import app as app_module
+
+    (config.LIBRARY / "Мой.m3u").write_text("\n".join(MEMBERS) + "\n", encoding="utf-8")
+    client.put("/api/settings", json={"library_mix": False})
+    first = take(client, playlist="Мой")
+    client.put("/api/settings", json={"library_mix": True})
+    path, in_time = first["order"][0], []
+
+    def slow_space(rows):
+        if not in_time:
+            in_time.append(None)
+            in_time[0] = _aside(
+                lambda: play(client, path, deck_tag={"key": first["key"], "round": 1})
+            )
+        return None
+
+    monkeypatch.setattr(app_module.sonic, "load_space", slow_space)
+    after = take(client, playlist="Мой")
+    assert in_time == [True]
+    assert path not in after["order"]
+
+
+# ---------------------------------------------------------------------------
+# «Убрал» и ранний пропуск — во всех колодах, где трек есть (одобрено 14.12.2026)
+#
+# Что должно держаться:
+# 1. Раз за круг — трек во второй половине остатка каждой такой колоды и в её
+#    ``moved``; сыгранное и состав колоды не меняются. Второй раз — «сыгран».
+# 2. Колоды без этого трека и те, где он уже сыгран, не меняются вовсе.
+# 3. Пропущенное до начала круга (дошло без сети позже) этот круг не трогает.
+# 4. Серию «три подряд» считает только своя колода.
+
+OTHER = "playlist:Другая"
+
+
+def _skip(path):
+    _heard(path, 1, key=PL)
+
+
+@pytest.mark.parametrize("push", [_skip, deck.removed], ids=["пропуск", "убрал"])
+def test_a_skip_or_removal_moves_the_track_in_every_deck_that_has_it(push):
+    _take()
+    for key, members in ((OTHER, MEMBERS[:30]), ("playlist:Без него", MEMBERS[1:])):
+        deck.take(key, members, META, "laptop", rng=random.Random(5))
+    deck.take(deck.LIBRARY_KEY, list(META), META, "laptop", rng=random.Random(6))
+    path = MEMBERS[0]
+    holders = (PL, OTHER, deck.LIBRARY_KEY)
+    for key in holders:  # первым в каждой: сдвиг виден
+        state = deck._load(key)
+        state["order"].remove(path)
+        state["order"].insert(0, path)
+        deck._save(key, state)
+    before = {key: deck._load(key) for key in holders}
+    untouched = deck._stored("playlist:Без него")
+
+    push(path)
+    for key in holders:
+        state = deck._load(key)
+        assert state["moved"] == [path] and state["heard"] == [], key
+        assert sorted(state["order"]) == sorted(before[key]["order"])
+        assert state["order"].index(path) >= (len(state["order"]) - 1) // 2, key
+    assert deck._stored("playlist:Без него") == untouched
+
+    push(path)
+    assert all(deck._load(key)["heard"] == [path] for key in holders)
+    stored = [deck._stored(key) for key in holders]
+    push(path)  # уже сыгран — больше ничего
+    assert [deck._stored(key) for key in holders[1:]] == stored[1:]
+
+
+def test_a_late_skip_does_not_touch_a_round_that_began_after_it():
+    _take()
+    deck.take(OTHER, MEMBERS, META, "laptop", rng=random.Random(5))
+    stored = deck._stored(OTHER)
+    deck.heard(
+        MEMBERS[0],
+        started=time.time() - 3600,
+        played_seconds=4.0,
+        skipped=True,
+        source_key=PL,
+        source_round=1,
+    )
+    assert deck._load(PL)["moved"] == [MEMBERS[0]]
+    assert deck._stored(OTHER) == stored
+
+
+def test_the_skip_streak_belongs_to_one_deck():
+    _take()
+    deck.take(OTHER, MEMBERS, META, "laptop", rng=random.Random(5))
+    for path in MEMBERS[:3]:
+        _skip(path)
+    assert deck.wants_steer(PL) is True
+    assert deck.wants_steer(OTHER) is False
+    assert sorted(deck._load(OTHER)["moved"]) == sorted(MEMBERS[:3])
+
+
+def test_a_removal_reaches_every_deck_through_the_api(client):
+    (config.LIBRARY / "Мой.m3u").write_text("\n".join(MEMBERS) + "\n", encoding="utf-8")
+    key = take(client, playlist="Мой")["key"]
+    path = next(p for p in take(client)["order"] if p in MEMBERS)
+    r = client.post("/api/feedback", json={"path": path, "kind": "removed", "deck": key})
+    assert r.json()["deck_moved"] is True
+    assert take(client)["moved"] == take(client, playlist="Мой")["moved"] == [path]
+    # Из умной очереди или радио (без колоды) — только штраф.
+    other = next(p for p in MEMBERS if p != path)
+    r = client.post("/api/feedback", json={"path": other, "kind": "removed", "mode": "smart"})
+    assert r.json()["deck_moved"] is False
+    assert take(client)["moved"] == [path]

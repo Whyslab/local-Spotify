@@ -13,8 +13,12 @@
   позже со своим heard_at и засчитывается тогда же. Любое прослушивание трека
   (из колоды, из другой подборки, включённое руками) отмечает его во всех
   колодах, где он есть, — решение владельца 19.11.2026.
-* Пропуск в первые 30 с — не «сыграно»: трек уезжает во вторую половину
-  оставшейся части. Второй ранний пропуск за круг — уже сыгран.
+* Пропуск в первые 30 с и «убрал из очереди» — не «сыграно»: трек уезжает во
+  вторую половину оставшейся части. Второй раз за круг — уже сыгран. Как и
+  прослушивание, это касается всех колод, где трек есть (одобрено 14.12.2026;
+  раньше — только своей, и пропущенное в подборке могло тут же сыграть из
+  фонотеки), но только при обычном перемешивании: пропуск в альбоме по
+  порядку, в умном и в радио колод не трогает.
 * Два устройства сразу берут из одной колоды. Чтобы они не играли одно и то же,
   первые ``LEASE_SIZE`` выданных устройству треков на время брони не выдаются
   другим. Бронь — в памяти: перезапуск службы её снимает, а колода остаётся.
@@ -51,6 +55,7 @@ import random
 import threading
 import time
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from . import db, djorder
@@ -111,6 +116,13 @@ STEER_SEARCH = 150  # где их искать: в начале остатка �
 # Подбор ничего не дал — следующая попытка не раньше.
 MIX_DRY_SECONDS = 3600
 
+# Сколько раз считать выдачу вне замка, если колоду за это время меняли;
+# дальше — под замком: выдача должна кончиться, как бы часто ни приходили
+# прослушивания.
+TRIES = 3
+
+# Один на все колоды. Под ним — только прочесть, сверить и записать: его же
+# ждут прослушивания и «убрал» (см. _settle).
 _LOCK = threading.RLock()
 # key → device → (до какого времени, какие пути)
 _LEASES: dict[str, dict[str, tuple[float, frozenset[str]]]] = {}
@@ -334,12 +346,21 @@ def _dj_order(
 # Хранение
 
 
-def _load(key: str) -> dict | None:
+def _stored(key: str) -> str | None:
+    """Колода, как она лежит в базе, — по этой строке видно, меняли ли её."""
     rows = db.db_query("SELECT state FROM decks WHERE key = ?", (key,))
-    if not rows:
+    return rows[0]["state"] if rows else None
+
+
+def _load(key: str) -> dict | None:
+    return _parse(key, _stored(key))
+
+
+def _parse(key: str, stored: str | None) -> dict | None:
+    if stored is None:
         return None
     try:
-        state = json.loads(rows[0]["state"])
+        state = json.loads(stored)
     except (TypeError, ValueError):
         logger.warning("Deck %s: broken state, starting over", key, extra={"task_id": "deck"})
         return None
@@ -352,6 +373,38 @@ def _save(key: str, state: dict) -> None:
         "ON CONFLICT(key) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
         (key, json.dumps(state, ensure_ascii=False), time.time()),
     )
+
+
+def _settle[Plan, Answer](
+    key: str,
+    plan: Callable[[dict | None], tuple[dict | None, bool, Plan]],
+    finish: Callable[[Plan], Answer],
+) -> Answer:
+    """Посчитать колоду вне замка и записать, если её за это время не тронули.
+
+    ``plan`` получает прочитанное состояние и отдаёт новое, «поменялось ли» и
+    своё для ``finish``; он может быть долгим (сборка круга, подбор похожего,
+    первая загрузка звучания — до секунд) и зовётся заново, если пришло
+    прослушивание, пропуск или чужая выдача: иначе запись стёрла бы их.
+    ``finish`` — под замком, сразу после записи: брони двух устройств
+    раздаются по очереди. Раньше весь расчёт шёл под замком, и прослушивания
+    со всех устройств ждали его (журнал 14.12.2026: выдача 5,4 с)."""
+    for left in range(TRIES, -1, -1):
+        held: AbstractContextManager[Any] = nullcontext() if left else _LOCK
+        with held:
+            before = _stored(key)
+            state, changed, rest = plan(_parse(key, before))
+            with _LOCK:
+                now = _stored(key)
+                # Колоду тем временем переименовали или убрали: ответ годен, а
+                # запись вернула бы её под старым именем.
+                gone = now is None and before is not None
+                if now != before and not gone:
+                    continue
+                if changed and state is not None and not gone:
+                    _save(key, state)
+                return finish(rest)
+    raise AssertionError("unreachable: the last try holds the lock")
 
 
 def _fresh(
@@ -443,8 +496,7 @@ def _extras(state: dict, members: list[str], meta: Meta, mix: Mix) -> list[str]:
         except Exception:  # noqa: BLE001 — подмес — дополнение, колода важнее
             logger.exception("Deck: library mix failed", extra={"task_id": "deck"})
             more = []
-        # Ничего нового — не спрашивать на каждой выдаче (подбор не дешёвый
-        # и идёт под общей блокировкой колод).
+        # Ничего нового — не спрашивать на каждой выдаче: подбор не дешёвый.
         state["mix_dry_at"] = now if not [p for p in more if p not in extra] else 0
         for p in more:
             if p in meta and p not in have and p not in extra:
@@ -623,8 +675,8 @@ def _steer(state: dict, meta: Meta, cloud: Cloud, wanted: set[str] | None = None
 
 
 def wants_steer(key: str) -> bool:
-    """Ждёт ли колода смены звучания — служба тогда заранее, вне замка колод,
-    загружает пространство звучания (его сборка — секунды)."""
+    """Ждёт ли колода смены звучания — только тогда служба загружает
+    пространство звучания (его сборка — секунды)."""
     with _LOCK:
         state = _load(key)
         return bool(state and state.get("steer"))
@@ -674,17 +726,28 @@ def take(
     now = time.time() if now is None else now
     rng = rng or random.Random()
     members = list(dict.fromkeys(members))
-    with _LOCK:
-        state = _load(key)
-        changed = False
+    wanted = set(only) if only is not None else None
+    mixed: dict[frozenset[str], list[str]] = {}
+
+    def mix_once(exclude: set[str]) -> list[str]:
+        # Колоду тронули посреди расчёта — он пойдёт заново, а подбор похожего
+        # (самая долгая часть) от прослушивания не меняется.
+        assert mix is not None
+        asked = frozenset(exclude)
+        if asked not in mixed:
+            mixed[asked] = mix(exclude)
+        return mixed[asked]
+
+    def plan(state: dict | None) -> tuple[dict, bool, tuple[dict, list[str], list[str], bool]]:
         if state is None:
-            state = _fresh(1, members, meta, rng, (), now, weight)
+            own = members
+            state = _fresh(1, own, meta, rng, (), now, weight)
             changed = True
         else:
-            members = _members_for(key, state, members)
-            changed = _sync(state, members, rng)
+            own = _members_for(key, state, members)
+            changed = _sync(state, own, rng)
         if state["order"] and not _remaining(state):
-            state = _roll(state, members, meta, rng, now, weight)
+            state = _roll(state, own, meta, rng, now, weight)
             changed = True
         elif only is None and _only_dregs_left(state, weight):
             logger.info(
@@ -694,9 +757,8 @@ def take(
                 len(_remaining(state)),
                 extra={"task_id": "deck"},
             )
-            state = _roll(state, members, meta, rng, now, weight)
+            state = _roll(state, own, meta, rng, now, weight)
             changed = True
-        wanted = set(only) if only is not None else None
         steered = False
         if cloud is not None and state.get("steer"):
             # Пропущено подряд — дальше другое звучание. Облака трека
@@ -708,23 +770,21 @@ def take(
             steered = _steer(state, meta, cloud, wanted)
             changed = True
         remaining = _remaining(state)
-        if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and members:
+        if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and own:
             tail = (state["heard"] + remaining)[-junction_size(len(state["order"])) :]
-            state["next"] = build(members, meta, rng, tail, weight)
+            state["next"] = build(own, meta, rng, tail, weight)
             changed = True
         extras: list[str] = []
-        if mix is not None and wanted is None and members:
+        if mix is not None and wanted is None and own:
+            before = (len(state.get("extra", [])), state.get("mix_dry_at", 0))
+            extras = _extras(state, own, meta, mix_once)
+            changed = changed or before != (len(state["extra"]), state.get("mix_dry_at", 0))
+        return state, changed, (state, remaining, extras, steered)
 
-            def mark() -> tuple:
-                return (len(state.get("extra", [])), state.get("mix_dry_at", 0))
-
-            before = mark()
-            extras = _extras(state, members, meta, mix)
-            changed = changed or before != mark()
-        if changed:
-            _save(key, state)
-
+    def finish(planned: tuple[dict, list[str], list[str], bool]) -> dict[str, Any]:
+        state, remaining, extras, steered = planned
         busy = _leased_by_others(key, device, now)
+        extras = [p for p in extras if p not in busy]
         order = [p for p in remaining if p not in busy and (wanted is None or p in wanted)]
         if not order:
             # Всё несыгранное забронировано другим устройством: лучше повтор,
@@ -741,9 +801,11 @@ def take(
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next"):
             nxt = [p for p in state["next"] if wanted is None or p in wanted][:NEXT_SHOWN]
         if device:
+            # Подмешанное между ними — тоже: иначе оба устройства сыграли бы его.
+            near = order[:LEASE_SIZE]
             _LEASES.setdefault(key, {})[device] = (
                 now + LEASE_SECONDS,
-                frozenset(order[:LEASE_SIZE]),
+                frozenset(near + extras[: len(near) // (MIX_EVERY - 1)]),
             )
         if extras:
             order = _interleave(order, extras)
@@ -768,6 +830,8 @@ def take(
             "steered": steered,
         }
 
+    return _settle(key, plan, finish)
+
 
 def reshuffle(
     key: str,
@@ -787,24 +851,29 @@ def reshuffle(
     now = time.time() if now is None else now
     rng = rng or random.Random()
     members = list(dict.fromkeys(members))
-    with _LOCK:
-        state = _load(key)
-        if state is not None:
-            members = _members_for(key, state, members)
-            _sync(state, members, rng)
-            if only is None and _fresh_on_reshuffle(state):
-                # Новый круг — собранный заранее, если он есть: его начало,
-                # может быть, уже играет другое устройство. Хвост старого (там
-                # и только что слышанное) в начало нового не попадает.
-                state = _roll(state, members, meta, rng, now, weight)
-            else:
-                heard = set(state["heard"])
-                done = [p for p in state["order"] if p in heard]
-                state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
-                # Следующую колоду не трогаем: другое устройство, может быть, уже
-                # играет её начало, и его прослушивания должны начать тот же круг.
-            _save(key, state)
+
+    def plan(state: dict | None) -> tuple[dict | None, bool, None]:
+        if state is None:
+            return None, False, None
+        own = _members_for(key, state, members)
+        _sync(state, own, rng)
+        if only is None and _fresh_on_reshuffle(state):
+            # Новый круг — собранный заранее, если он есть: его начало,
+            # может быть, уже играет другое устройство. Хвост старого (там
+            # и только что слышанное) в начало нового не попадает.
+            state = _roll(state, own, meta, rng, now, weight)
+        else:
+            heard = set(state["heard"])
+            done = [p for p in state["order"] if p in heard]
+            state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
+            # Следующую колоду не трогаем: другое устройство, может быть, уже
+            # играет её начало, и его прослушивания должны начать тот же круг.
+        return state, True, None
+
+    def finish(_: None) -> None:
         _LEASES.get(key, {}).pop(device, None)
+
+    _settle(key, plan, finish)
     return take(key, members, meta, device, only, now, rng, weight, mix)
 
 
@@ -828,28 +897,26 @@ def _mark(state: dict, path: str, skipped: bool, played_seconds: float, rng: ran
     if path in state["heard"] or path not in state["order"]:
         return False
     if skipped and played_seconds < SKIP_SECONDS and path not in state["moved"]:
-        # (Сюда доходит только пропуск в этой же колоде — см. heard.)
         _push_back(state, path, rng)
         return True
     state["heard"].append(path)
     return True
 
 
-def removed(path: str, key: str, rng: random.Random | None = None) -> bool:
-    """Трек убрали из очереди этой колоды: во вторую половину остатка круга,
-    как ранний пропуск (штраф — adder/taste.py). Второй раз за круг — уже
-    «сыгран»: убирают дважды — значит, в этом круге он не нужен."""
+def removed(path: str, rng: random.Random | None = None) -> list[str]:
+    """Трек убрали из очереди обычного перемешивания: во всех колодах, где он
+    есть, — во вторую половину остатка круга, как ранний пропуск (штраф —
+    adder/taste.py). Второй раз за круг — уже «сыгран»: убирают дважды —
+    значит, в этом круге он не нужен. Возвращает ключи поменявшихся колод."""
     rng = rng or random.Random()
+    changed: list[str] = []
     with _LOCK:
-        state = _load(key)
-        if state is None or path not in state["order"] or path in state["heard"]:
-            return False
-        if path in state["moved"]:
-            state["heard"].append(path)
-        else:
-            _push_back(state, path, rng)
-        _save(key, state)
-        return True
+        for row in db.db_query("SELECT key FROM decks"):
+            state = _load(row["key"])
+            if state is not None and _mark(state, path, True, 0.0, rng):
+                _save(row["key"], state)
+                changed.append(row["key"])
+    return changed
 
 
 def heard(
@@ -908,9 +975,9 @@ def heard(
             if path not in state["order"] and not in_next:
                 continue
             early_skip = skipped and played_seconds < SKIP_SECONDS
-            if early_skip and source_key != key:
-                # «Любое прослушивание — во всех колодах» (решение 19.11.2026), а
-                # пропуск — не прослушивание: двигает трек только в своей колоде.
+            if early_skip and source_key is None:
+                # Пропуск не из колоды (альбом по порядку, умное, радио) — не
+                # про обычное перемешивание: он только в журнале и во вкусе.
                 continue
             rolled = False
             own_round = source_key == key and source_round is not None

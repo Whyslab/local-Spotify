@@ -3969,6 +3969,83 @@ def test_an_accepted_early_skip_syncs_the_deck_at_once(page):
     assert calls == {"skip": 1, "finished": 0}
 
 
+@pytest.mark.parametrize("refusal", ["429", "offline"])
+def test_a_postponed_early_skip_still_counts(page, server, refusal):
+    """Пропуск ушёл в отложенные (нет сети или 429): пока он не дошёл, сервер
+    держит трек на старом месте, и «Перемешать» начинало бы с него же; а когда
+    дошёл — трек возвращается в маршрут сразу, на новое место, а не пропадает
+    из очереди до следующей сверки (остаток разбора 12.12.2026)."""
+    from adder import db, deck
+
+    # Второй вариант теста — другой браузер: без чужой брони и с нового круга.
+    deck.forget_leases()
+    db.db_exec("DELETE FROM decks WHERE key = 'playlist:Колода3'")
+    root = server["root"]
+    folder = root / "Deck3" / "Singles"
+    folder.mkdir(parents=True, exist_ok=True)
+    first = folder / "00.opus"
+    _track(root, "Deck3/Singles/00.opus", "Deck3", "Deck3", 1, gain=None)
+    for i in range(1, 40):
+        shutil.copyfile(first, folder / f"{i:02}.opus")
+    lines = [f"Deck3/Singles/{i:02}.opus" for i in range(40)]
+    (root / "Колода3.m3u").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    library.invalidate_library_index()
+    shuffle = (
+        "(async () => { await playFromDeck(player.playlist.entries,"
+        " {kind: 'playlist', name: 'Колода3'}); return player.deck.key; })()"
+    )
+    route_now = "player.order.map(i => player.queue[i].path)"
+    waiting = "JSON.parse(localStorage.getItem('pendingPlays') || '[]').length"
+    try:
+        page.evaluate("window.__realPlayAt = playAt; playAt = async () => true; true")
+        page.evaluate("localStorage.setItem('pendingPlays', '[]'); PLAY_RETRY_MS = 600000; true")
+        page.evaluate("openPlaylist('Колода3')")
+        page.wait_for_function("player.playlist && player.playlist.entries.length === 40")
+        assert page.evaluate(shuffle) == "playlist:Колода3"
+        skipped = page.evaluate(route_now)[0]
+
+        refuse = (
+            (lambda r: r.abort())
+            if refusal == "offline"
+            else (lambda r: r.fulfill(status=429, headers={"Retry-After": "600"}, json={}))
+        )
+        page.route("**/api/plays", refuse)
+        page.evaluate(
+            "player.index = player.order[0]; player.orderAt = 0;"
+            " player.playingDeck = {key: player.deck.key, round: player.deck.round};"
+            " player.started = true; player.reported = false; reportPlay(false); true"
+        )
+        page.wait_for_function(waiting + " === 1")
+
+        # Новая сессия до доставки: не с пропущенного и без него в маршруте.
+        page.evaluate("setShuffle(false); player.queue = []; player.index = -1; true")
+        page.evaluate(shuffle)
+        route = page.evaluate(route_now)
+        assert len(route) == 39 and skipped not in route
+        # И сверка до доставки его на старое место не возвращает.
+        assert page.evaluate("syncDeck()") is True
+        assert skipped not in page.evaluate(route_now)
+
+        # Дошёл — сервер переставил, и трек снова в маршруте, во второй половине.
+        page.unroute("**/api/plays")
+        page.evaluate("flushPendingPlays()")
+        page.wait_for_function(waiting + " === 0")
+        page.wait_for_function(f"({route_now}).includes({json.dumps(skipped)})", timeout=5000)
+        route = page.evaluate(route_now)
+        assert sorted(route) == sorted(lines)
+        assert route.index(skipped) >= len(route) // 2 - 1
+    finally:
+        page.unroute("**/api/plays")
+        page.evaluate(
+            "playAt = window.__realPlayAt; clearTimeout(playRetryTimer); playRetryTimer = null;"
+            " PLAY_RETRY_MS = 60000; playRetryFailures = 0;"
+            " localStorage.setItem('pendingPlays', '[]'); setShuffle(false); true"
+        )
+        (root / "Колода3.m3u").unlink()
+        shutil.rmtree(root / "Deck3")
+        library.invalidate_library_index()
+
+
 def test_the_queue_shows_the_round_mixes_library_tracks_and_starts_a_new_round(page):
     """12.12.2026: под конец круга кнопка тасовала одни и те же треки, и было
     непонятно почему. Очередь показывает, сколько осталось в круге; при малом
