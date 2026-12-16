@@ -641,7 +641,13 @@ async function mixOpenNext(run) {
     b.src = stream.url;
     b.playbackRate = 1;
     run.playing = b.play();
-    run.playing.catch(() => {});
+    /* Отказ бывает и позже MIX_REFUSAL_MS (медленная загрузка). Узнать сразу, а не
+     * в mixDock под конец связки: до середины перехода возврат к A не слышен. */
+    run.playing.catch((e) => {
+        // Элемент так и не разрешён — открыть его при следующем нажатии заново.
+        if (e && e.name === "NotAllowedError") mixOpened.delete(b);
+        if (mix.run === run) mixCancel(e);
+    });
     await Promise.race([run.playing, new Promise(r => setTimeout(r, MIX_REFUSAL_MS))]);
 }
 

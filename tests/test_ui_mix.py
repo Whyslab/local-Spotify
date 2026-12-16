@@ -1008,12 +1008,30 @@ def test_a_late_refusal_goes_on_with_b_not_back_to_a(server, browser):
     context, page, errors, _, _ = _open(server, browser, REFUSE_B)
     try:
         page.evaluate(CATCH_JOURNAL)
-        page.evaluate("window.__refuseB = 3000")
+        page.evaluate("window.__refuseB = 9000")
         start_and_reach_the_bridge(page)
         cancel = journaled(page, "mix:cancel", timeout=25)[0]["d"]
         assert cancel["phase"] == "bridge" and cancel["aEnded"] is False, cancel
         wait(page, "player.index === 1 && !player.audio.paused", timeout=3)
         wait(page, "player.audio.currentTime > 2.5 && player.audio.currentTime < 8", timeout=4)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_refusal_before_the_middle_returns_to_a_at_once(server, browser):
+    """Отказ пришёл позже MIX_REFUSAL_MS, но до середины перехода: A всё ещё идёт в
+    такт связке, вернуться к нему можно сразу, а не обрывать под конец."""
+    context, page, errors, _, _ = _open(server, browser, REFUSE_B)
+    try:
+        page.evaluate(CATCH_JOURNAL)
+        page.evaluate("window.__refuseB = 900")
+        start_and_reach_the_bridge(page)
+        journaled(page, "mix:cancel", timeout=5)
+        assert page.evaluate("player.index === 0 && !player.audio.paused && !player.audio.ended")
+        assert page.evaluate("mix.nodes.get(player.audio).gain.gain.value > 0")
+        # Не разрешённый элемент откроется заново при следующем нажатии.
+        assert page.evaluate("mixOpened.has(spareDeck())") is False
         assert errors == []
     finally:
         context.close()
