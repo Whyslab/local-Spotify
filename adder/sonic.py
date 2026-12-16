@@ -790,32 +790,72 @@ def report(queue: list[shuffle.Track], space: Space, meta: dict[str, dict]) -> d
 # ---------------------------------------------------------------------------
 # Загрузка из базы (кэш на процесс)
 
-_CACHE: dict = {"key": None, "space": None}
+# generation растёт при forget(): сборка, начатая до него, кэш не трогает.
+_CACHE: dict = {"key": None, "space": None, "generation": 0}
 _CACHE_LOCK = threading.Lock()
 _BUILD_LOCK = threading.Lock()
 
 
-def load_space(index_rows: list[dict]) -> Space | None:
-    """Пространство звучания текущей фонотеки; пересчёт — когда меняется
-    таблица ``sonic`` или набор путей фонотеки."""
+def _space_key(index_rows: list[dict]) -> tuple:
+    """От чего зависит пространство: треки фонотеки, у которых есть звучание.
+
+    Только они: трек, чьё звучание ещё не посчитано, в пространство и не
+    попадает, а раньше каждое добавление сбрасывало его (ревью 14.12.2026)."""
     from . import db
 
-    signature = db.db_query("SELECT COUNT(*) AS n, MAX(analyzed_at) AS at FROM sonic")
-    present = {row["path"] for row in index_rows}
+    measured = {row["path"] for row in db.db_query("SELECT path FROM sonic")}
+    at = db.db_query("SELECT MAX(analyzed_at) AS at FROM sonic")[0]["at"]
     # Артист — в ключе: правка тегов меняет язык и облака артиста.
-    tags = frozenset((row["path"], row.get("artist") or "") for row in index_rows)
-    key = (signature[0]["n"], signature[0]["at"], len(present), hash(tags))
+    tags = frozenset(
+        (row["path"], row.get("artist") or "") for row in index_rows if row["path"] in measured
+    )
+    return (at, len(tags), hash(tags))
+
+
+def load_space(index_rows: list[dict]) -> Space | None:
+    """Пространство звучания текущей фонотеки.
+
+    Пересчёт — когда у трека фонотеки появилось, обновилось или пропало
+    звучание. Его никто не ждёт: пока новое считается в фоне, отдаётся прежнее
+    — без одного трека оно почти то же, а сборка стоит до секунд. Ждут только
+    самую первую сборку."""
+    key = _space_key(index_rows)
     with _CACHE_LOCK:
         if _CACHE["key"] == key:
             return _CACHE["space"]
-    # Пересборку делает один запрос: остальные ждут его и берут готовое, а не
+        previous, generation = _CACHE["space"], _CACHE["generation"]
+    if previous is not None:
+        if _BUILD_LOCK.acquire(blocking=False):
+            try:
+                threading.Thread(
+                    target=_rebuild, args=(index_rows, key, generation), daemon=True
+                ).start()
+            except RuntimeError:  # поток не завёлся — прежнее, в другой раз
+                _BUILD_LOCK.release()
+        return previous
+    # Первую сборку делает один запрос: остальные ждут его и берут готовое, а не
     # считают k-means каждый сам (главная строит шесть подборок разом).
     with _BUILD_LOCK:
-        with _CACHE_LOCK:
-            if _CACHE["key"] == key:
-                return _CACHE["space"]
-        space = _build_from_db(index_rows, present)
-        with _CACHE_LOCK:
+        return _build_and_keep(index_rows, key, generation)
+
+
+def _rebuild(index_rows: list[dict], key: tuple, generation: int) -> None:
+    """Фоновая пересборка; ``_BUILD_LOCK`` взял load_space."""
+    try:
+        _build_and_keep(index_rows, key, generation)
+    except Exception:  # noqa: BLE001 — остаётся прежнее, следующий запрос попробует снова
+        logger.exception("Звучание не пересобралось — пока прежнее")
+    finally:
+        _BUILD_LOCK.release()
+
+
+def _build_and_keep(index_rows: list[dict], key: tuple, generation: int) -> Space | None:
+    with _CACHE_LOCK:
+        if _CACHE["key"] == key:
+            return _CACHE["space"]
+    space = _build_from_db(index_rows, {row["path"] for row in index_rows})
+    with _CACHE_LOCK:
+        if _CACHE["generation"] == generation:
             _CACHE["key"] = key
             _CACHE["space"] = space
     return space
@@ -864,6 +904,7 @@ def forget() -> None:
     with _CACHE_LOCK:
         _CACHE["key"] = None
         _CACHE["space"] = None
+        _CACHE["generation"] += 1
     with _TEXTS_LOCK:
         _TEXTS.clear()
 

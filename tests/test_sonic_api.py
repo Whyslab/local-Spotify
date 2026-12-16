@@ -2,6 +2,7 @@
 подборки по настроению, статистика, расчёт звучания новых треков."""
 
 import sqlite3
+import threading
 import time
 
 import numpy as np
@@ -385,3 +386,148 @@ def test_home_moods_are_computed_once_until_the_library_changes(client, monkeypa
     client.put("/api/settings", json={"smart_engine": "classic"})
     app_module._mood_shelves([])
     assert len(calls) == 4
+
+
+# ---------------------------------------------------------------------------
+# Кэш пространства звучания (ревью 14.12.2026, №18)
+#
+# Что должно держаться:
+# 1. Трек без звучания (добавлен, убран, переименован) ничего не пересчитывает.
+# 2. Звучание появилось, обновилось, пропало или у его трека сменился артист —
+#    пространство пересчитывается, и в нём ровно треки фонотеки со звучанием.
+# 3. Пересчёта никто не ждёт: пока он идёт, отдаётся прежнее, и идёт он один.
+# 4. Сбой пересчёта оставляет прежнее, а следующий запрос пробует снова.
+# 5. Сборка, начатая до forget(), кэш не перезаписывает.
+
+
+@pytest.fixture()
+def builds(monkeypatch):
+    """Счётчик сборок пространства; базу и звучание готовит сам."""
+    db.db_init()
+    _store_sound({path for path, _ in SOUND[:-1]})
+    calls = []
+    real = sonic._build_from_db
+
+    def build(index_rows, present):
+        calls.append(len(present))
+        return real(index_rows, present)
+
+    monkeypatch.setattr(sonic, "_build_from_db", build)
+    # Замок свой: не отпущенный упавшим тестом не подвесит следующие.
+    monkeypatch.setattr(sonic, "_BUILD_LOCK", threading.Lock())
+    yield calls
+    _settled()
+
+
+def _settled() -> None:
+    """Дождаться фоновой пересборки."""
+    assert sonic._BUILD_LOCK.acquire(timeout=10)
+    sonic._BUILD_LOCK.release()
+
+
+def _measure(path: str, vector, at: str) -> None:
+    db.db_exec(
+        "INSERT OR REPLACE INTO sonic(path, sha256, version, embedding, styles, analyzed_at) "
+        "VALUES(?, 'h', 'effnet1', ?, ?, ?)",
+        (path, vector.tobytes(), np.zeros(4, np.float16).tobytes(), at),
+    )
+
+
+def test_a_track_without_sound_does_not_reset_the_space(builds):
+    space = sonic.load_space(INDEX)
+    assert space is not None and len(builds) == 1
+    new = {"path": "Новый/трек.m4a", "artist": "Новый", "title": "Песня"}
+    unmeasured = SOUND[-1][0]
+    for rows in (
+        [*INDEX, new],  # добавили
+        [r for r in INDEX if r["path"] != unmeasured],  # убрали
+        [{**r, "artist": "Другой"} if r["path"] == unmeasured else r for r in INDEX],
+    ):
+        assert sonic.load_space(rows) is space
+        _settled()
+    assert len(builds) == 1
+
+
+def test_the_space_follows_the_sound_of_the_library(builds):
+    sonic.load_space(INDEX)
+    late, vector = SOUND[-1]
+
+    def after(rows) -> set[str]:
+        sonic.load_space(rows)
+        _settled()
+        return set(sonic.load_space(rows).paths)
+
+    everyone = {path for path, _ in SOUND}
+    _measure(late, vector, "2099-01-01 00:00:00")  # звучание досчитали
+    assert after(INDEX) == everyone
+    assert len(builds) == 2
+    before = sonic.load_space(INDEX)
+    _measure(late, SOUND[0][1], "2099-01-01 00:00:01")  # трек перемерили
+    assert after(INDEX) == everyone
+    space = sonic.load_space(INDEX)
+    assert not np.allclose(space.matrix[space.index[late]], before.matrix[before.index[late]])
+    gone = INDEX[0]["path"]  # трек удалили, строка звучания ещё лежит до ночи
+    rest = [r for r in INDEX if r["path"] != gone]
+    assert after(rest) == everyone - {gone}
+    assert len(builds) == 4
+    db.db_exec("DELETE FROM sonic WHERE path = ?", (gone,))  # ночью ушла и строка
+    assert after(rest) == everyone - {gone}
+    assert len(builds) == 4
+    renamed = [{**r, "artist": "Иной"} if r is rest[0] else r for r in rest]
+    after(renamed)
+    assert len(builds) == 5
+
+
+def test_nobody_waits_for_the_space_to_be_rebuilt(builds, monkeypatch):
+    space = sonic.load_space(INDEX)
+    real, go, threads = sonic._build_from_db, threading.Event(), []
+
+    def slow(index_rows, present):
+        threads.append(threading.current_thread())
+        # Запрос, который собирает сам, ждать себя не может: тест не виснет.
+        go.wait(1 if threads[-1] is threading.main_thread() else 10)
+        return real(index_rows, present)
+
+    monkeypatch.setattr(sonic, "_build_from_db", slow)
+    _measure(*SOUND[-1], "2099-01-01 00:00:00")
+    try:
+        assert all(sonic.load_space(INDEX) is space for _ in range(3))
+    finally:
+        go.set()
+    _settled()
+    assert len(threads) == 1 and threads[0] is not threading.main_thread()
+    assert SOUND[-1][0] in sonic.load_space(INDEX)
+
+
+def test_a_failed_rebuild_keeps_the_old_space_and_is_tried_again(builds, monkeypatch):
+    space = sonic.load_space(INDEX)
+    real = sonic._build_from_db
+
+    def broken(index_rows, present):
+        raise sqlite3.OperationalError("database is locked")
+
+    _measure(*SOUND[-1], "2099-01-01 00:00:00")
+    monkeypatch.setattr(sonic, "_build_from_db", broken)
+    assert sonic.load_space(INDEX) is space
+    _settled()
+    monkeypatch.setattr(sonic, "_build_from_db", real)
+    assert sonic.load_space(INDEX) is space
+    _settled()
+    assert SOUND[-1][0] in sonic.load_space(INDEX)
+
+
+def test_a_rebuild_from_before_a_reset_does_not_fill_the_cache(builds, monkeypatch):
+    sonic.load_space(INDEX)
+    real, go = sonic._build_from_db, threading.Event()
+
+    def slow(index_rows, present):
+        go.wait(10)
+        return real(index_rows, present)
+
+    monkeypatch.setattr(sonic, "_build_from_db", slow)
+    _measure(*SOUND[-1], "2099-01-01 00:00:00")
+    sonic.load_space(INDEX)
+    sonic.forget()
+    go.set()
+    _settled()
+    assert sonic._CACHE["space"] is None and sonic._CACHE["key"] is None
