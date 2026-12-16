@@ -50,6 +50,9 @@ TRACKS = {
     # У этого A файл кончается посреди связки (на её 6-й секунде): так бывает
     # и у настоящих треков — дальше звучит только связка.
     "d": "Delta/Singles/Four.opus",
+    # Связка в этот трек с провалом посреди наложения (fake_render): плеер
+    # должен услышать его и записать в журнал.
+    "e": "Echo/Singles/Five.opus",
 }
 LEAD, MIX, TAIL = 4.0, 4.0, 8.0
 EARLY_END = 6.0  # с от начала связки, когда кончается файл трека "d"
@@ -104,6 +107,8 @@ def fake_render(job: dict) -> dict:
     t = np.linspace(0, 1, n, dtype=np.float32)[:, None]
     out_a = tail_a[int(LEAD * SR) : int(LEAD * SR) + n]
     mixed = out_a * np.cos(t * np.pi / 2) + head_b[:n] * np.sin(t * np.pi / 2)
+    if b.name == "Five.opus":
+        mixed[int(1.0 * SR) : int(3.0 * SR)] *= 0.01  # −40 дБ на две секунды
     bridge = np.concatenate([tail_a[: int(LEAD * SR)], mixed, head_b[n : n + int(TAIL * SR)]])
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ac", "2", "-ar", str(SR), "-i", "-",
@@ -839,3 +844,98 @@ def test_a_track_stuck_in_the_background_is_retried_on_the_same_element(server, 
         assert errors == []
     finally:
         context.close()
+
+
+# ---------------- Что прозвучало: замер на выходе и отметка «плохо» ----------------
+
+CATCH_JOURNAL = """
+    window.__j = [];
+    const realJournal = journal;
+    journal = (a, d = null, p = '') => { window.__j.push({ a, d, p }); return realJournal(a, d, p); };
+    true
+"""
+
+
+def journaled(page, action, timeout=15.0):
+    return wait(page, f"window.__j.filter(e => e.a === {json.dumps(action)})", timeout=timeout)
+
+
+def test_a_clean_transition_is_heard_as_clean(opened):
+    page, _, events = opened
+    page.evaluate(CATCH_JOURNAL)
+    start_and_reach_the_bridge(page)
+    wait(page, "player.index === 1", timeout=25)
+    heard = journaled(page, "mix:heard")[0]
+    assert heard["p"] == TRACKS["b"] and heard["d"]["from"] == TRACKS["a"]
+    h = heard["d"]["heard"]
+    assert heard["d"]["flags"] == [], h
+    assert abs(h["dip"]) < 3 and abs(h["step"]) < 1.5 and h["silence_ms"] == 0, h
+    assert not any(e["event"] == "mix-bad" for e in events)
+
+
+def test_a_hole_in_the_transition_is_heard_and_reported(opened):
+    page, _, events = opened
+    page.evaluate(CATCH_JOURNAL)
+    start_and_reach_the_bridge(page, "a", "e")
+    wait(page, "player.index === 1", timeout=25)
+    heard = journaled(page, "mix:heard")[0]["d"]
+    assert "dip" in heard["flags"] and heard["heard"]["dip"] > 15, heard
+    wait_event(page, events, "mix-bad", timeout=10)
+    assert "dip" in next(e for e in events if e["event"] == "mix-bad")["detail"]
+
+
+def test_b_marks_the_transition_just_heard_as_bad(opened):
+    page, _, events = opened
+    page.evaluate(CATCH_JOURNAL)
+    start_and_reach_the_bridge(page)
+    wait(page, "player.index === 1", timeout=25)
+    assert page.evaluate("soundMarkLabel()") == "Переход звучал плохо"
+    page.locator("body").press("b")
+    mark = journaled(page, "sound:bad")[0]["d"]
+    assert mark["kind"] == "transition" and mark["how"] == "key"
+    assert mark["from"] == TRACKS["a"] and mark["to"] == TRACKS["b"] and mark["key"]
+    assert 100 <= len(mark["levels"]) <= 121 and mark["levels"][-1] is not None
+    wait_event(page, events, "sound-bad")
+    assert "Отмечено" in page.locator("#playerNote").inner_text()
+
+
+def test_without_a_transition_the_mark_is_about_the_track(opened):
+    page, _, events = opened
+    page.evaluate(CATCH_JOURNAL)
+    page.evaluate(START_DJ)
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.5")
+    page.locator("#playerMore").click()
+    item = page.locator(".player-more-menu .row-menu-item", has_text="Звук плохой — отметить")
+    item.click()
+    mark = journaled(page, "sound:bad")[0]
+    assert mark["d"]["kind"] == "track" and mark["d"]["how"] == "menu" and mark["p"] == TRACKS["a"]
+    wait_event(page, events, "sound-bad")
+
+
+def test_a_refused_bridge_is_written_down(opened):
+    page, _, _ = opened
+    page.evaluate(CATCH_JOURNAL)
+    page.evaluate(
+        """() => {
+            const real = window.fetch;
+            window.fetch = (url, opts) => String(url).endsWith('/api/transitions')
+                ? Promise.resolve(new Response(JSON.stringify({ status: 'none', reason: 'failed' }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }))
+                : real(url, opts);
+        }"""
+    )
+    page.evaluate(START_DJ)
+    none = journaled(page, "mix:none")[0]
+    assert none["d"]["reason"] == "failed" and none["p"] == TRACKS["a"]
+
+
+def test_mute_is_not_written_down_as_silence(opened):
+    """Измеритель слышит звук после ползунка: «без звука» — не сбой звука."""
+    page, _, _ = opened
+    page.evaluate(CATCH_JOURNAL)
+    page.evaluate(START_DJ)
+    wait(page, "!player.audio.paused && player.audio.currentTime > 2.5 && meter.chunks.length > 4")
+    page.evaluate("toggleMute()")
+    wait(page, "player.audio.currentTime > 6.5", timeout=15)
+    assert page.evaluate("window.__j.filter(e => e.a === 'sound:silence').length") == 0
+    page.evaluate("toggleMute()")

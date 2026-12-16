@@ -219,12 +219,36 @@ def _build(key: str, job: dict) -> None:
     tmp = plan_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
     tmp.replace(plan_path)  # план последним: есть план — есть и звук
-    logger.info(
-        "Transition %s → %s: %s in %.1f s",
+    # Оценка связки (render_transition.assess, мерки аудита переходов): с
+    # плохой меркой — предупреждение, его видно в журнале и в отчёте
+    # scripts/sound_report.py. Ключ — чтобы связать с тем, что услышал плеер.
+    raw_quality = plan.get("quality")
+    quality: dict = raw_quality if isinstance(raw_quality, dict) else {}
+    flags = [str(f) for f in quality.get("flags") or []]
+    # Оценка не вышла (сбой, слишком короткая связка) — не «чисто»: сбой виден.
+    if quality.get("error"):
+        status = "not measured: " + str(quality["error"]).replace("(", "[").replace(")", "]")
+    elif flags:
+        status = "problems: " + " ".join(flags)
+    elif not quality or quality.get("short"):
+        status = "not measured"
+    else:
+        status = "clean"
+    numbers = ", ".join(
+        f"{name} {quality[name]}"
+        for name in ("dip", "bump", "jump", "click", "flam_ms", "b_drop")
+        if isinstance(quality.get(name), (int, float))
+    )
+    logger.log(
+        logging.WARNING if flags or quality.get("error") else logging.INFO,
+        "Transition %s → %s: %s in %.1f s; %s (%s) key %s",
         Path(job["a"]).name,
         Path(job["b"]).name,
         plan.get("case"),
         time.monotonic() - started,
+        status,
+        numbers or "not measured",
+        key[:12],
         extra={"task_id": "system"},
     )
     _prune()

@@ -593,6 +593,10 @@ class PlayerEvent(BaseModel):
         "startup",
         # load-stuck — трек выбран, а элемент за 8 с не получил ни кадра (player.js, watchLoad).
         "load-stuck",
+        # mix-bad — переход прозвучал плохо по замеру плеера (mix.js, mixHeard);
+        # sound-bad — человек отметил «звучит плохо» (меню «⋯» плеера, клавиша B).
+        "mix-bad",
+        "sound-bad",
     ]
     path: str = Field(default="", max_length=4096)
     at: float | None = Field(default=None, ge=0, le=86400, allow_inf_nan=False)
