@@ -8624,3 +8624,103 @@ def test_a_failed_deck_switch_goes_back(page):
         page.wait_for_function("djOrder === 'on'")
     finally:
         page.unroute("**/api/settings")
+
+
+# ---------------- Меньше лишних запросов и перерисовок (план 14.12.2026, №20 и Д2) ----------------
+
+
+def test_tabs_in_a_row_do_not_ask_the_same_state_again(page):
+    """Нажатие вкладки звало /health и /api/playlists каждый раз; от вкладки их
+    ответ не зависит. Содержимое самой вкладки спрашивается по-прежнему."""
+    open_library(page)
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url.split("?")[0].split("/", 3)[3]))
+    page.evaluate("lastCommonRefresh = Date.now()")
+    for view in ("viewHome", "viewLibrary", "viewHome"):
+        page.evaluate(f"switchView('{view}')")
+        page.wait_for_timeout(150)
+    assert not [u for u in asked if u in ("health", "api/health", "api/state", "api/playlists")], (
+        asked
+    )
+    assert "api/library" in asked, asked
+    # Прошло время или вернулись на страницу — спрашивается снова.
+    asked.clear()
+    page.evaluate("lastCommonRefresh = Date.now() - 6000; switchView('viewLibrary')")
+    page.wait_for_timeout(300)
+    assert "api/playlists" in asked, asked
+    asked.clear()
+    page.evaluate("refresh(true)")
+    page.wait_for_timeout(300)
+    assert "api/playlists" in asked, asked
+
+
+def test_a_new_track_touches_only_its_rows(page):
+    """Смена трека обходила все строки страницы (в «Monday» 1100) дважды."""
+    open_library(page)
+    changed = page.evaluate(
+        """() => {
+            const rows = [...document.querySelectorAll('#library [data-track-path]')];
+            player.queue = rows.slice(0, 2).map(r => ({ path: r.dataset.trackPath, title: 'x' }));
+            player.index = 0;
+            markPlayingRow();
+            const marked = () => [...document.querySelectorAll('#library .is-playing')]
+                .map(r => r.dataset.trackPath);
+            const before = marked();
+            let asked = 0;
+            const real = isDownloaded;
+            isDownloaded = (p) => { asked += 1; return real(p); };
+            player.index = 1;
+            trackStarted();
+            const after = marked();
+            isDownloaded = real;
+            player.queue = [];
+            player.index = -1;
+            return { before, after, asked, paths: rows.slice(0, 2).map(r => r.dataset.trackPath),
+                rows: rows.length };
+        }"""
+    )
+    first, second = changed["paths"]
+    assert changed["before"] == [first] and changed["after"] == [second], changed
+    assert changed["asked"] < changed["rows"], changed
+
+
+def test_going_to_the_background_does_not_write_the_journal_at_once(page):
+    """Копия журнала (без сети — сотни килобайт) писалась в localStorage прямо в
+    миг ухода в фон — на айфоне это миг, когда решается, жить ли странице."""
+    page.evaluate(
+        """() => {
+            journalFlush = () => {};
+            window.__writes = [];
+            const real = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (k, v) {
+                if (k === 'journalPending') window.__writes.push(Date.now());
+                return real.call(this, k, v);
+            };
+            Object.defineProperty(document, 'visibilityState', { get: () => window.__vis || 'visible' });
+        }"""
+    )
+    hide = "window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));"
+    show = "window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'));"
+    page.evaluate("for (let i = 0; i < 500; i++) journal('x'); journalSavedAt = 0")
+    at_once = page.evaluate(f"() => {{ {hide} return window.__writes.length; }}")
+    assert at_once == 0
+    page.wait_for_function("window.__writes.length === 1", timeout=3000)
+    for _ in range(3):  # экран гасят и зажигают — не чаще раза в пять секунд
+        page.evaluate(f"() => {{ {show} {hide} }}")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.__writes.length") == 1
+    # Накопилось немного — сразу: убитая в фоне страница таймера не дождётся.
+    saved = page.evaluate(
+        f"""() => {{ {show} journalState.buffer = []; journal('in-pocket'); {hide}
+            return JSON.parse(localStorage.getItem('journalPending')).map(e => e.a); }}"""
+    )
+    assert "in-pocket" in saved
+    # Страница закрывается — копия пишется сразу, с последним событием.
+    saved = page.evaluate(
+        """() => {
+            journal('last-words');
+            window.dispatchEvent(new Event('pagehide'));
+            return JSON.parse(localStorage.getItem('journalPending')).map(e => e.a);
+        }"""
+    )
+    assert "last-words" in saved

@@ -100,9 +100,31 @@ async function journalFlush(leaving = false) {
     }
 }
 
+/* Копия неотправленного — до 3000 событий, сотни килобайт без сети, и запись
+ * в localStorage держит страницу. Уход в фон — худший миг для большой записи:
+ * айфон в кармане как раз решает, жить ли странице. Поэтому много накопленного
+ * пишется заранее, пока страница на виду (не чаще раза в JOURNAL_SAVE_MS), а
+ * при уходе сразу — только если его немного: убитая в фоне страница таймера не
+ * дождётся, а её последние события — самые нужные. */
+const JOURNAL_SAVE_MS = 5000;
+const JOURNAL_SMALL = 200;          // столько событий пишется за миг
+let journalSavedAt = 0;
+let journalSaveTimer = null;
+let journalStored = false;          // в localStorage лежит копия
+
+function journalSaveSoon() {
+    if (journalSaveTimer !== null) return;
+    const wait = Math.max(250, journalSavedAt + JOURNAL_SAVE_MS - Date.now());
+    journalSaveTimer = setTimeout(journalSave, wait);
+}
+
 function journalSave() {
+    clearTimeout(journalSaveTimer);
+    journalSaveTimer = null;
+    journalSavedAt = Date.now();
     try {
-        if (journalState.buffer.length) localStorage.setItem(JOURNAL_STORE_KEY, JSON.stringify(journalState.buffer.slice(-JOURNAL_KEEP)));
+        journalStored = journalState.buffer.length > 0;
+        if (journalStored) localStorage.setItem(JOURNAL_STORE_KEY, JSON.stringify(journalState.buffer.slice(-JOURNAL_KEEP)));
         else localStorage.removeItem(JOURNAL_STORE_KEY);
     } catch (e) { /* хранилище полно — без копии */ }
 }
@@ -115,7 +137,9 @@ function journalSave() {
     } catch (e) { /* испорченная копия — без неё */ }
 })();
 
-setInterval(() => journalFlush(), JOURNAL_FLUSH_MS);
+setInterval(() => journalFlush().then(() => {
+    if (journalState.buffer.length || journalStored) journalSaveSoon();
+}), JOURNAL_FLUSH_MS);
 
 /* ---------------- Что записывается само ---------------- */
 
@@ -213,7 +237,11 @@ window.addEventListener("popstate", () => journal("nav", { how: "back/forward", 
 
 document.addEventListener("visibilitychange", () => {
     journal("page:" + document.visibilityState);
-    if (document.visibilityState === "hidden") { journalFlush(true); journalSave(); }
+    if (document.visibilityState === "hidden") {
+        journalFlush(true);
+        if (journalState.buffer.length <= JOURNAL_SMALL) journalSave();
+        else journalSaveSoon();
+    }
 });
 window.addEventListener("pagehide", () => { journal("page:leave"); journalFlush(true); journalSave(); });
 window.addEventListener("online", () => { journal("net:online"); journalFlush(); });

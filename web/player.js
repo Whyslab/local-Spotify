@@ -429,7 +429,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
      * трек, и второй свайп «назад» увёл ещё на один трек — человек видел,
      * что его перескочило. */
     renderPlayer();
-    markPlayingRow();
+    movePlayingRow();
     /* Прежний трек замолкает сразу, а не когда придёт ссылка на новый: иначе
      * при медленном ответе он играл под новым названием. Громкостью, не
      * паузой — пауза на айфоне с погашенным экраном отнимает право на play()
@@ -533,7 +533,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         /* AbortError — это не сбой трека: play() прервала пауза, нажатая, пока
          * трек грузился. Трек всё равно текущий — очередь должна это знать. */
         if (e.name === "AbortError") {
-            markPlayingRow();
+            movePlayingRow();
             renderQueuePanel();
             prefetchOutside();
             return false;
@@ -543,7 +543,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
          * полоса плеера с кнопкой «играть» должна появиться — иначе записка
          * пишется в скрытый плеер, и не видно ничего. */
         renderPlayer();
-        markPlayingRow();
+        movePlayingRow();
         renderQueuePanel();
         setPlayerNote(e.name === "NotAllowedError" ? "Нажмите «играть» — телефон не дал включить само" : e.message);
         return false;
@@ -618,7 +618,7 @@ function watchLoad(generation, track, url, options) {
  * диджей», где следующий трек уже играет (mix.js). */
 function trackStarted() {
     renderPlayer();
-    markPlayingRow();
+    movePlayingRow();
     renderQueuePanel();
     prefetchOutside();
     extendSmartQueue();
@@ -3848,6 +3848,19 @@ function seekByKey(event) {
     if (!step || !Number.isFinite(player.audio.duration)) return;
     event.preventDefault();
     commitSeek((player.audio.currentTime || 0) + step);
+}
+
+/* Сменился только играющий трек, списки те же: снять отметку с прежних строк и
+ * поставить новым. Обход всех строк (в «Monday» их 1100, дважды на смену трека)
+ * с проверкой скачанного — для перерисованных списков, ниже. */
+function movePlayingRow() {
+    const current = player.queue[player.index];
+    const now = new Set(current
+        ? document.querySelectorAll(`[data-track-path="${CSS.escape(current.path)}"]`) : []);
+    for (const row of document.querySelectorAll(".is-playing[data-track-path]")) {
+        if (!now.has(row)) row.classList.remove("is-playing");
+    }
+    for (const row of now) row.classList.add("is-playing");
 }
 
 function markPlayingRow() {

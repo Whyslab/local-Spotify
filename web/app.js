@@ -371,7 +371,7 @@ function switchView(id) {
         lyricsButton.setAttribute("aria-pressed", String(id === "viewLyrics"));
     }
     if (typeof onViewShown === "function") onViewShown(id);
-    refresh(true);
+    refresh(true, true);
 }
 
 /* Где ищет поле: фонотека, список подборок или одна подборка. Поле одно на
@@ -416,7 +416,12 @@ let lastSlowRefresh = 0;
 let downloadsActive = false;
 
 /* `now` — не ждать очереди: сменили экран или вернулись во вкладку. */
-function refresh(now = false) {
+/* Состояние службы и подборки от вкладки не зависят: при переходе между
+ * вкладками спрашивать их заново незачем, если спрашивали только что. */
+const SWITCH_FRESH_MS = 5000;
+let lastCommonRefresh = 0;
+
+function refresh(now = false, switching = false) {
     if (!token()) return;
     if (document.hidden && !now) return;
     if (activeView === "viewAdd") {
@@ -427,14 +432,21 @@ function refresh(now = false) {
     }
     if (!now && Date.now() - lastSlowRefresh < POLL_SLOW_MS) return;
     lastSlowRefresh = Date.now();
+    if (!switching || Date.now() - lastCommonRefresh >= SWITCH_FRESH_MS) {
+        lastCommonRefresh = Date.now();
+        refreshCommon();
+    }
+    if (activeView === "viewLibrary") library();
+    if (activeView === "viewHome") home();
+}
+
+function refreshCommon() {
     health();
     /* The playlists are in the rail now, which is on screen whatever section
      * you are in -- so they cannot be fetched only while their own tab is
      * open. On a phone the rail is not rendered and this is one small request
      * that costs a list nobody sees; it is the same request the tab made. */
     playlists();
-    if (activeView === "viewLibrary") library();
-    if (activeView === "viewHome") home();
 }
 
 document.addEventListener("visibilitychange", () => {
