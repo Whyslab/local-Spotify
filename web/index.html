@@ -14,6 +14,11 @@
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
+<!-- Заставка при запуске с экрана «Домой» (iOS): без неё — просто чёрный экран.
+     iOS требует картинку ровно под экран: здесь 393×852 ×3 (iPhone 15, 16).
+     Берётся, когда ярлык кладут на экран, — после обновления положить заново. -->
+<link rel="apple-touch-startup-image" href="/static/startup-1179x2556.png"
+      media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
 <link rel="manifest" href="/static/manifest.webmanifest">
 
 <link rel="stylesheet" href="/static/fonts/fonts.css">
