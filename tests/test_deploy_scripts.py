@@ -6,6 +6,7 @@ SQLite snapshot and the files on disk are the real ones.
 """
 
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -262,3 +263,14 @@ def test_a_restored_venv_whose_python_is_gone_is_reported(sandbox):
     proc, _ = sandbox("rebuild-venv.sh", PIP_FAIL="all")
     assert proc.returncode != 0
     assert "does not start" in proc.stderr
+
+
+def test_the_nightly_pass_measures_everything_the_player_relies_on():
+    """16.12.2026: шаг boundaries.py добавили руками в установленный юнит, а не в
+    шаблон, и первая же установка его стёрла бы молча — порядок «как диджей»
+    перестал бы узнавать новые треки."""
+    text = (REPO / "deploy" / "music-analysis.service.template").read_text()
+    steps = re.findall(r"^ExecStart=.*/scripts/(\w+)\.py", text, re.M)
+    assert steps == ["analyze_audio", "embed_audio", "boundaries", "replaygain"]
+    for step in steps:
+        assert (REPO / "scripts" / f"{step}.py").is_file()
