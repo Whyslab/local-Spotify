@@ -2026,7 +2026,11 @@ def stream(request: Request, path: str, exp: str = "", sig: str = "", norm: str 
     # starlette parses the header, answers 206, and returns 416 on a bad range.
     # По расширению: mp3, flac и opus из импорта с меткой audio/mp4 Safari
     # может не сыграть вовсе.
-    return FileResponse(track, media_type=media_type, filename=track.name)
+    # inline, как у opusgain.response: filename= по умолчанию даёт «attachment»,
+    # а это поток для проигрывателя, не загрузка.
+    return FileResponse(
+        track, media_type=media_type, filename=track.name, content_disposition_type="inline"
+    )
 
 
 STREAM_TYPES = {

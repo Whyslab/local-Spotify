@@ -19,6 +19,7 @@ a signed 16-bit big-endian number of 1/256 dB.
 
 from __future__ import annotations
 
+import os
 import re
 import struct
 import threading
@@ -62,14 +63,25 @@ def _boxes(handle, start: int, end: int) -> Iterator[tuple[bytes, int, int]]:
 def gain_offset(path: Path) -> int | None:
     """File offset of the Opus OutputGain field, or None if there is none."""
     try:
-        stat = path.stat()
+        with path.open("rb") as handle:
+            return _offset_of(handle, path)
     except OSError:
         return None
+
+
+def _offset_of(handle, path: Path) -> int | None:
+    """Offset in the file ``handle`` is open on, from its own fstat.
+
+    Размер и mtime — у того же дескриптора, с которого потом читается поток:
+    ночной replaygain переписывает файл, и по пути можно было бы узнать размер
+    одной версии, а читать другую.
+    """
+    stat = os.fstat(handle.fileno())
     key = (str(path), stat.st_mtime_ns, stat.st_size)
     with _CACHE_LOCK:
         if key in _CACHE:
             return _CACHE[key]
-    found = _find(path, stat.st_size)
+    found = _find(handle, stat.st_size)
     with _CACHE_LOCK:
         if len(_CACHE) > 4096:
             _CACHE.clear()
@@ -77,41 +89,39 @@ def gain_offset(path: Path) -> int | None:
     return found
 
 
-def _find(path: Path, size: int) -> int | None:
+def _find(handle, size: int) -> int | None:
     try:
-        with path.open("rb") as handle:
 
-            def walk(start: int, end: int, depth: int) -> int | None:
-                if depth > 10:
-                    return None
-                for kind, body, box_end in _boxes(handle, start, end):
-                    if kind in _CONTAINERS:
-                        hit = walk(body, box_end, depth + 1)
-                    elif kind == b"stsd":
-                        hit = walk(body + _STSD_HEADER, box_end, depth + 1)
-                    elif kind == b"Opus":
-                        hit = walk(body + _AUDIO_SAMPLE_ENTRY, box_end, depth + 1)
-                    elif kind == b"dOps":
-                        handle.seek(body)
-                        field = handle.read(10)
-                        # version 0, then 1+2+4 bytes before OutputGain
-                        return body + 8 if len(field) == 10 and field[0] == 0 else None
-                    else:
-                        continue
-                    if hit is not None:
-                        return hit
+        def walk(start: int, end: int, depth: int) -> int | None:
+            if depth > 10:
                 return None
+            for kind, body, box_end in _boxes(handle, start, end):
+                if kind in _CONTAINERS:
+                    hit = walk(body, box_end, depth + 1)
+                elif kind == b"stsd":
+                    hit = walk(body + _STSD_HEADER, box_end, depth + 1)
+                elif kind == b"Opus":
+                    hit = walk(body + _AUDIO_SAMPLE_ENTRY, box_end, depth + 1)
+                elif kind == b"dOps":
+                    handle.seek(body)
+                    field = handle.read(10)
+                    # version 0, then 1+2+4 bytes before OutputGain
+                    return body + 8 if len(field) == 10 and field[0] == 0 else None
+                else:
+                    continue
+                if hit is not None:
+                    return hit
+            return None
 
-            return walk(0, size, 0)
+        return walk(0, size, 0)
     except OSError:
         return None
 
 
-def patched_gain(path: Path, offset: int, gain_db: float) -> bytes:
+def patched_gain(handle, offset: int, gain_db: float) -> bytes:
     """The two OutputGain bytes with gain_db added to what the file holds."""
-    with path.open("rb") as handle:
-        handle.seek(offset)
-        (current,) = struct.unpack(">h", handle.read(2))
+    handle.seek(offset)
+    (current,) = struct.unpack(">h", handle.read(2))
     wanted = max(-32768, min(32767, current + round(gain_db * 256)))
     return struct.pack(">h", wanted)
 
@@ -145,19 +155,30 @@ def response(path: Path, gain_db: float, media_type: str, range_header: str | No
     """Serve `path` with its Opus OutputGain moved by gain_db, Range included.
 
     The caller has checked that the file is Opus in MP4 (gain_offset is not
-    None); the file is read as it is streamed, so a track swapped on disk in
-    the middle ends the stream rather than mixing two files silently.
+    None); the file is read as it is streamed, through the descriptor opened
+    here, so a track swapped on disk in the middle neither mixes two files nor
+    changes the length that was promised.
     """
-    offset = gain_offset(path)
-    size = path.stat().st_size
-    patch = patched_gain(path, offset, gain_db) if offset is not None else b""
-    wanted = _parse_range(range_header, size)
+    # Один дескриптор на всё: размер (Content-Length, Range), место поля и
+    # сами байты — из одной и той же версии файла. Ночной replaygain меняет
+    # размер посреди потока; по пути заголовок обещал бы одно, а читалось бы
+    # другое.
+    handle = path.open("rb")
+    try:
+        size = os.fstat(handle.fileno()).st_size
+        offset = _offset_of(handle, path)
+        patch = patched_gain(handle, offset, gain_db) if offset is not None else b""
+        wanted = _parse_range(range_header, size)
+    except BaseException:
+        handle.close()
+        raise
     if isinstance(wanted, str):
+        handle.close()
         return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
     start, end = (0, size - 1) if wanted is None else wanted
 
     def body() -> Iterator[bytes]:
-        with path.open("rb") as handle:
+        with handle:
             handle.seek(start)
             at = start
             while at <= end:

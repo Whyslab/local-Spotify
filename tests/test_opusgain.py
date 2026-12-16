@@ -132,3 +132,68 @@ def test_norm_does_not_bypass_the_signature(client):
         "/api/stream", params={"path": "A/Singles/Loud.m4a", "exp": "1", "sig": "x", "norm": "1"}
     )
     assert response.status_code == 403
+
+
+def test_an_ordinary_stream_is_inline_like_the_patched_one(client):
+    path = "A/Singles/Loud.m4a"
+    plain = client.get(_url(client, path))
+    normed = client.get(_url(client, path) + "&norm=1")
+
+    assert plain.headers["content-disposition"].startswith("inline;")
+    assert normed.headers["content-disposition"].startswith("inline;")
+
+
+def _body(response) -> bytes:
+    import asyncio
+
+    async def collect():
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    return asyncio.run(collect())
+
+
+@pytest.mark.parametrize("delta", [5000, -300])
+def test_a_file_replaced_during_the_stream_does_not_break_the_promised_length(tmp_path, delta):
+    """Ночной replaygain подменяет файл: Content-Length и тело — от одной версии."""
+    import os
+
+    path = _opus_m4a(tmp_path / "t.m4a", "-6.00 dB")
+    old = path.read_bytes()
+    response = opusgain.response(path, -6.0, "audio/mp4", None)
+    # Файл подменён после ответа, до первого куска: другой размер, другие байты.
+    other = tmp_path / "next.m4a"
+    other.write_bytes(b"\xff" * (len(old) + delta))
+    os.replace(other, path)
+
+    body = _body(response)
+
+    assert int(response.headers["content-length"]) == len(old) == len(body)
+    # Тело — прежняя версия, отличается лишь двумя байтами усиления.
+    differ = [i for i, (x, y) in enumerate(zip(old, body, strict=True)) if x != y]
+    assert len(differ) <= 2
+
+
+def test_the_range_total_is_the_size_of_the_file_that_is_streamed(tmp_path):
+    import os
+
+    path = _opus_m4a(tmp_path / "t.m4a", "-6.00 dB")
+    size = path.stat().st_size
+    response = opusgain.response(path, -6.0, "audio/mp4", "bytes=0-99")
+    bigger = _opus_m4a(tmp_path / "next.m4a", "-6.00 dB")
+    bigger.write_bytes(bigger.read_bytes() + b"\0" * 5000)
+    os.replace(bigger, path)
+
+    assert response.headers["content-range"] == f"bytes 0-99/{size}"
+    assert len(_body(response)) == 100
+
+
+def test_the_descriptor_is_closed_when_the_range_is_refused(tmp_path):
+    import gc
+    import warnings
+
+    path = _opus_m4a(tmp_path / "t.m4a", "-6.00 dB")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResourceWarning)
+        response = opusgain.response(path, -6.0, "audio/mp4", "bytes=999999999-")
+        gc.collect()
+    assert response.status_code == 416
