@@ -441,8 +441,10 @@ def test_a_play_writes_only_the_decks_it_changes(client):
     (config.LIBRARY / "Мой.m3u").write_text(ROWS[0]["path"] + "\n", encoding="utf-8")
     first = take(client)
     take(client, playlist="Мой")
-    # Трек не из «Моего»: подборку не трогаем.
-    path = next(p for p in first["order"] if p != ROWS[0]["path"])
+    # Трек не из «Моего» и не подмешанный к нему (library_mix): подборку не трогаем.
+    own = {ROWS[0]["path"], *deck._load(deck.playlist_key("Мой"))["extra"]}
+    assert len(own) > 1
+    path = next(p for p in first["order"] if p not in own)
     assert deck.heard(
         path,
         started=time.time() - 170,
@@ -1114,7 +1116,8 @@ def test_a_take_ends_even_if_the_deck_is_touched_every_time(monkeypatch):
                 kwargs={"skipped": False, "seconds": 170.0, "key": PL},
             )
             thread.start()
-            thread.join(0.5)
+            # Под замком ждать нечего, а занятая машина не должна ронять тест.
+            thread.join(WAIT if len(waited) < deck.TRIES else 0.5)
             waited.append(not thread.is_alive())
             played.append((path, thread))
         return real(state, members, rng)
