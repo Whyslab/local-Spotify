@@ -8624,6 +8624,7 @@ def test_going_to_the_background_does_not_write_the_journal_at_once(page):
     )
     hide = "window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange'));"
     show = "window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'));"
+    page.evaluate("for (let i = 0; i < 500; i++) journal('x'); journalSavedAt = 0")
     at_once = page.evaluate(f"() => {{ {hide} return window.__writes.length; }}")
     assert at_once == 0
     page.wait_for_function("window.__writes.length === 1", timeout=3000)
@@ -8631,6 +8632,12 @@ def test_going_to_the_background_does_not_write_the_journal_at_once(page):
         page.evaluate(f"() => {{ {show} {hide} }}")
     page.wait_for_timeout(1000)
     assert page.evaluate("window.__writes.length") == 1
+    # Накопилось немного — сразу: убитая в фоне страница таймера не дождётся.
+    saved = page.evaluate(
+        f"""() => {{ {show} journalState.buffer = []; journal('in-pocket'); {hide}
+            return JSON.parse(localStorage.getItem('journalPending')).map(e => e.a); }}"""
+    )
+    assert "in-pocket" in saved
     # Страница закрывается — копия пишется сразу, с последним событием.
     saved = page.evaluate(
         """() => {
