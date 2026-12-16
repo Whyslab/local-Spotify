@@ -8724,3 +8724,208 @@ def test_going_to_the_background_does_not_write_the_journal_at_once(page):
         }"""
     )
     assert "last-words" in saved
+
+
+# ---------------- Service worker и запуск (план 14.12.2026, волна 3) ----------------
+
+SAVED_PAGE = """caches.open('shell-v1').then(async (c) => {
+    const page = await c.match('/');
+    const html = page ? await page.text() : '';
+    const files = [...html.matchAll(/(?:src|href)="(\\/static\\/[^"]+[?&]v=[^"]+)"/g)].map(m => m[1])
+        .filter(f => !f.includes('/startup-'));
+    const missing = [];
+    for (const f of files) if (!(await c.match(f))) missing.push(f);
+    const keys = (await c.keys()).map(k => new URL(k.url)).map(u => u.pathname + u.search);
+    return { files, missing, keys };
+})"""
+
+
+def test_a_new_page_is_never_saved_without_its_files(page):
+    """Обновление при сонном туннеле: новая «/» ложилась в хранилище без своего
+    app.js?v=новый, и следующий запуск без сети вставал белым."""
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(
+        f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)", timeout=15000
+    )
+    worker.evaluate(
+        """() => {
+            const real = self.fetch;
+            self.__files = 'down';
+            self.fetch = async (request, options) => {
+                const url = String(request.url || request);
+                if (new URL(url, self.location.origin).pathname === '/') {
+                    const page = await real('/', { cache: 'no-store' });
+                    const html = (await page.text()).replace(/(app\\.js\\?v=)[^"]+/, '$1bbbb');
+                    return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+                }
+                if (url.includes('v=bbbb')) {
+                    if (self.__files === 'down') throw new TypeError('Failed to fetch');
+                    const cc = self.__files === 'other' ? 'no-cache' : 'public, immutable';
+                    return new Response('/* new */', { headers: { 'Cache-Control': cc } });
+                }
+                return real(request, options);
+            };
+        }"""
+    )
+    for state in ("down", "other"):  # файла нет; под его адресом уже другая версия
+        worker.evaluate(f"() => {{ self.__files = '{state}'; }}")
+        assert "v=bbbb" in page.evaluate("fetch('/').then(r => r.text())")
+        page.wait_for_timeout(500)
+        saved = page.evaluate(SAVED_PAGE)
+        assert saved["files"] and saved["missing"] == [], (state, saved["missing"])
+        assert not [k for k in saved["keys"] if "bbbb" in k], state
+    worker.evaluate("() => { self.__files = 'up'; }")
+    page.evaluate("fetch('/').then(r => r.text())")
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.some(f => f.includes('v=bbbb')))")
+    page.wait_for_function(
+        f"{SAVED_PAGE}.then(s => s.keys.filter(k => k.startsWith('/static/app.js')).length === 1)"
+    )
+    assert page.evaluate(SAVED_PAGE)["missing"] == []
+
+
+def test_an_unchanged_page_is_not_written_again(page):
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length && !s.missing.length)")
+    page.wait_for_timeout(300)
+    worker.evaluate(
+        """() => {
+            self.__puts = 0;
+            const put = Cache.prototype.put;
+            Cache.prototype.put = function (...a) { self.__puts += 1; return put.apply(this, a); };
+        }"""
+    )
+    page.evaluate("fetch('/').then(r => r.text())")
+    page.wait_for_timeout(500)
+    assert worker.evaluate("() => self.__puts") == 0
+
+
+def test_a_downloaded_track_is_read_from_the_store_once(page):
+    """Айфон просит трек десятками кусков, и на каждый файл читался целиком."""
+    open_library(page)
+    worker = _controlled_by_worker(page)
+    page.wait_for_function("offline.supported")
+    worker.evaluate(
+        """() => {
+            self.__reads = 0;
+            const blob = Response.prototype.blob;
+            Response.prototype.blob = function () { self.__reads += 1; return blob.call(this); };
+        }"""
+    )
+    part = (
+        "(n) => fetch('/api/stream?path=' + encodeURIComponent('Loud Band/Singles/Loud.opus'),"
+        " {headers: {Range: `bytes=${n}-${n + 9}`}}).then(async r => [r.status,"
+        " [...new Uint8Array(await r.arrayBuffer())].join()])"
+    )
+    try:
+        page.evaluate(f"downloadTrack({LOUD})")
+        first = [page.evaluate(part, n) for n in (0, 100, 200)]
+        assert [s for s, _ in first] == [206] * 3 and len({b for _, b in first}) == 3
+        assert worker.evaluate("() => self.__reads") == 1
+        # Перекачали тем же размером, другим содержимым — отдаётся новое.
+        page.evaluate(
+            """(async () => {
+                const c = await caches.open('offline-audio-v1');
+                const key = offlineAudioKey('Loud Band/Singles/Loud.opus');
+                const old = await c.match(key);
+                const size = (await old.blob()).size;
+                await c.put(key, new Response(new Uint8Array(size).fill(7), { headers: {
+                    'Content-Type': 'audio/ogg', 'Content-Length': String(size), 'X-Stored-At': '9' } }));
+            })()"""
+        )
+        assert page.evaluate(part, 100) == [206, ",".join(["7"] * 10)]
+    finally:
+        page.evaluate("removeAllDownloads()")
+
+
+HOME_FROM_COPY = """(answer) => {
+    window.__home = { draws: 0 };
+    const draw = renderHome;
+    renderHome = (d) => { window.__home.draws += 1; return draw(d); };
+    const real = window.fetch;
+    window.fetch = (url, o) => String(url) === '/api/home'
+        ? new Promise((ok, no) => { window.__home.ok = ok; window.__home.no = no; }) : real(url, o);
+    homeCache = null; homeRendered = null; homeLoading = null;
+    document.getElementById('homeBody').replaceChildren();
+    home();
+}"""
+
+
+def test_home_is_drawn_from_the_last_copy_while_the_network_sleeps(page):
+    _controlled_by_worker(page)
+    page.evaluate("switchView('viewHome')")
+    page.evaluate("fetch('/api/home', { headers: headers() }).then(r => r.text())")
+    page.wait_for_function("caches.open('api-v1').then(c => c.match('/api/home')).then(Boolean)")
+    page.evaluate(HOME_FROM_COPY)
+    page.wait_for_function("window.__home.draws === 1", timeout=3000)
+    assert page.evaluate("document.getElementById('homeBody').childElementCount") > 0
+    # Тот же ответ — без перерисовки: полки не прыгают.
+    page.evaluate("window.__home.ok(new Response(JSON.stringify(homeCache)))")
+    page.wait_for_function("homeLoading === null")
+    assert page.evaluate("[window.__home.draws, homeCacheAt > 0]") == [1, True]
+
+
+def test_a_failed_home_keeps_the_copy(page):
+    _controlled_by_worker(page)
+    page.evaluate("switchView('viewHome')")
+    page.evaluate("fetch('/api/home', { headers: headers() }).then(r => r.text())")
+    page.wait_for_function("caches.open('api-v1').then(c => c.match('/api/home')).then(Boolean)")
+    page.evaluate(HOME_FROM_COPY)
+    page.wait_for_function("window.__home.draws === 1", timeout=3000)
+    page.evaluate("window.__home.no(new TypeError('Load failed'))")
+    page.wait_for_function("homeLoading === null")
+    assert "Не собралось" not in page.evaluate("document.getElementById('homeBody').textContent")
+
+
+def test_an_outside_track_gets_its_cover_on_the_lock_screen_once_it_plays(page):
+    open_library(page)
+    asked = page.evaluate(
+        """async () => {
+            const urls = [];
+            const real = window.fetch;
+            window.fetch = (url, o) => {
+                if (String(url).includes('/api/cover?') && String(url).includes('outside')) {
+                    urls.push(String(url));
+                    return Promise.resolve(new Response(new Blob([new Uint8Array(9)], { type: 'image/jpeg' })));
+                }
+                return real(url, o);
+            };
+            const track = { path: 'outside:abc', title: 'T', artist: 'A' };
+            player.queue = [track]; player.index = 0; player.started = false; renderedTrack = null;
+            announceTrack(track);
+            const before = urls.length;
+            player.audio.dispatchEvent(new Event('playing'));
+            player.audio.dispatchEvent(new Event('playing'));
+            await new Promise(r => setTimeout(r, 300));
+            const art = navigator.mediaSession.metadata.artwork.length;
+            window.fetch = real; player.queue = []; player.index = -1;
+            return { before, after: urls.length, sizes: COVER_SIZES.length, art };
+        }"""
+    )
+    assert asked["before"] == 0
+    assert asked["after"] == asked["sizes"] == asked["art"], asked
+
+
+def test_links_for_two_more_tracks_wait_ready(page):
+    """«Дальше» несколько раз подряд ждало сеть на каждом нажатии."""
+    open_library(page)
+    got = page.evaluate(
+        """async () => {
+            const asked = [];
+            const life = { c: 10 };  // у «c» ссылка почти кончилась
+            streamUrlFor = async (path) => { asked.push(path);
+                return { url: '/u/' + path, gain: null, expires: Date.now() / 1000 + (life[path] || 900), ttl: 900 }; };
+            player.queue = ['a', 'b', 'c', 'd', 'e'].map(path => ({ path, title: path, duration: 100 }));
+            player.queue.splice(3, 0, { path: 'outside:x', title: 'x', duration: 100 });
+            player.index = 0; player.order = [0, 1, 2, 4, 5, 3]; player.orderAt = 0;
+            nextStream = null; laterStreams.clear(); lastLaterAt = 0;
+            for (let i = 0; i < 6; i++) { prefetchNextStream(); await null; await new Promise(r => setTimeout(r, 5)); lastLaterAt = 0; }
+            const order = [...asked];
+            const track = (p) => player.queue.find(t => t.path === p);
+            const d = takePrefetched(track('d')), c = takePrefetched(track('c')), b = takePrefetched(track('b'));
+            player.queue = []; player.index = -1; player.order = [];
+            return { order, b: b && b.url, c: c && c.url, d: d && d.url };
+        }"""
+    )
+    assert got["order"] == ["b", "c", "d"], got
+    assert got["b"] == "/u/b" and got["d"] == "/u/d"
+    assert got["c"] is None  # просроченная ссылка не годится

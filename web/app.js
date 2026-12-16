@@ -1571,11 +1571,32 @@ function home() {
     return homeLoading;
 }
 
+/* Первый кадр — из последнего сохранённого, не дожидаясь сети (как у
+ * фонотеки, drawSavedLibrary): запуск с иконки иначе стоит с «Собираю…», пока
+ * просыпается туннель. Ответ сети перерисует, только если он другой. */
+async function drawSavedHome() {
+    let data = null;
+    try {
+        if (typeof caches === "undefined") return;
+        const saved = await (await caches.open(API_CACHE)).match("/api/home", { ignoreVary: true });
+        if (saved) data = await saved.json();
+    } catch (e) { return; }
+    // Сеть успела раньше или вышли из входа — копия не нужна.
+    if (!data || homeCache || !token()) return;
+    try {
+        renderHome(data);
+    } catch (e) { return; }  // копия прежней версии страницы — дождёмся сети
+    homeCache = homeRendered = data;
+    homeCacheAt = 0;
+    markAppReady();
+}
+
 /* again — обновление уже показанной: сбой оставляет прежнюю на месте. */
 async function loadHome(box, again = false) {
+    if (!again) drawSavedHome();
     try {
         const r = await fetch("/api/home", { headers: headers() });
-        if (!r.ok) { if (!again) homeNote(box, "Не собралось."); return; }
+        if (!r.ok) { if (!homeCache) homeNote(box, "Не собралось."); return; }
         const data = await r.json();
         /* Из копии (sw.js не дождался сети) — не свежая: перечитать, когда
          * сеть проснётся, а не через полчаса. */
@@ -1586,14 +1607,14 @@ async function loadHome(box, again = false) {
                 if (!homeLoading) homeLoading = loadHome(box, true).finally(() => { homeLoading = null; });
             }, HOME_RETRY_MS);
         }
-        if (again && JSON.stringify(data) === JSON.stringify(homeCache)) return;
+        if (homeCache && JSON.stringify(data) === JSON.stringify(homeCache)) return;
         homeCache = data;
         if (again && activeView !== "viewHome") return;  // нарисуется при заходе
         renderHome(homeCache);
         homeRendered = homeCache;
         markAppReady();
     } catch (e) {
-        if (!again) homeNote(box, "Не собралось.");
+        if (!homeCache) homeNote(box, "Не собралось.");
     }
 }
 

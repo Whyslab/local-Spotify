@@ -68,29 +68,69 @@ self.addEventListener("activate", (event) => event.waitUntil((async () => {
 
 async function precacheShell() {
     try {
-        const cache = await caches.open(SHELL);
         const page = await fetch("/", { cache: "no-store" });
-        if (!page.ok) return;
-        const html = await page.clone().text();
-        await cache.put("/", page);
-        const assets = new Set(["/static/manifest.webmanifest", "/static/icon-180.png", "/static/icon.svg"]);
-        /* Шрифт подключает fonts.css, а не страница, — в разметке его ссылок
-         * нет. Без него первый запуск без сети шёл бы запасным шрифтом. */
-        for (const subset of ["latin", "latin-ext", "cyrillic", "cyrillic-ext"]) {
-            assets.add(`/static/fonts/Onest-400_800-${subset}.woff2`);
-        }
-        for (const match of html.matchAll(/(?:src|href)="(\/static\/[^"]+)"/g)) assets.add(match[1]);
-        for (const asset of assets) {
+        if (page.ok) await savePage(page, true);
+        const cache = await caches.open(SHELL);
+        for (const asset of ALWAYS) {
             try {
                 const response = await fetch(asset, { cache: "no-store" });
-                if (response.ok) {
-                    await dropOtherVersions(cache, new URL(asset, self.location.origin).href);
-                    await cache.put(asset, response);
-                }
+                if (response.ok) await cache.put(asset, response);
             } catch (e) { /* без этого файла — догрузится при следующем открытии */ }
         }
     } catch (e) {
         /* нет сети при установке — сохранится при следующем открытии */
+    }
+}
+
+/* Чего нет в разметке страницы с отпечатком: шрифт подключает fonts.css. Без
+ * него первый запуск без сети шёл бы запасным шрифтом. */
+const ALWAYS = ["/static/manifest.webmanifest", "/static/icon-180.png", "/static/icon.svg",
+    ...["latin", "latin-ext", "cyrillic", "cyrillic-ext"].map((s) => `/static/fonts/Onest-400_800-${s}.woff2`)];
+
+/* Страница в хранилище — только вместе со всеми своими файлами (?v=…).
+ *
+ * Раньше свежая «/» ложилась сразу, а её app.js?v=новый — когда страница с ним
+ * правда откроется. Обновление при сонном туннеле: страница пришла из копии,
+ * новая «/» сохранилась в фоне без скриптов, и следующий запуск без сети
+ * вставал белым (разбор 14.12.2026, F3). Теперь порядок такой: файлы → «/» →
+ * уборка прежних версий. Оборвалось где угодно — в хранилище остаётся целая
+ * прежняя страница со своими файлами.
+ *
+ * Та же страница, что уже сохранена, — не трогаем ничего: хранилище на айфоне
+ * медленное. check — при установке worker'а: файлы сверяются и тогда. */
+let savingPage = Promise.resolve();
+function savePage(page, check = false) {
+    const job = savingPage.then(() => savePageNow(page, check));
+    savingPage = job.catch(() => { /* следующему не мешает */ });
+    return job;
+}
+
+async function savePageNow(page, check) {
+    const html = await page.clone().text();
+    const cache = await caches.open(SHELL);
+    if (!check) {
+        const known = await cache.match("/");
+        if (known && await known.text() === html) return;
+    }
+    const assets = new Set();
+    for (const match of html.matchAll(/(?:src|href)="(\/static\/[^"]+[?&]v=[^"]+)"/g)) {
+        // Заставку берёт сама система, когда ярлык кладут на экран «Домой».
+        if (!match[1].includes("/startup-")) assets.add(match[1]);
+    }
+    for (const asset of assets) {
+        if (await cache.match(asset)) continue;
+        const response = await fetch(asset);
+        /* Сервер обновили посреди загрузки: под этим отпечатком уже другое
+         * содержимое. Страница устарела — остаётся прежняя. */
+        if (!isConfirmedVersion(response)) return;
+        await cache.put(asset, response);
+    }
+    await cache.put("/", page);
+    const kept = new Set([...assets].map((asset) => new URL(asset, self.location.origin).href));
+    const paths = new Set([...kept].map((href) => new URL(href).pathname));
+    for (const key of await cache.keys()) {
+        const { pathname, search } = new URL(key.url);
+        if (pathname === "/" ? search : paths.has(pathname) && !kept.has(key.url)) await cache.delete(key);
     }
 }
 
@@ -150,7 +190,7 @@ async function serveStream(request, url) {
         cached = await withTimeout(lookup, STREAM_LOOKUP_MS).catch(() => null);
     }
     if (!cached) return fetch(request);
-    return rangeResponse(cached, request.headers.get("range"));
+    return rangeResponse(cached, request.headers.get("range"), path);
 }
 
 /* Ссылка на скачанный трек выдаётся здесь же: подпись серверу не нужна,
@@ -171,8 +211,26 @@ async function serveStreamUrl(request, url) {
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 }
 
-async function rangeResponse(cached, range) {
-    const blob = await cached.blob();
+/* Тело двух последних треков — под рукой. Айфон просит трек десятками кусков, и
+ * на каждый файл читался из хранилища целиком: FLAC — это 30–50 МБ. Два,
+ * потому что к переходу «как диджей» грузятся сразу два. Перекачанный трек
+ * узнаётся по отметке времени, которую ставит offline.js. */
+const BODIES_KEEP = 2;
+const bodies = new Map();   // путь → {tag, blob: Promise}
+
+function bodyOf(cached, path) {
+    const tag = `${cached.headers.get("X-Stored-At") || ""}:${cached.headers.get("Content-Length") || ""}`;
+    const known = bodies.get(path);
+    const entry = known && known.tag === tag ? known : { tag, blob: cached.blob() };
+    bodies.delete(path);  // в конец: вытесняется давний
+    bodies.set(path, entry);
+    entry.blob.catch(() => { if (bodies.get(path) === entry) bodies.delete(path); });
+    while (bodies.size > BODIES_KEEP) bodies.delete(bodies.keys().next().value);
+    return entry.blob;
+}
+
+async function rangeResponse(cached, range, path) {
+    const blob = await bodyOf(cached, path);
     const size = blob.size;
     const type = cached.headers.get("Content-Type") || "audio/mp4";
     const whole = () => new Response(blob, {
@@ -238,7 +296,9 @@ async function networkFirst(event, request, cacheName, dropOldVersions, timeoutM
      * страница начнёт читать ответ: этот обработчик стоит в очереди первым. */
     const saved = network.then((response) => {
         if (cacheName && response.ok && response.status === 200) {
-            return remember(cacheName, request, response.clone(), dropOldVersions);
+            const copy = response.clone();
+            return new URL(request.url).pathname === "/" ? savePage(copy)
+                : remember(cacheName, request, copy, dropOldVersions);
         }
         return undefined;
     }).catch(() => { /* без копии — сохранится в следующий раз */ });
@@ -293,7 +353,9 @@ const WITH_DOWNLOADS = new Set(["/api/cover", "/api/lyrics"]);
 
 async function findCopy(request, cacheName) {
     try {
-        const own = cacheName ? await (await caches.open(cacheName)).match(request) : undefined;
+        // «/?…» — та же страница: сохранена она одна, под «/».
+        const what = new URL(request.url).pathname === "/" ? "/" : request;
+        const own = cacheName ? await (await caches.open(cacheName)).match(what) : undefined;
         if (own) return own;
         // Обложки и тексты скачанных треков offline.js кладёт в COVERS: без
         // сети они должны найтись, даже если онлайн этот текст не открывали.
@@ -357,7 +419,9 @@ async function cacheFirst(event, request) {
          * выигрывает почти всегда, и каждый запуск переписывал бы все файлы
          * страницы (с обходом ключей) в и без того медленное хранилище. */
         const kept = response.clone();
-        const saved = copy.then((found) => (found ? undefined : remember(SHELL, request, kept, true)));
+        /* Прежнюю версию файла не убирать: сохранённая «/» может быть ещё
+         * прежней, и без сети ей нужны её файлы. Уберёт savePage. */
+        const saved = copy.then((found) => (found ? undefined : remember(SHELL, request, kept, false)));
         try { event.waitUntil(saved); } catch (e) { /* без копии */ }
         return response;
     }, () => undefined);

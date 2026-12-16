@@ -104,7 +104,8 @@ async function downloadTrack(track, force = false) {
     const type = response.headers.get("Content-Type") || "audio/mp4";
     const audio = await caches.open(OFFLINE_AUDIO);
     await audio.put(offlineAudioKey(track.path), new Response(blob, {
-        headers: { "Content-Type": type, "Content-Length": String(blob.size) },
+        // X-Stored-At: по нему sw.js отличает перекачанный трек от прежнего.
+        headers: { "Content-Type": type, "Content-Length": String(blob.size), "X-Stored-At": String(Date.now()) },
     }));
     const meta = {
         path: track.path,

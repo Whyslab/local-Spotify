@@ -255,6 +255,10 @@ async function streamUrlFor(path, fresh = false) {
  * его концу уже не покрыла бы следующий. Поэтому она проверяется по ходу и
  * берётся заново, когда перестаёт хватать (linkLasts). */
 let nextStream = null;   // {path, url, gain, expires (по своим часам), ttl}
+/* И ещё двух за ним: «дальше» несколько раз подряд иначе ждёт сеть на каждом
+ * нажатии. Путь → ссылка; годность проверяется, когда до трека дошли. */
+const STREAMS_AHEAD = 2;
+const laterStreams = new Map();
 const STREAM_MARGIN_MS = 60 * 1000;
 const PREFETCH_RETRY_MS = 20 * 1000;
 
@@ -344,7 +348,13 @@ function prefetchNextStream() {
      * погашенным экраном (см. выше), а пока он качается — 404, и повтор не
      * чаще раза в PREFETCH_RETRY_MS (рецензия этапа 6). */
     if (!track || track.path === prefetching) return;
-    if (nextStream && nextStream.path === track.path && linkLasts(nextStream, track)) return;
+    if (nextStream && nextStream.path === track.path && linkLasts(nextStream, track)) {
+        prefetchLaterStreams();
+        return;
+    }
+    const later = laterStreams.get(track.path);
+    laterStreams.delete(track.path);
+    if (later && linkLasts(later, track)) { nextStream = later; return; }
     /* Не чаще раза в PREFETCH_RETRY_MS за тем же треком — и после неудачи, и
      * после удачи: сервер мог дать ссылку короче, чем думает телефон (часы
      * врут, длина неизвестна), и тогда каждый timeupdate просил бы новую. */
@@ -361,9 +371,35 @@ function prefetchNextStream() {
         .finally(() => { if (prefetching === track.path) prefetching = null; });
 }
 
+/* По одной и только когда ссылка на следующий уже есть: он важнее. Чужие не
+ * просим: они ещё качаются, и ответом было бы 404. */
+let lastLaterAt = 0;
+function prefetchLaterStreams() {
+    if (prefetching || Date.now() - lastLaterAt < 1000) return;
+    const at = player.order.indexOf(player.index);
+    if (at < 0) return;
+    const ahead = player.order.slice(at + 2, at + 2 + STREAMS_AHEAD).map(i => player.queue[i])
+        .filter(t => t && !isOutside(t));
+    for (const path of laterStreams.keys()) {
+        if (!ahead.some(t => t.path === path)) laterStreams.delete(path);
+    }
+    const track = ahead.find(t => !laterStreams.has(t.path));
+    if (!track) return;
+    lastLaterAt = Date.now();
+    prefetching = track.path;
+    streamUrlFor(track.path)
+        .then(stream => { laterStreams.set(track.path, { path: track.path, ...stream }); })
+        .catch(() => { lastLaterAt = Date.now() + PREFETCH_RETRY_MS; })
+        .finally(() => { if (prefetching === track.path) prefetching = null; });
+}
+
 function takePrefetched(track) {
+    if (!nextStream || nextStream.path !== track.path) {
+        const later = laterStreams.get(track.path);
+        laterStreams.delete(track.path);
+        return later && linkLasts(later, track) ? later : null;
+    }
     const ready = nextStream;
-    if (!ready || ready.path !== track.path) return null;
     nextStream = null;
     return linkLasts(ready, track) ? ready : null;
 }
@@ -2873,7 +2909,12 @@ const ERROR_SKIPS_MAX = 3;
 /* Попытка — одна на включение трека, и «playing» её не возвращает: файл,
  * битый в середине, после новой ссылки снова начинал играть с того же места,
  * снова падал — и так по кругу. */
-onAudio("playing", () => { errorSkips = 0; player.started = true; });
+onAudio("playing", () => {
+    errorSkips = 0;
+    player.started = true;
+    const track = player.queue[player.index];
+    if (isOutside(track) && announced === track && !announcedArt) announceTrack(track);
+});
 
 /* ---------------- Журнал плеера и сторож застревания ----------------
  *
@@ -3120,6 +3161,7 @@ function renderPlayer() {
  * плеер картинку качает сам и заголовков не шлёт.
  */
 let announced = null;
+let announcedArt = false;   // обложку для него уже просили
 
 /* Обложки для экрана блокировки, готовые к показу, — по пути трека. Тест на
  * айфоне 24.10: после быстрого «дальше» экран блокировки несколько секунд
@@ -3179,7 +3221,10 @@ function announceTrack(track) {
     if (!("mediaSession" in navigator) || !window.MediaMetadata) return;
     announced = track;
     const meta = { ...trackNames(track), album: track.album || "" };
-    const entry = isOutside(track) ? null : artworkFor(track.path);
+    /* Чужой трек — пока его файл не скачан, обложки у сервера нет (404):
+     * просим, только когда он зазвучал (обработчик «playing» позовёт снова). */
+    const entry = isOutside(track) && !player.started ? null : artworkFor(track.path);
+    announcedArt = entry !== null;
     /* Готова заранее — название и обложка приходят одним разом. */
     navigator.mediaSession.metadata = new MediaMetadata(entry && entry.ready ? { ...meta, artwork: entry.ready } : meta);
     if (!entry || entry.ready) return;
