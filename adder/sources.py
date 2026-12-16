@@ -240,10 +240,15 @@ def _search_in_process(query: str, count: int) -> list[dict] | None:
     return [entry for entry in info.get("entries") or [] if isinstance(entry, dict)]
 
 
-def youtube_playlist(url: str) -> list[str]:
-    """Every video URL in a YouTube playlist."""
+def youtube_playlist(url: str, limit: int | None = None) -> list[str]:
+    """Video URLs of a YouTube playlist; at most ``limit`` when it is given.
+
+    The limit goes to yt-dlp itself (--playlist-end): a mix of thousands of
+    videos is not parsed whole just to be cut afterwards.
+    """
+    cap = ["--playlist-end", str(limit)] if limit else []
     result = ingest.run_yt_dlp(
-        [*ingest.ytdlp_base(), "-J", "--flat-playlist", url],
+        [*ingest.ytdlp_base(), "-J", "--flat-playlist", *cap, url],
         timeout=180,
     )
     if result.returncode != 0:

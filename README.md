@@ -269,7 +269,8 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `GET` | `/api/plays/stats` | Skip rate overall and per queue kind |
 | `POST` | `/api/import` | Take audio files from disk through the same pipeline |
 | `GET` | `/api/search` | Look for a track on YouTube without downloading |
-| `POST` | `/api/import-playlist` | Queue a whole playlist from one link: YouTube (including YouTube Music albums), Spotify, or a Deezer album |
+| `POST` | `/api/import-playlist` | Queue a whole playlist from one link: YouTube (including YouTube Music albums), Spotify, or a Deezer album. YouTube and Spotify run in the background (answer 202 with a job id; capped by `MAX_QUEUE_SIZE`) |
+| `GET` | `/api/import-playlist/{job}` | Progress and result of that import: read / queued / not found / did not fit. 404 after a service restart |
 | `GET` | `/api/albums/search?q=` | Albums on Deezer matching free text, to choose one |
 | `POST` | `/api/import-album` | `{"id"}`: queue every track of that Deezer album, tagged as that album |
 | `GET` | `/api/shuffle` | Build a queue (`mode=smart` or `plain`) |

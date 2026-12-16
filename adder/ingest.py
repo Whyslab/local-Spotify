@@ -642,6 +642,25 @@ def ytdlp_base() -> list[str]:
     return command
 
 
+# Последний ответ check_dependencies и то, по чему он получен: /health зовёт его
+# раз в три секунды, а shutil.which обходит весь PATH по каждому имени.
+_DEPS_CACHE: tuple[tuple, tuple, dict[str, str]] | None = None
+
+
+def _stat_key(path: str) -> tuple | None:
+    try:
+        st = os.stat(path or ".")
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_mode, st.st_ino)
+
+
+def _path_stamp() -> tuple:
+    """PATH и состояние каждой его папки: файл появился или исчез — mtime папки."""
+    path = os.environ.get("PATH", "")
+    return (path, *(_stat_key(folder) for folder in path.split(os.pathsep)))
+
+
 def check_dependencies() -> dict[str, str]:
     """Report the external programs yt-dlp relies on that are missing from PATH.
 
@@ -649,11 +668,34 @@ def check_dependencies() -> dict[str, str]:
     without them every task fails in post-processing. Deno is the JavaScript
     runtime yt-dlp uses by default to solve YouTube's player challenges;
     without it some videos still download, others lose formats or fail.
+
+    Ответ помнится, пока не изменились PATH, его папки и найденные файлы
+    (заменён, лишён права на запуск): программу поставили или убрали —
+    следующий вызов видит это сразу, без перезапуска службы.
     """
-    return {
-        "ffmpeg": "ok" if shutil.which("ffmpeg") and shutil.which("ffprobe") else "missing",
-        "js_runtime": "ok" if shutil.which("deno") else "missing",
+    global _DEPS_CACHE
+    stamp = _path_stamp()
+    cached = _DEPS_CACHE
+    if cached and cached[0] == stamp and all(_stat_key(p) == k for p, k in cached[1]):
+        return dict(cached[2])
+    names = ("ffmpeg", "ffprobe", "deno")
+    found = {name: shutil.which(name) for name in names}
+    result = {
+        "ffmpeg": "ok" if found["ffmpeg"] and found["ffprobe"] else "missing",
+        "js_runtime": "ok" if found["deno"] else "missing",
     }
+    # За чем следить: за найденным и за любым файлом с этим именем в PATH — и
+    # за неисполняемым тоже: chmod +x не меняет mtime папки, а ответ меняет.
+    watched = {
+        p
+        for folder in os.environ.get("PATH", "").split(os.pathsep)
+        for name in names
+        if os.path.lexists(p := os.path.join(folder or ".", name))
+    } | {p for p in found.values() if p}
+    seen = tuple((p, _stat_key(p)) for p in sorted(watched))
+    # Найденный путь, которого нет на диске, ничем не подтвердить — не помним.
+    _DEPS_CACHE = (stamp, seen, result) if all(_stat_key(p) for p in found.values() if p) else None
+    return dict(result)
 
 
 def log_missing_dependencies() -> None:
@@ -1911,21 +1953,14 @@ def import_dir() -> Path:
     return path
 
 
-def move_atomic(source: Path, target: Path) -> None:
-    """Переложить ``source`` в ``target`` так, чтобы на ``target`` не было полфайла.
+def _copy_beside(source: Path, target: Path) -> Path:
+    """Полная копия ``source`` в скрытый файл рядом с ``target``; вернуть его путь.
 
-    Один диск — ``os.replace``, он атомарен. Между дисками shutil.move — это
-    копирование и удаление: сбой посреди оставлял на итоговом имени огрызок, и
-    индекс фонотеки видел его как трек. Здесь копия идёт в скрытый файл рядом
-    (``.имя.<хвост>.part`` — расширения аудио нет, индекс его не берёт), потом
-    fsync и ``os.replace``. Не вышло — временный файл убирается, исходный цел.
+    ``.имя.<хвост>.part`` — расширения аудио нет, индекс его не берёт. Копия
+    сброшена на диск (fsync). Не вышло — файл убирается, исходный цел. Если
+    процесс убит посреди копии, огрызок остаётся: его убирает
+    recover_library_leftovers при запуске.
     """
-    try:
-        os.replace(source, target)
-        return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
     part = target.with_name(f".{target.stem[:32]}.{secrets.token_hex(8)}.part")
     try:
         with open(source, "rb") as src, open(part, "xb") as dst:
@@ -1933,12 +1968,97 @@ def move_atomic(source: Path, target: Path) -> None:
             dst.flush()
             os.fsync(dst.fileno())
         shutil.copystat(source, part)
+    except BaseException:
+        with suppress(OSError):
+            part.unlink()
+        raise
+    return part
+
+
+def move_atomic(source: Path, target: Path) -> None:
+    """Переложить ``source`` в ``target`` так, чтобы на ``target`` не было полфайла.
+
+    Один диск — ``os.replace``, он атомарен. Между дисками shutil.move — это
+    копирование и удаление: сбой посреди оставлял на итоговом имени огрызок, и
+    индекс фонотеки видел его как трек. Здесь копия идёт в скрытый файл рядом
+    (_copy_beside), потом ``os.replace``. Не вышло — временный файл убирается,
+    исходный цел.
+    """
+    try:
+        os.replace(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    part = _copy_beside(source, target)
+    try:
         os.replace(part, target)
     except BaseException:
         with suppress(OSError):
             part.unlink()
         raise
-    source.unlink()
+    # Исходник могли убрать за это время (уборка tmp): трек уже на месте.
+    source.unlink(missing_ok=True)
+
+
+# Хвост из write_atomic и _copy_beside: «.имя.<16 hex>.part».
+_STALE_PART = re.compile(r"^\..+\.[0-9a-f]{16}\.part$")
+STALE_PART_SECONDS = 24 * 3600
+_HOLD_SUFFIX = ".replaced"
+
+
+def recover_library_leftovers(now: float | None = None) -> dict[str, int]:
+    """При запуске: прибрать за убитым процессом, не потеряв ни одного трека.
+
+    * ``.имя.<хвост>.part`` старше суток — огрызок копии. Моложе — возможно, чья-то
+      копия идёт прямо сейчас, не трогаем. Это временный файл: единственной
+      копии трека в нём не бывает (исходник удаляется только после переименования).
+    * ``.имя.m4a.replaced`` — старый трек, отложенный _take_its_place. Основного
+      файла нет — процесс убит между двумя переименованиями: старый возвращается на
+      место, трек не пропадает. Основной есть — замена удалась, а корзина не
+      приняла: старый уходит в корзину, как должен был. Не вышло и это — лежит
+      как лежал. Сам .replaced не удаляется никогда.
+
+    Возвращает счётчики для журнала. Зовётся до рабочих потоков.
+    """
+    runtime.guard_real_library(config.LIBRARY, "clean up leftovers of a killed process")
+    now = time.time() if now is None else now
+    counts = {"parts_removed": 0, "restored": 0, "trashed": 0, "kept": 0}
+    for folder, dirs, files in os.walk(config.LIBRARY):
+        # Скрытые папки (.stfolder и подобные) — не наши.
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if not name.startswith("."):
+                continue
+            path = Path(folder) / name
+            try:
+                if _STALE_PART.match(name):
+                    if now - path.lstat().st_mtime > STALE_PART_SECONDS:
+                        path.unlink()
+                        counts["parts_removed"] += 1
+                elif name.endswith(_HOLD_SUFFIX) and len(name) > len(_HOLD_SUFFIX) + 1:
+                    _settle_hold(path, counts)
+            except OSError as exc:
+                logger.warning("Остаток %s не разобран: %s", path, exc)
+    if any(counts.values()):
+        logger.info("Остатки прерванной записи в фонотеке: %s", counts)
+    return counts
+
+
+def _settle_hold(hold: Path, counts: dict[str, int]) -> None:
+    target = hold.with_name(hold.name[1 : -len(_HOLD_SUFFIX)])
+    with runtime.FILE_LOCK:
+        if not os.path.lexists(target):
+            os.replace(hold, target)
+            counts["restored"] += 1
+            logger.warning("Трек %s вернулся на место: процесс был прерван при замене", target.name)
+            return
+        try:
+            library.move_to_trash(hold, target.relative_to(config.LIBRARY))
+            counts["trashed"] += 1
+        except Exception as exc:  # noqa: BLE001 — оставляем на месте, это данные
+            counts["kept"] += 1
+            logger.warning("Старая версия %s осталась как %s: %s", target.name, hold.name, exc)
 
 
 def write_atomic(target: Path, data: bytes) -> None:
@@ -2086,6 +2206,11 @@ def _names_the_same_file(rel_path: str, target: Path) -> bool:
         return False
 
 
+def _same_disk(file: Path, folder: Path) -> bool:
+    """Переименование файла в папку не копирует (один диск)."""
+    return os.stat(file).st_dev == os.stat(folder).st_dev
+
+
 def _take_its_place(temp_path: Path, target: Path, tid: int) -> None:
     """Put a replacement where the track it replaces is, under the same name.
 
@@ -2096,12 +2221,24 @@ def _take_its_place(temp_path: Path, target: Path, tid: int) -> None:
     runtime.guard_real_library(config.LIBRARY, "replace a track in place")
     relative = target.relative_to(config.LIBRARY)
     hold = target.with_name(f".{target.name}.replaced")
-    os.replace(target, hold)
+    # Копия между дисками — первой и долгой: пока она идёт, старый файл лежит на
+    # своём месте. Убитый тут процесс оставляет только огрызок .part, а трек
+    # цел. Потом два быстрых переименования подряд.
+    staged = temp_path if _same_disk(temp_path, target.parent) else _copy_beside(temp_path, target)
     try:
-        move_atomic(temp_path, target)
+        os.replace(target, hold)
+        try:
+            os.replace(staged, target)
+        except BaseException:
+            os.replace(hold, target)
+            raise
     except BaseException:
-        os.replace(hold, target)
+        if staged is not temp_path:
+            with suppress(OSError):
+                staged.unlink()
         raise
+    if staged is not temp_path:
+        temp_path.unlink(missing_ok=True)
     try:
         library.move_to_trash(hold, relative)
     except Exception as exc:  # noqa: BLE001 — новая версия уже на месте

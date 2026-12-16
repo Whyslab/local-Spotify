@@ -2800,6 +2800,56 @@ function restoreView() {
 
 /* ---------------- Playlist links ---------------- */
 
+/* Текст итога или хода импорта; один для опроса и для старого синхронного
+ * ответа (альбом Deezer приходит сразу готовым). */
+function playlistImportText(data) {
+    const parts = [];
+    if (data.state === "running") {
+        parts.push(data.stage === "reading" ? "Читаю плейлист…"
+            : `Обработано ${data.done} из ${data.read}, в очередь ${data.queued}`);
+    } else {
+        parts.push(`Прочитано ${data.read}, в очередь ${data.queued}`);
+    }
+    if (data.already) parts.push(`уже было ${data.already}`);
+    if (data.unmatched && data.unmatched.length) {
+        /* Not silently dropped: a track that could not be matched is
+         * named, because the alternative is discovering the gap months
+         * later with no way to tell what is missing. */
+        parts.push(`не нашлось ${data.unmatched.length}: ` +
+            data.unmatched.slice(0, 3).map(t => `${t.artist} — ${t.title}`).join("; ") +
+            (data.unmatched.length > 3 ? " и другие" : ""));
+    }
+    if (data.state === "error") parts.push("не вышло: " + (data.error || "ошибка"));
+    if (data.note) parts.push(data.note);
+    return parts.join(". ");
+}
+
+/* Импорт идёт на сервере в фоне: ответ POST — номер задания, ход и итог
+ * спрашиваем по нему. 404 — служба перезапускалась и задание потеряла;
+ * что успело встать в очередь, осталось в ней. */
+async function followPlaylistImport(job, result) {
+    let failures = 0;
+    for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        try {
+            const r = await fetch("/api/import-playlist/" + encodeURIComponent(job), { headers: headers() });
+            const data = await r.json().catch(() => ({}));
+            if (r.status === 404) { result.textContent = data.detail || "Импорт прерван"; return; }
+            if (!r.ok) throw new Error(data.detail || ("Ошибка " + r.status));
+            failures = 0;
+            result.textContent = playlistImportText(data);
+            tasks();
+            if (data.state !== "running") return;
+        } catch (e) {
+            /* Связь могла моргнуть; импорт на сервере идёт и без страницы. */
+            if (++failures >= 5) {
+                result.textContent = "Нет связи со службой: " + e.message + ". Импорт на сервере продолжается.";
+                return;
+            }
+        }
+    }
+}
+
 async function importPlaylists(links, result) {
     for (const url of links) {
         result.textContent = "Читаю плейлист…";
@@ -2811,18 +2861,8 @@ async function importPlaylists(links, result) {
             });
             const data = await r.json().catch(() => ({}));
             if (!r.ok) { result.textContent = data.detail || ("Ошибка " + r.status); continue; }
-
-            const parts = [`Прочитано ${data.read}, в очередь ${data.queued}`];
-            if (data.unmatched && data.unmatched.length) {
-                /* Not silently dropped: a track that could not be matched is
-                 * named, because the alternative is discovering the gap months
-                 * later with no way to tell what is missing. */
-                parts.push(`не нашлось ${data.unmatched.length}: ` +
-                    data.unmatched.slice(0, 3).map(t => `${t.artist} — ${t.title}`).join("; ") +
-                    (data.unmatched.length > 3 ? " и другие" : ""));
-            }
-            if (data.note) parts.push(data.note);
-            result.textContent = parts.join(". ");
+            if (data.job) await followPlaylistImport(data.job, result);
+            else result.textContent = playlistImportText(data);
         } catch (e) {
             result.textContent = e.message;
         }

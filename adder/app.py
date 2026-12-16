@@ -64,6 +64,7 @@ from . import (
     notify,
     opusgain,
     outside,
+    playlist_import,
     playlist_similar,
     playlists,
     radio,
@@ -154,6 +155,13 @@ async def lifespan(app: FastAPI):
     runtime.active_workers.clear()
 
     ingest.log_missing_dependencies()
+
+    # Огрызки копий и отложенные «.replaced» от процесса, убитого посреди записи
+    # в фонотеку. Сбой уборки службу не останавливает.
+    try:
+        ingest.recover_library_leftovers()
+    except Exception:
+        logger.exception("Уборка остатков записи в фонотеке не вышла")
 
     # Recover tasks left unfinished by a previous process.
     task_queue.recover_queued_tasks()
@@ -744,7 +752,12 @@ def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
 def tasks(authenticated: bool = Depends(verify_token)):
     rows = db.db_query("SELECT * FROM tasks ORDER BY id DESC LIMIT 50")
     for row in rows:
-        _describe_task(row)
+        row["gone"] = row["status"] == "done" and _can_requeue(row)
+    # «Заменён» — по исчезнувшим, одной пачкой запросов: по запросу-другому на
+    # каждую из 50 строк, да ещё каждый со своим соединением, — на каждый опрос.
+    moved = library.replaced_by_many([row["result_path"] for row in rows if row["gone"]])
+    for row in rows:
+        row["replaced"] = row["gone"] and moved.get(row["result_path"]) is not None
     return rows
 
 
@@ -1897,29 +1910,10 @@ def import_playlist(req: PlaylistImportRequest, authenticated: bool = Depends(ve
     """
     url = (req.url or "").strip()
 
+    # YouTube и Spotify — в фоне: ответ сразу, ход и итог — GET ниже. Что в
+    # очередь не влезло, считается в задании (playlist_import), не теряется.
     if sources.spotify_playlist_id(url):
-        try:
-            candidates, truncated = sources.spotify_playlist(url)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
-
-        queued, unmatched = _queue_candidates(candidates)
-
-        return {
-            "source": "spotify",
-            "read": len(candidates),
-            "queued": len(queued),
-            "unmatched": unmatched,
-            # The embed page carries no total, so this cannot be "100 of N" --
-            # only "this is as far as the source goes".
-            "truncated": truncated,
-            "note": (
-                f"Spotify отдаёт не больше {sources.SPOTIFY_EMBED_LIMIT} треков по ссылке "
-                "и не сообщает, сколько их всего. Полный список — импортом из CSV."
-                if truncated
-                else ""
-            ),
-        }
+        return _start_playlist_import("spotify", url)
 
     album_id = sources.deezer_album_id(url)
     if album_id:
@@ -1928,24 +1922,30 @@ def import_playlist(req: PlaylistImportRequest, authenticated: bool = Depends(ve
     is_valid, error_msg = ingest.validate_url(url)
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_msg)
-    try:
-        video_urls = sources.youtube_playlist(url)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+    return _start_playlist_import("youtube", url)
 
-    queued = []
-    for video_url in video_urls:
-        tid = _queue_source(video_url)
-        if tid is not None:
-            queued.append(tid)
-    return {
-        "source": "youtube",
-        "read": len(video_urls),
-        "queued": len(queued),
-        "unmatched": [],
-        "truncated": False,
-        "note": "",
-    }
+
+def _start_playlist_import(source: str, url: str) -> JSONResponse:
+    try:
+        job = playlist_import.start(source, url, _queue_source)
+    except playlist_import.TooManyJobs as exc:
+        raise HTTPException(
+            status_code=429, detail="Уже идут три импорта плейлистов — дождись их конца"
+        ) from exc
+    return JSONResponse(status_code=202, content=job)
+
+
+@app.get("/api/import-playlist/{job_id}")
+def import_playlist_status(job_id: str, authenticated: bool = Depends(verify_token)):
+    """Ход импорта плейлиста. 404 — задания нет: служба перезапускалась."""
+    job = playlist_import.get(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Импорт не найден: служба перезапускалась, и он прерван. "
+            "Что успело встать в очередь — осталось в ней.",
+        )
+    return job
 
 
 # ---------------------------------------------------------------------------
@@ -2033,7 +2033,11 @@ def stream(request: Request, path: str, exp: str = "", sig: str = "", norm: str 
     # starlette parses the header, answers 206, and returns 416 on a bad range.
     # По расширению: mp3, flac и opus из импорта с меткой audio/mp4 Safari
     # может не сыграть вовсе.
-    return FileResponse(track, media_type=media_type, filename=track.name)
+    # inline, как у opusgain.response: filename= по умолчанию даёт «attachment»,
+    # а это поток для проигрывателя, не загрузка.
+    return FileResponse(
+        track, media_type=media_type, filename=track.name, content_disposition_type="inline"
+    )
 
 
 STREAM_TYPES = {
@@ -3754,9 +3758,7 @@ def health(credentials: HTTPAuthorizationCredentials = Security(security)):
             if db_status == "ok"
             else []
         ),
-        "plays_logged": (
-            db.db_query("SELECT COUNT(*) AS n FROM plays")[0]["n"] if db_status == "ok" else 0
-        ),
+        "plays_logged": db.plays_logged() if db_status == "ok" else 0,
     }
 
     if not healthy:
