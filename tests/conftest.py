@@ -137,6 +137,10 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
     # ставит задачу без рабочих потоков, оставлял её здесь навсегда, и
     # скачивания со стороны в следующих тестах ждали «своих задач» вечно.
     monkeypatch.setattr(runtime, "PROCESSING_URLS", set())
+    # Задания импорта плейлистов — тоже в памяти процесса; каждому тесту свои.
+    from adder import playlist_import
+
+    monkeypatch.setattr(playlist_import, "_JOBS", {})
     # Всё, куда служба пишет, — во временную папку теста, даже если тест
     # сам об этом не подумал. Иначе TestClient на выходе чистил настоящий
     # adder/tmp — там живая служба держит скачивания в процессе, — а на входе

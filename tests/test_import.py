@@ -221,6 +221,21 @@ def test_no_match_is_better_than_a_wrong_one(monkeypatch):
     assert sources.best_youtube_match(sources.Candidate("ROCKET", "Monday", 169)) is None
 
 
+def _finished(client, started, timeout=10.0):
+    """Импорт плейлиста идёт в фоне: ответ POST — номер задания, итог — по нему."""
+    import time
+
+    assert started.status_code == 202, started.text
+    job = started.json()["job"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(f"/api/import-playlist/{job}").json()
+        if body["state"] != "running":
+            return body
+        time.sleep(0.02)
+    raise AssertionError("импорт плейлиста не закончился")
+
+
 def test_spotify_links_are_recognised():
     assert (
         sources.spotify_playlist_id("https://open.spotify.com/playlist/3HmDyWuVf4ahwj") is not None
@@ -235,10 +250,13 @@ def test_a_truncated_spotify_playlist_says_so(client, monkeypatch):
     monkeypatch.setattr(sources, "spotify_playlist", lambda url: (many, True))
     monkeypatch.setattr(sources, "best_youtube_match", lambda candidate: None)
 
-    body = client.post(
-        "/api/import-playlist",
-        json={"url": "https://open.spotify.com/playlist/3HmDyWuVf4ahwjDLLvovv1"},
-    ).json()
+    body = _finished(
+        client,
+        client.post(
+            "/api/import-playlist",
+            json={"url": "https://open.spotify.com/playlist/3HmDyWuVf4ahwjDLLvovv1"},
+        ),
+    )
 
     assert body["truncated"] is True
     assert body["read"] == sources.SPOTIFY_EMBED_LIMIT
@@ -254,10 +272,13 @@ def test_unmatched_playlist_tracks_are_reported(client, monkeypatch):
     )
     monkeypatch.setattr(sources, "best_youtube_match", lambda candidate: None)
 
-    body = client.post(
-        "/api/import-playlist",
-        json={"url": "https://open.spotify.com/playlist/abc"},
-    ).json()
+    body = _finished(
+        client,
+        client.post(
+            "/api/import-playlist",
+            json={"url": "https://open.spotify.com/playlist/abc"},
+        ),
+    )
 
     assert body["queued"] == 0
     assert body["unmatched"] == [{"artist": "Кто-то", "title": "Редкий трек"}]
@@ -267,16 +288,19 @@ def test_a_youtube_playlist_queues_every_video(client, monkeypatch):
     monkeypatch.setattr(
         sources,
         "youtube_playlist",
-        lambda url: [
+        lambda url, limit=None: [
             "https://www.youtube.com/watch?v=aaaaaaaaaaa",
             "https://www.youtube.com/watch?v=bbbbbbbbbbb",
         ],
     )
 
-    body = client.post(
-        "/api/import-playlist",
-        json={"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa"},
-    ).json()
+    body = _finished(
+        client,
+        client.post(
+            "/api/import-playlist",
+            json={"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa"},
+        ),
+    )
 
     assert body["source"] == "youtube"
     assert body["queued"] == 2

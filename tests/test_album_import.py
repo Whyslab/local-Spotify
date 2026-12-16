@@ -1,5 +1,7 @@
 """Whole albums: by Deezer link or by name, each track found on YouTube strictly."""
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -187,7 +189,7 @@ def test_a_youtube_music_album_link_is_a_playlist(monkeypatch, client):
     monkeypatch.setattr(
         sources,
         "youtube_playlist",
-        lambda url: [
+        lambda url, limit=None: [
             "https://www.youtube.com/watch?v=aaaaaaaaaaa",
             "https://www.youtube.com/watch?v=bbbbbbbbbbb",
         ],
@@ -198,9 +200,15 @@ def test_a_youtube_music_album_link_is_a_playlist(monkeypatch, client):
         json={"url": "https://music.youtube.com/playlist?list=OLAK5uy_kVkEsCWLs"},
         headers=AUTH,
     )
+    assert response.status_code == 202
+    for _ in range(500):  # импорт идёт в фоне
+        body = client.get(f"/api/import-playlist/{response.json()['job']}", headers=AUTH).json()
+        if body["state"] != "running":
+            break
+        time.sleep(0.02)
 
-    assert response.json()["source"] == "youtube"
-    assert response.json()["queued"] == 2
+    assert body["source"] == "youtube"
+    assert body["queued"] == 2
 
 
 def test_the_album_is_on_the_task_before_a_worker_can_take_it(client, monkeypatch):

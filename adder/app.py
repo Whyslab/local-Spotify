@@ -64,6 +64,7 @@ from . import (
     notify,
     opusgain,
     outside,
+    playlist_import,
     playlist_similar,
     playlists,
     radio,
@@ -1897,29 +1898,10 @@ def import_playlist(req: PlaylistImportRequest, authenticated: bool = Depends(ve
     """
     url = (req.url or "").strip()
 
+    # YouTube и Spotify — в фоне: ответ сразу, ход и итог — GET ниже. Что в
+    # очередь не влезло, считается в задании (playlist_import), не теряется.
     if sources.spotify_playlist_id(url):
-        try:
-            candidates, truncated = sources.spotify_playlist(url)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
-
-        queued, unmatched = _queue_candidates(candidates)
-
-        return {
-            "source": "spotify",
-            "read": len(candidates),
-            "queued": len(queued),
-            "unmatched": unmatched,
-            # The embed page carries no total, so this cannot be "100 of N" --
-            # only "this is as far as the source goes".
-            "truncated": truncated,
-            "note": (
-                f"Spotify отдаёт не больше {sources.SPOTIFY_EMBED_LIMIT} треков по ссылке "
-                "и не сообщает, сколько их всего. Полный список — импортом из CSV."
-                if truncated
-                else ""
-            ),
-        }
+        return _start_playlist_import("spotify", url)
 
     album_id = sources.deezer_album_id(url)
     if album_id:
@@ -1928,24 +1910,30 @@ def import_playlist(req: PlaylistImportRequest, authenticated: bool = Depends(ve
     is_valid, error_msg = ingest.validate_url(url)
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_msg)
-    try:
-        video_urls = sources.youtube_playlist(url)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+    return _start_playlist_import("youtube", url)
 
-    queued = []
-    for video_url in video_urls:
-        tid = _queue_source(video_url)
-        if tid is not None:
-            queued.append(tid)
-    return {
-        "source": "youtube",
-        "read": len(video_urls),
-        "queued": len(queued),
-        "unmatched": [],
-        "truncated": False,
-        "note": "",
-    }
+
+def _start_playlist_import(source: str, url: str) -> JSONResponse:
+    try:
+        job = playlist_import.start(source, url, _queue_source)
+    except playlist_import.TooManyJobs as exc:
+        raise HTTPException(
+            status_code=429, detail="Уже идут три импорта плейлистов — дождись их конца"
+        ) from exc
+    return JSONResponse(status_code=202, content=job)
+
+
+@app.get("/api/import-playlist/{job_id}")
+def import_playlist_status(job_id: str, authenticated: bool = Depends(verify_token)):
+    """Ход импорта плейлиста. 404 — задания нет: служба перезапускалась."""
+    job = playlist_import.get(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Импорт не найден: служба перезапускалась, и он прерван. "
+            "Что успело встать в очередь — осталось в ней.",
+        )
+    return job
 
 
 # ---------------------------------------------------------------------------

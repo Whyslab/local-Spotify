@@ -45,6 +45,7 @@ check has passed.
 - `adder/playlists.py`, `covers.py` — `.m3u` playlists and their covers
 - `adder/shuffle.py`, `outside.py`, `similar.py`, `moods.py`, `shelves.py`, `analysis.py` —
   shuffles, home shelves, tracks from outside the library, audio analysis scheduling
+- `adder/playlist_import.py` — import of a YouTube/Spotify playlist in a background thread (in-memory jobs, polled by `GET /api/import-playlist/{job}`; limited by `MAX_QUEUE_SIZE`)
 - `adder/lyrics.py`, `signing.py` (signed stream URLs), `sources.py` (search, playlist import)
 - `adder/studio.py` — YouTube Music lookup: the studio recording (explicit when there is one) instead
   of a clip, for links, imports, radio and search; any failure there means "download as before"
