@@ -1491,6 +1491,9 @@ function takeDeckAnswer(deck, data) {
     deck.next = Array.isArray(data.next) && data.next.length ? data.next : null;
     /* Ранние пропуски, которые сервер уже переставил дальше по кругу. */
     deck.moved = new Set(Array.isArray(data.moved) ? data.moved : []);
+    /* Пропуск ещё в отложенных (offline.js) — сервер о нём не знает и ставит
+     * трек на старое место: держим его вне маршрута, пока не дойдёт. */
+    for (const p of pendingDeckSkips(deck.key, deck.round)) deck.skippedOnce.add(p);
     /* Похожее из фонотеки, подмешанное в ответ (adder/deck.py, library_mix). */
     deck.extra = Array.isArray(data.extra) ? data.extra.filter(e => e && typeof e.path === "string") : [];
     deck.left = Number.isInteger(data.left) ? data.left : null;
@@ -1522,7 +1525,9 @@ async function playFromDeck(list, source, say) {
     if (ticket !== player.smartTicket) return;  // пока ждали, включили другое
     const tracks = list.map(t => t.path);
     const have = new Set(tracks);
-    const first = data && (data.order || []).find(p => have.has(p));
+    const waiting = new Set(data ? pendingDeckSkips(data.key, data.round) : []);
+    const ready = data ? (data.order || []).filter(p => have.has(p)) : [];
+    const first = ready.find(p => !waiting.has(p)) || ready[0];
     player.shuffle = "plain";
     if (!first) {
         playQueue(list, Math.floor(Math.random() * list.length), "plain", source);
