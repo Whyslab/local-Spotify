@@ -194,8 +194,8 @@ def similar_from_db(paths: list[str]) -> Similar | None:
     """Похожесть звучания (косинус эмбеддингов таблицы sonic) для ``sequence``."""
     import numpy as np
 
-    # Колода собирается под общей блокировкой колод: векторы читаются один
-    # раз, пока таблица sonic не изменится (ревью 12.12.2026: 10 МБ на сборку).
+    # Векторы читаются один раз, пока таблица sonic не изменится (ревью
+    # 12.12.2026: 10 МБ на сборку колоды).
     try:
         rows = db.db_query("SELECT COUNT(*) AS n, MAX(analyzed_at) AS at FROM sonic")
         stamp = (rows[0]["n"], rows[0]["at"]) if rows else None

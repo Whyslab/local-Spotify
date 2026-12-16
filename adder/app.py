@@ -2947,9 +2947,8 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
 
 def _cloud_lookup(meta: dict[str, dict]):
     """Облако звучания трека (adder/sonic.py) — для смены звучания в колоде
-    после пропусков подряд. Пространство грузится здесь, до замка колод
-    (deck.take держит его на всех колодах, а холодная сборка — секунды).
-    Сбой не роняет выдачу: без облаков колода просто не меняет звучание."""
+    после пропусков подряд. Сбой не роняет выдачу: без облаков колода просто
+    не меняет звучание."""
     try:
         space = sonic.load_space(list(meta.values()))
     except Exception:
