@@ -100,7 +100,24 @@ async function journalFlush(leaving = false) {
     }
 }
 
+/* Копия неотправленного — до 3000 событий, сотни килобайт без сети, и запись
+ * в localStorage держит страницу. Уход в фон — худший миг для этого: айфон в
+ * кармане как раз решает, жить ли странице. Поэтому там — отложенно и не чаще
+ * раза в JOURNAL_SAVE_MS; сразу — только когда страница закрывается. */
+const JOURNAL_SAVE_MS = 5000;
+let journalSavedAt = 0;
+let journalSaveTimer = null;
+
+function journalSaveSoon() {
+    if (journalSaveTimer !== null) return;
+    const wait = Math.max(250, journalSavedAt + JOURNAL_SAVE_MS - Date.now());
+    journalSaveTimer = setTimeout(journalSave, wait);
+}
+
 function journalSave() {
+    clearTimeout(journalSaveTimer);
+    journalSaveTimer = null;
+    journalSavedAt = Date.now();
     try {
         if (journalState.buffer.length) localStorage.setItem(JOURNAL_STORE_KEY, JSON.stringify(journalState.buffer.slice(-JOURNAL_KEEP)));
         else localStorage.removeItem(JOURNAL_STORE_KEY);
@@ -213,7 +230,7 @@ window.addEventListener("popstate", () => journal("nav", { how: "back/forward", 
 
 document.addEventListener("visibilitychange", () => {
     journal("page:" + document.visibilityState);
-    if (document.visibilityState === "hidden") { journalFlush(true); journalSave(); }
+    if (document.visibilityState === "hidden") { journalFlush(true); journalSaveSoon(); }
 });
 window.addEventListener("pagehide", () => { journal("page:leave"); journalFlush(true); journalSave(); });
 window.addEventListener("online", () => { journal("net:online"); journalFlush(); });
