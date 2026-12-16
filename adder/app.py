@@ -156,6 +156,13 @@ async def lifespan(app: FastAPI):
 
     ingest.log_missing_dependencies()
 
+    # Огрызки копий и отложенные «.replaced» от процесса, убитого посреди записи
+    # в фонотеку. Сбой уборки службу не останавливает.
+    try:
+        ingest.recover_library_leftovers()
+    except Exception:
+        logger.exception("Уборка остатков записи в фонотеке не вышла")
+
     # Recover tasks left unfinished by a previous process.
     task_queue.recover_queued_tasks()
 

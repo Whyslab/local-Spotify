@@ -6,6 +6,7 @@ mutagen code external players rely on, and the file is really moved into
 the library layout.
 """
 
+import os
 import shutil
 import sys
 import time
@@ -946,14 +947,15 @@ def test_a_failed_move_in_place_puts_the_old_file_back(app, monkeypatch):
     run(app)
     path = config.LIBRARY / "A/Singles/New.m4a"
     before = path.read_bytes()
-    real_move = ingest.move_atomic
+    real_replace = os.replace
 
-    def failing(src, dst):
-        if Path(dst) == path:
+    def failing(src, dst, *args, **kwargs):
+        # Новый файл ложится на место старого (старый уже отложен) — отказ тут.
+        if Path(dst) == path and Path(src).parent == runtime.TMP_DIR:
             raise OSError("disk full")
-        return real_move(src, dst)
+        return real_replace(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(ingest, "move_atomic", failing)
+    monkeypatch.setattr(os, "replace", failing)
     task = _replace(app, monkeypatch, "A/Singles/New.m4a")
 
     assert task["status"] == "error"
