@@ -270,3 +270,96 @@ def test_a_source_that_vanished_after_the_copy_is_not_an_error(lib, monkeypatch)
     ingest.move_atomic(source, target)
 
     assert target.read_bytes() == FIXTURE.read_bytes()
+
+
+def test_an_old_version_waiting_for_the_trash_is_not_overwritten_by_the_next_replacement(lib):
+    """Корзина отказала в прошлый раз, версия лежит как .replaced — другой копии нет."""
+    target = _old(lib)
+    hold = lib / ".Song.m4a.replaced"
+    hold.write_bytes(b"FIRST")
+
+    ingest._take_its_place(_new(), target, 1)
+
+    assert target.read_bytes() == FIXTURE.read_bytes()
+    kept = sorted(p.read_bytes() for p in runtime.TRASH_DIR.rglob("*.m4a"))
+    assert kept == sorted([b"FIRST", b"OLD" * 100])
+    assert _leftovers(config.LIBRARY) == []
+
+
+@pytest.mark.parametrize("cross_disk", [False, True])
+def test_a_waiting_version_the_trash_still_refuses_stops_the_replacement(
+    lib, monkeypatch, cross_disk
+):
+    target = _old(lib)
+    hold = lib / ".Song.m4a.replaced"
+    hold.write_bytes(b"FIRST")
+    if cross_disk:
+        _cross_disk(monkeypatch)
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EACCES, "no")
+
+    monkeypatch.setattr(library, "move_to_trash", refuse)
+    source = _new()
+
+    with pytest.raises(OSError):
+        ingest._take_its_place(source, target, 1)
+
+    assert target.read_bytes() == b"OLD" * 100
+    assert hold.read_bytes() == b"FIRST"
+    assert source.exists()
+    assert _leftovers(config.LIBRARY) == [".Song.m4a.replaced"]
+
+
+def test_one_device_number_that_cannot_rename_is_copied_instead(lib, monkeypatch):
+    """bind-mount: st_dev совпал, а rename даёт EXDEV — замена всё равно проходит."""
+    target = _old(lib)
+    source = _new()
+    real = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    ingest._take_its_place(source, target, 1)
+
+    assert target.read_bytes() == FIXTURE.read_bytes()
+    assert not source.exists()
+    assert _leftovers(config.LIBRARY) == []
+    assert [p.read_bytes() for p in runtime.TRASH_DIR.rglob("Song.m4a")] == [b"OLD" * 100]
+
+
+def test_a_deleted_track_does_not_come_back_as_its_older_version(lib):
+    target = _old(lib)
+    (lib / ".Song.m4a.replaced").write_bytes(b"FIRST")
+
+    library.delete_track(str(target.relative_to(config.LIBRARY)))
+    ingest.recover_library_leftovers()
+
+    assert not target.exists()
+    kept = sorted(p.read_bytes() for p in runtime.TRASH_DIR.rglob("*.m4a"))
+    assert kept == sorted([b"FIRST", b"OLD" * 100])
+
+
+def test_the_only_living_copy_returns_before_a_replacement(lib, monkeypatch):
+    """Трек остался только как .replaced: сбой замены не должен увезти его в корзину."""
+    target = lib / "Song.m4a"
+    (lib / ".Song.m4a.replaced").write_bytes(b"ONLY")
+    source = _new()
+    real = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EIO, "boom")
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    with pytest.raises(OSError):
+        ingest._take_its_place(source, target, 1)
+
+    assert target.read_bytes() == b"ONLY"
+    assert not list(runtime.TRASH_DIR.rglob("*.m4a"))

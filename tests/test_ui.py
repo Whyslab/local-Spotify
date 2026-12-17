@@ -3950,9 +3950,9 @@ def test_an_accepted_early_skip_syncs_the_deck_at_once(page):
             Object.assign(deck, {key: 'playlist:S', round: 1, order: q.map(t => t.path)});
             player.shuffle = 'plain';
             playQueue(q, 0, 'plain', {kind: 'playlist', name: 'S'}, {deck});
-            const report = async (finished, seconds) => {
+            const report = async (finished, seconds, key = 'playlist:S') => {
                 player.index = player.order[0]; player.orderAt = 0;
-                player.playingDeck = {key: 'playlist:S', round: 1};
+                player.playingDeck = {key, round: 1};
                 player.started = true; player.reported = false;
                 Object.defineProperty(player.audio, 'currentTime', {value: seconds, configurable: true});
                 takes = 0; reportPlay(finished);
@@ -3962,22 +3962,36 @@ def test_an_accepted_early_skip_syncs_the_deck_at_once(page):
             };
             out.skip = await report(false, 3);
             out.finished = await report(true, 170);
+            // Пропуск из прежней колоды двигает трек и в этой.
+            out.other = await report(false, 3, 'library');
         } finally { playAt = realPlayAt; window.fetch = realFetch; fetchDeck = realDeck; setShuffle(false); }
         return out;
     })()"""
     )
-    assert calls == {"skip": 1, "finished": 0}
+    assert calls == {"skip": 1, "finished": 0, "other": 1}
 
 
-@pytest.mark.parametrize("refusal", ["429", "offline"])
-def test_a_postponed_early_skip_still_counts(page, server, refusal):
-    """Пропуск ушёл в отложенные (нет сети или 429): пока он не дошёл, сервер
-    держит трек на старом месте, и «Перемешать» начинало бы с него же; а когда
-    дошёл — трек возвращается в маршрут сразу, на новое место, а не пропадает
-    из очереди до следующей сверки (остаток разбора 12.12.2026)."""
+ROUTE_NOW = "player.order.map(i => player.queue[i].path)"
+WAITING = "JSON.parse(localStorage.getItem('pendingPlays') || '[]').length"
+SHUFFLE_DECK3 = (
+    "(async () => { setShuffle(false); player.queue = []; player.index = -1;"
+    " await playFromDeck(player.playlist.entries, {kind: 'playlist', name: 'Колода3'});"
+    " return player.deck.key; })()"
+)
+# Играющий трек — первый в маршруте; дослушан или пропущен на первых секундах.
+REPORT_FIRST = (
+    "(finished) => { player.index = player.order[0]; player.orderAt = 0;"
+    " player.playingDeck = {key: player.deck.key, round: player.deck.round};"
+    " player.started = true; player.reported = false; reportPlay(finished); }"
+)
+
+
+@pytest.fixture()
+def deck3(page, server):
+    """Подборка из сорока треков с нетронутой колодой; звук не нужен."""
     from adder import db, deck
 
-    # Второй вариант теста — другой браузер: без чужой брони и с нового круга.
+    # Другой тест — другой браузер: без чужой брони и с нового круга.
     deck.forget_leases()
     db.db_exec("DELETE FROM decks WHERE key = 'playlist:Колода3'")
     root = server["root"]
@@ -3990,50 +4004,12 @@ def test_a_postponed_early_skip_still_counts(page, server, refusal):
     lines = [f"Deck3/Singles/{i:02}.opus" for i in range(40)]
     (root / "Колода3.m3u").write_text("\n".join(lines) + "\n", encoding="utf-8")
     library.invalidate_library_index()
-    shuffle = (
-        "(async () => { await playFromDeck(player.playlist.entries,"
-        " {kind: 'playlist', name: 'Колода3'}); return player.deck.key; })()"
-    )
-    route_now = "player.order.map(i => player.queue[i].path)"
-    waiting = "JSON.parse(localStorage.getItem('pendingPlays') || '[]').length"
     try:
         page.evaluate("window.__realPlayAt = playAt; playAt = async () => true; true")
         page.evaluate("localStorage.setItem('pendingPlays', '[]'); PLAY_RETRY_MS = 600000; true")
         page.evaluate("openPlaylist('Колода3')")
         page.wait_for_function("player.playlist && player.playlist.entries.length === 40")
-        assert page.evaluate(shuffle) == "playlist:Колода3"
-        skipped = page.evaluate(route_now)[0]
-
-        refuse = (
-            (lambda r: r.abort())
-            if refusal == "offline"
-            else (lambda r: r.fulfill(status=429, headers={"Retry-After": "600"}, json={}))
-        )
-        page.route("**/api/plays", refuse)
-        page.evaluate(
-            "player.index = player.order[0]; player.orderAt = 0;"
-            " player.playingDeck = {key: player.deck.key, round: player.deck.round};"
-            " player.started = true; player.reported = false; reportPlay(false); true"
-        )
-        page.wait_for_function(waiting + " === 1")
-
-        # Новая сессия до доставки: не с пропущенного и без него в маршруте.
-        page.evaluate("setShuffle(false); player.queue = []; player.index = -1; true")
-        page.evaluate(shuffle)
-        route = page.evaluate(route_now)
-        assert len(route) == 39 and skipped not in route
-        # И сверка до доставки его на старое место не возвращает.
-        assert page.evaluate("syncDeck()") is True
-        assert skipped not in page.evaluate(route_now)
-
-        # Дошёл — сервер переставил, и трек снова в маршруте, во второй половине.
-        page.unroute("**/api/plays")
-        page.evaluate("flushPendingPlays()")
-        page.wait_for_function(waiting + " === 0")
-        page.wait_for_function(f"({route_now}).includes({json.dumps(skipped)})", timeout=5000)
-        route = page.evaluate(route_now)
-        assert sorted(route) == sorted(lines)
-        assert route.index(skipped) >= len(route) // 2 - 1
+        yield lines
     finally:
         page.unroute("**/api/plays")
         page.evaluate(
@@ -4044,6 +4020,100 @@ def test_a_postponed_early_skip_still_counts(page, server, refusal):
         (root / "Колода3.m3u").unlink()
         shutil.rmtree(root / "Deck3")
         library.invalidate_library_index()
+
+
+def _deliver(page):
+    page.unroute("**/api/plays")
+    page.evaluate("flushPendingPlays()")
+    page.wait_for_function(WAITING + " === 0")
+
+
+@pytest.mark.parametrize("refusal", ["429", "offline"])
+def test_a_postponed_early_skip_still_counts(page, deck3, refusal):
+    """Пропуск ушёл в отложенные (нет сети или 429): пока он не дошёл, сервер
+    держит трек на старом месте, и «Перемешать» начинало бы с него же; а когда
+    дошёл — трек возвращается в маршрут сразу, на новое место, а не пропадает
+    из очереди до следующей сверки (остаток разбора 12.12.2026)."""
+    assert page.evaluate(SHUFFLE_DECK3) == "playlist:Колода3"
+    skipped = page.evaluate(ROUTE_NOW)[0]
+    refuse = (
+        (lambda r: r.abort())
+        if refusal == "offline"
+        else (lambda r: r.fulfill(status=429, headers={"Retry-After": "600"}, json={}))
+    )
+    page.route("**/api/plays", refuse)
+    page.evaluate(REPORT_FIRST, False)
+    page.wait_for_function(WAITING + " === 1")
+
+    # Новая сессия до доставки: не с пропущенного и без него в маршруте.
+    page.evaluate(SHUFFLE_DECK3)
+    route = page.evaluate(ROUTE_NOW)
+    assert len(route) == 39 and skipped not in route
+    # И сверка до доставки его на старое место не возвращает.
+    assert page.evaluate("syncDeck()") is True
+    assert skipped not in page.evaluate(ROUTE_NOW)
+
+    # Дошёл — сервер переставил, и трек снова в маршруте, во второй половине.
+    _deliver(page)
+    page.wait_for_function(f"({ROUTE_NOW}).includes({json.dumps(skipped)})", timeout=5000)
+    route = page.evaluate(ROUTE_NOW)
+    assert sorted(route) == sorted(deck3)
+    assert route.index(skipped) >= len(route) // 2 - 1
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["дослушан", "пропущен второй раз"])
+def test_a_postponed_end_of_a_track_keeps_it_out_of_the_round(page, deck3, finished):
+    """Отложенное прослушивание и второй пропуск за круг — «сыграно»: новая
+    сессия не начинает с только что слышанного, и в маршруте его нет ни до
+    доставки, ни после."""
+    page.evaluate(SHUFFLE_DECK3)
+    track = page.evaluate(ROUTE_NOW)[0]
+    if not finished:  # первый пропуск дошёл: сервер его уже переставил
+        page.evaluate(REPORT_FIRST, False)
+        page.wait_for_function(f"player.deck.moved.has({json.dumps(track)})")
+        page.wait_for_timeout(1100)  # тот же трек в ту же секунду сервер счёл бы повтором
+        page.evaluate(SHUFFLE_DECK3)
+        assert track in page.evaluate(ROUTE_NOW)
+    page.route("**/api/plays", lambda r: r.abort())
+    page.evaluate(
+        "(track) => { const at = player.queue.findIndex(t => t.path === track);"
+        " player.order = [at, ...player.order.filter(i => i !== at)]; }",
+        track,
+    )
+    page.evaluate(REPORT_FIRST, finished)
+    page.wait_for_function(WAITING + " === 1")
+
+    page.evaluate(SHUFFLE_DECK3)
+    assert len(page.evaluate(ROUTE_NOW)) == 39 and track not in page.evaluate(ROUTE_NOW)
+    assert page.evaluate("syncDeck()") is True
+    assert track not in page.evaluate(ROUTE_NOW)
+    _deliver(page)
+    assert page.evaluate("syncDeck()") is True
+    assert sorted([*page.evaluate(ROUTE_NOW), track]) == sorted(deck3)
+
+
+def test_a_postponed_skip_from_another_deck_counts_here_too(page, deck3):
+    """Пропуск двигает трек во всех колодах — и отложенный из колоды фонотеки
+    держит его вне маршрута подборки, а дойдя, сразу ставит на новое место.
+    Пропуск не из колоды колод не трогает."""
+    page.evaluate(SHUFFLE_DECK3)
+    skipped, other = page.evaluate(ROUTE_NOW)[:2]
+    page.route("**/api/plays", lambda r: r.abort())
+    page.evaluate(
+        "([skipped, other]) => { const play = {played_seconds: 4, duration: 180, skipped: true,"
+        " source: 'player', mode: 'plain', heard_at: Math.floor(Date.now() / 1000)};"
+        " localStorage.setItem('pendingPlays', JSON.stringify(["
+        "  {...play, path: skipped, deck: {key: 'library', round: 7}},"
+        "  {...play, path: other, mode: 'manual'}])); }",
+        [skipped, other],
+    )
+    page.evaluate(SHUFFLE_DECK3)
+    route = page.evaluate(ROUTE_NOW)
+    assert route[0] == other and skipped not in route and len(route) == 39
+    _deliver(page)
+    page.wait_for_function(f"({ROUTE_NOW}).includes({json.dumps(skipped)})", timeout=5000)
+    route = page.evaluate(ROUTE_NOW)
+    assert route[0] == other and route.index(skipped) >= len(route) // 2 - 1
 
 
 def test_the_queue_shows_the_round_mixes_library_tracks_and_starts_a_new_round(page):

@@ -412,7 +412,8 @@ def test_next_during_the_bridge_starts_the_next_track_from_the_top(opened):
     start_and_reach_the_bridge(page)
     wait(page, "mix.run && mix.run.phase === 'bridge'", timeout=15)
     page.evaluate("nextTrack()")
-    wait(page, "player.index === 1 && !player.audio.paused")
+    # Пока B грузится, ещё звучит A: index уже новый, а время — прежнее.
+    wait(page, "player.index === 1 && !player.switching && !player.audio.paused")
     assert page.evaluate("mix.run") is None
     assert page.evaluate("player.audio.currentTime") < 3
 

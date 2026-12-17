@@ -798,11 +798,17 @@ function readPendingPlays() {
     return JSON.parse(localStorage.getItem(PENDING_PLAYS_KEY) || "[]");
 }
 
-/* Ранние пропуски этого круга колоды, которые ещё не дошли до сервера. */
-function pendingDeckSkips(key, round) {
+/* Двигает ли прослушивание колоды — как решает сервер (adder/deck.py, heard):
+ * дослушанное — всегда, ранний пропуск — только при обычном перемешивании. */
+function movesDecks(play) { return Boolean(play && (play.deck || !play.skipped)); }
+
+/* Пути, чьё место в колоде изменится, когда отложенное дойдёт. Прослушивание
+ * отмечает трек во всех колодах, поэтому и чужое — по пути; мимо только другой
+ * круг этой же колоды. */
+function pendingDeckPaths(key, round) {
     try {
         return readPendingPlays()
-            .filter(p => p && p.skipped && p.deck && p.deck.key === key && p.deck.round === round)
+            .filter(p => movesDecks(p) && !(p.deck && p.deck.key === key && p.deck.round !== round))
             .map(p => p.path);
     } catch (e) { return []; /* без хранилища отложенных нет */ }
 }
@@ -815,7 +821,7 @@ async function flushPendingPlays() {
     try { pending = readPendingPlays(); } catch (e) { return; }
     if (!pending.length) return;
     flushingPlays = true;
-    let skipArrived = false;
+    let moved = false;
     try {
         while (pending.length) {
             const item = pending[0];
@@ -827,7 +833,7 @@ async function flushPendingPlays() {
             /* Сервер не принял — повтор позже; 422 — битая запись, выбросить. */
             if (!r.ok && r.status !== 422) { retryPendingPlaysLater(r); break; }
             playRetryFailures = 0;
-            if (r.ok && item.skipped && item.deck && player.deck && player.deck.key === item.deck.key) skipArrived = true;
+            if (r.ok && movesDecks(item)) moved = true;
             /* Перечитать: пока шёл запрос, queuePlay мог дописать новое. */
             pending = readPendingPlays();
             if (pending.length && JSON.stringify(pending[0]) === JSON.stringify(item)) pending.shift();
@@ -838,10 +844,10 @@ async function flushPendingPlays() {
     } finally {
         flushingPlays = false;
     }
-    /* Отложенный пропуск дошёл — сервер переставил трек: сверка возвращает его
-     * в маршрут на новое место, как после обычного пропуска (reportPlay).
+    /* Отложенное дошло — сервер отметил трек во всех колодах: сверка ставит
+     * пропущенный на новое место, как после обычного пропуска (reportPlay).
      * Раньше он оставался вне очереди до следующей сверки. */
-    if (skipArrived) syncDeck();
+    if (moved) syncDeck();
 }
 
 window.addEventListener("online", () => { flushPendingPlays(); reconcileDownloads(); });

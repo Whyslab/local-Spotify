@@ -39,11 +39,13 @@ Discogs-EffNet и оценки настроения (``scripts/embed_audio.py``,
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import random
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -254,6 +256,8 @@ class Space:
     sound_scale: float  # медиана косинусного расстояния между треками
     index: dict[str, int] = field(default_factory=dict)
     mood: dict[str, np.ndarray] = field(default_factory=dict)
+    # Номер сборки — ключ для кэшей поверх пространства (полки главной).
+    serial: int = field(default_factory=itertools.count(1).__next__)
 
     def __post_init__(self) -> None:
         self.index = {path: i for i, path in enumerate(self.paths)}
@@ -791,7 +795,11 @@ def report(queue: list[shuffle.Track], space: Space, meta: dict[str, dict]) -> d
 # Загрузка из базы (кэш на процесс)
 
 # generation растёт при forget(): сборка, начатая до него, кэш не трогает.
-_CACHE: dict = {"key": None, "space": None, "generation": 0}
+# retry_at — раньше этого (time.monotonic) фоновая пересборка не повторяется.
+_CACHE: dict = {"key": None, "space": None, "generation": 0, "retry_at": 0.0}
+# Пересборка не удалась — следующая не раньше: иначе каждый запрос заводил бы
+# поток и писал в журнал одну и ту же ошибку.
+REBUILD_PAUSE = 60.0
 _CACHE_LOCK = threading.Lock()
 _BUILD_LOCK = threading.Lock()
 
@@ -824,8 +832,9 @@ def load_space(index_rows: list[dict]) -> Space | None:
         if _CACHE["key"] == key:
             return _CACHE["space"]
         previous, generation = _CACHE["space"], _CACHE["generation"]
+        paused = time.monotonic() < _CACHE["retry_at"]
     if previous is not None:
-        if _BUILD_LOCK.acquire(blocking=False):
+        if not paused and _BUILD_LOCK.acquire(blocking=False):
             try:
                 threading.Thread(
                     target=_rebuild, args=(index_rows, key, generation), daemon=True
@@ -843,8 +852,11 @@ def _rebuild(index_rows: list[dict], key: tuple, generation: int) -> None:
     """Фоновая пересборка; ``_BUILD_LOCK`` взял load_space."""
     try:
         _build_and_keep(index_rows, key, generation)
-    except Exception:  # noqa: BLE001 — остаётся прежнее, следующий запрос попробует снова
+    except Exception:  # noqa: BLE001 — остаётся прежнее, через минуту — снова
         logger.exception("Звучание не пересобралось — пока прежнее")
+        with _CACHE_LOCK:
+            if _CACHE["generation"] == generation:
+                _CACHE["retry_at"] = time.monotonic() + REBUILD_PAUSE
     finally:
         _BUILD_LOCK.release()
 
@@ -905,6 +917,7 @@ def forget() -> None:
         _CACHE["key"] = None
         _CACHE["space"] = None
         _CACHE["generation"] += 1
+        _CACHE["retry_at"] = 0.0
     with _TEXTS_LOCK:
         _TEXTS.clear()
 

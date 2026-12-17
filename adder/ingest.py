@@ -2211,6 +2211,23 @@ def _same_disk(file: Path, folder: Path) -> bool:
     return os.stat(file).st_dev == os.stat(folder).st_dev
 
 
+def _swap_in(staged: Path, target: Path, hold: Path) -> None:
+    """``target`` отходит в ``hold``, ``staged`` встаёт на его место; сбой — всё как было."""
+    os.replace(target, hold)
+    try:
+        os.replace(staged, target)
+    except BaseException:
+        os.replace(hold, target)
+        raise
+
+
+def _drop_copy(staged: Path, original: Path) -> None:
+    """Убрать копию рядом с треком; сам скачанный файл не трогать."""
+    if staged is not original:
+        with suppress(OSError):
+            staged.unlink()
+
+
 def _take_its_place(temp_path: Path, target: Path, tid: int) -> None:
     """Put a replacement where the track it replaces is, under the same name.
 
@@ -2225,20 +2242,38 @@ def _take_its_place(temp_path: Path, target: Path, tid: int) -> None:
     # своём месте. Убитый тут процесс оставляет только огрызок .part, а трек
     # цел. Потом два быстрых переименования подряд.
     staged = temp_path if _same_disk(temp_path, target.parent) else _copy_beside(temp_path, target)
-    try:
-        os.replace(target, hold)
+    if os.path.lexists(hold):
+        # Прошлую старую версию корзина не приняла, и она ждёт здесь: второе
+        # переименование стёрло бы её. Не берёт и сейчас — замены нет, всё цело.
+        # Самого трека при этом нет — в .replaced единственная живая копия: на место.
         try:
-            os.replace(staged, target)
+            if os.path.lexists(target):
+                library.move_to_trash(hold, relative)
+            else:
+                os.replace(hold, target)
         except BaseException:
-            os.replace(hold, target)
+            _drop_copy(staged, temp_path)
+            raise
+    try:
+        _swap_in(staged, target, hold)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV or staged is not temp_path:
+            _drop_copy(staged, temp_path)
+            raise
+        # Номер диска один, а переименовать нельзя (bind-mount, overlayfs).
+        # Старый файл уже вернулся на место — копируем рядом и повторяем.
+        staged = _copy_beside(temp_path, target)
+        try:
+            _swap_in(staged, target, hold)
+        except BaseException:
+            _drop_copy(staged, temp_path)
             raise
     except BaseException:
-        if staged is not temp_path:
-            with suppress(OSError):
-                staged.unlink()
+        _drop_copy(staged, temp_path)
         raise
     if staged is not temp_path:
-        temp_path.unlink(missing_ok=True)
+        with suppress(OSError):  # трек уже на месте; остаток уберёт уборка tmp
+            temp_path.unlink()
     try:
         library.move_to_trash(hold, relative)
     except Exception as exc:  # noqa: BLE001 — новая версия уже на месте
