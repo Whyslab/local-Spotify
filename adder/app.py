@@ -2391,18 +2391,22 @@ def _queue_payload(queue: list[shuffle.Track], core: set[str] | None = None) -> 
 # /api/home. Полки и так меняются раз в сутки (shelves.shelf_seed), поэтому
 # ответ живёт MOOD_CACHE_TTL секунд или до перемен: другие сутки полок,
 # фонотека изменилась (invalidate_library_index), другое умное, новые
-# измерения темпа или звучания.
+# измерения темпа, пересобралось звучание.
 MOOD_CACHE_TTL = 15 * 60
 _MOOD_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "value": None}
 _MOOD_CACHE_LOCK = threading.Lock()
 
 
 def _mood_shelves(features: list[dict]) -> list[dict]:
-    try:
-        measured = db.db_query("SELECT COUNT(*) AS n, MAX(analyzed_at) AS at FROM sonic")[0]
-        sound = (measured["n"], measured["at"])
-    except Exception:  # noqa: BLE001 — нет таблицы: звучания нет, ключ без него
-        sound = None
+    # Номер пространства, а не подпись таблицы: новое звучание считается в фоне,
+    # и полки по прежнему запомнились бы под новой подписью на все 15 минут.
+    sound = None
+    if sonic.engine_level() == "sonic":
+        try:
+            space = sonic.load_space(library.library_index())
+            sound = space.serial if space is not None else None
+        except Exception:  # noqa: BLE001 — ключ без звучания; сбой запишет сам расчёт
+            sound = None
     key = (
         shelves.shelf_seed(),
         library.index_generation(),

@@ -396,7 +396,7 @@ def test_home_moods_are_computed_once_until_the_library_changes(client, monkeypa
 # 2. Звучание появилось, обновилось, пропало или у его трека сменился артист —
 #    пространство пересчитывается, и в нём ровно треки фонотеки со звучанием.
 # 3. Пересчёта никто не ждёт: пока он идёт, отдаётся прежнее, и идёт он один.
-# 4. Сбой пересчёта оставляет прежнее, а следующий запрос пробует снова.
+# 4. Сбой пересчёта оставляет прежнее; снова — не раньше чем через минуту.
 # 5. Сборка, начатая до forget(), кэш не перезаписывает.
 
 
@@ -499,18 +499,30 @@ def test_nobody_waits_for_the_space_to_be_rebuilt(builds, monkeypatch):
     assert SOUND[-1][0] in sonic.load_space(INDEX)
 
 
-def test_a_failed_rebuild_keeps_the_old_space_and_is_tried_again(builds, monkeypatch):
+def test_a_failed_rebuild_keeps_the_old_space_and_is_tried_again(builds, monkeypatch, caplog):
+    """Снова — но не на каждом запросе: после сбоя минута тишины."""
     space = sonic.load_space(INDEX)
-    real = sonic._build_from_db
+    real, tries = sonic._build_from_db, []
+    clock = [1000.0]
+    monkeypatch.setattr(sonic.time, "monotonic", lambda: clock[0])
 
     def broken(index_rows, present):
+        tries.append(1)
         raise sqlite3.OperationalError("database is locked")
 
     _measure(*SOUND[-1], "2099-01-01 00:00:00")
     monkeypatch.setattr(sonic, "_build_from_db", broken)
+    for _ in range(3):
+        assert sonic.load_space(INDEX) is space
+        _settled()
+    assert len(tries) == 1
+    assert sum("не пересобралось" in r.getMessage() for r in caplog.records) == 1
+    clock[0] += sonic.REBUILD_PAUSE + 1
     assert sonic.load_space(INDEX) is space
     _settled()
+    assert len(tries) == 2
     monkeypatch.setattr(sonic, "_build_from_db", real)
+    clock[0] += sonic.REBUILD_PAUSE + 1
     assert sonic.load_space(INDEX) is space
     _settled()
     assert SOUND[-1][0] in sonic.load_space(INDEX)
@@ -531,3 +543,36 @@ def test_a_rebuild_from_before_a_reset_does_not_fill_the_cache(builds, monkeypat
     go.set()
     _settled()
     assert sonic._CACHE["space"] is None and sonic._CACHE["key"] is None
+
+
+def test_home_moods_follow_the_rebuilt_space(client, monkeypatch):
+    """Полки, посчитанные по прежнему звучанию, пока новое считалось в фоне, не
+    держатся ещё 15 минут; а без перемен — считаются один раз."""
+    from adder import app as app_module
+
+    _store_sound({path for path, _ in SOUND[:-1]})
+    seen = []
+
+    def compute(features):
+        space = sonic.load_space(app_module.library.library_index())
+        seen.append(SOUND[-1][0] in space)
+        return []
+
+    monkeypatch.setattr(app_module, "_compute_mood_shelves", compute)
+    app_module._mood_shelves([])
+    app_module._mood_shelves([])
+    assert seen == [False]
+    real, go = sonic._build_from_db, threading.Event()
+
+    def slow(index_rows, present):
+        go.wait(10)
+        return real(index_rows, present)
+
+    monkeypatch.setattr(sonic, "_build_from_db", slow)
+    _measure(*SOUND[-1], "2099-01-01 00:00:00")
+    app_module._mood_shelves([])  # новое ещё считается — прежние
+    go.set()
+    _settled()
+    app_module._mood_shelves([])
+    app_module._mood_shelves([])
+    assert seen[-1] is True and seen.count(True) == 1
