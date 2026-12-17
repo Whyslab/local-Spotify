@@ -2927,12 +2927,33 @@ def _deck_set(playlist: str) -> tuple[str, list[str], dict[str, dict]]:
     return deck.playlist_key(playlist), members, meta
 
 
+def _deck_reader(playlist: str, key: str, members: list[str], meta: dict[str, dict], weight):
+    """Как колоде перечитать набор посреди расчёта (deck.take, ``reread``) и
+    подмес, который считает по последнему прочитанному."""
+    latest = (members, meta)
+
+    def reread() -> tuple[list[str], dict[str, dict]]:
+        nonlocal latest
+        latest = _deck_set(playlist)[1:]
+        return latest
+
+    if _library_mix(key, members, meta, weight) is None:
+        return reread, None
+
+    def mix(exclude: set[str]) -> list[str]:
+        pick = _library_mix(key, *latest, weight)
+        return pick(exclude) if pick is not None else []
+
+    return reread, mix
+
+
 @app.post("/api/deck/take")
 def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
     """Обычное перемешивание подборки или фонотеки: что играть дальше по
     общей колоде (adder/deck.py). Курсор двигают прослушивания, не этот запрос."""
     key, members, meta = _deck_set(req.playlist)
     weight = _taste_weight(meta)
+    reread, mix = _deck_reader(req.playlist, key, members, meta, weight)
     return deck.take(
         key,
         members,
@@ -2940,8 +2961,9 @@ def deck_take(req: DeckRequest, authenticated: bool = Depends(verify_token)):
         req.device,
         req.paths,
         weight=weight,
-        mix=_library_mix(key, members, meta, weight),
+        mix=mix,
         cloud=_cloud_lookup(meta) if deck.wants_steer(key) else None,
+        reread=reread,
     )
 
 
@@ -3027,6 +3049,7 @@ def deck_reshuffle(req: DeckRequest, authenticated: bool = Depends(verify_token)
     """«Перемешать заново»: новый порядок несыгранной части круга."""
     key, members, meta = _deck_set(req.playlist)
     weight = _taste_weight(meta)
+    reread, mix = _deck_reader(req.playlist, key, members, meta, weight)
     return deck.reshuffle(
         key,
         members,
@@ -3034,7 +3057,8 @@ def deck_reshuffle(req: DeckRequest, authenticated: bool = Depends(verify_token)
         req.device,
         req.paths,
         weight=weight,
-        mix=_library_mix(key, members, meta, weight),
+        mix=mix,
+        reread=reread,
     )
 
 

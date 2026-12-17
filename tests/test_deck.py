@@ -1285,3 +1285,161 @@ def test_a_removal_reaches_every_deck_through_the_api(client):
     r = client.post("/api/feedback", json={"path": other, "kind": "removed", "mode": "smart"})
     assert r.json()["deck_moved"] is False
     assert take(client)["moved"] == [path]
+
+
+# ---------------------------------------------------------------------------
+# Вторая рецензия 14.12.2026: что меняется, пока выдача считает
+#
+# Что должно держаться:
+# 1. Файл трека заменили или подборку поправили посреди выдачи — её расчёт
+#    берёт нынешний набор: «сыграно» остаётся, трек в круге один раз.
+# 2. Переименованная посреди расчёта колода под старым именем не заводится, и
+#    бронь туда не ложится.
+# 3. О досрочном конце круга в журнале одна запись, сколько бы раз ни считали.
+# 4. Убранное из подмешанного больше в этом круге не предлагается.
+# 5. Заменённый файл остаётся тем же треком и среди подмешанных, и среди
+#    убранных из подборки.
+
+
+def _playlist_file(paths, name="Мой"):
+    (config.LIBRARY / f"{name}.m3u").write_text("\n".join(paths) + "\n", encoding="utf-8")
+
+
+def _once_during(monkeypatch, where: str, work):
+    """``work`` в другом потоке — один раз, посреди выдачи: при загрузке
+    звучания (``mix``) или при сборке порядка (``build``)."""
+    from adder import app as app_module
+
+    target, name = (app_module.sonic, "load_space") if where == "mix" else (deck, "build")
+    real, done = getattr(target, name), []
+
+    def wrapped(*args, **kwargs):
+        if not done:
+            done.append(None)
+            done[0] = _aside(work)
+        return None if where == "mix" else real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, wrapped)
+    return done
+
+
+def _ask(client, action):
+    r = client.post(f"/api/deck/{action}", json={"playlist": "Мой", "device": "laptop"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("action, where", [("take", "mix"), ("reshuffle", "build")])
+def test_a_file_replaced_during_a_take_stays_heard(client, monkeypatch, action, where):
+    _playlist_file(MEMBERS)
+    client.put("/api/settings", json={"library_mix": False})
+    first = _ask(client, "take")
+    client.put("/api/settings", json={"library_mix": True})
+    old, new = first["order"][0], "Новый/путь.m4a"
+    play(client, old, deck_tag={"key": PL, "round": 1})
+
+    def replace():  # порядок — как в ingest.swap_into
+        _playlist_file([new if p == old else p for p in MEMBERS])
+        for row in client.rows:
+            if row["path"] == old:
+                row["path"] = new
+        deck.rename_path(old, new)
+
+    done = _once_during(monkeypatch, where, replace)
+    answer = _ask(client, action)
+    assert done == [True]
+    state = deck._load(PL)
+    assert state["heard"] == [new]
+    assert old not in state["order"] and state["order"].count(new) == 1
+    assert not {old, new} & set(answer["order"])
+    assert answer["left"] == len(MEMBERS) - 1
+
+
+def test_a_track_added_and_heard_during_a_take_stays_heard(client, monkeypatch):
+    _playlist_file(MEMBERS)
+    client.put("/api/settings", json={"library_mix": False})
+    _ask(client, "take")
+    client.put("/api/settings", json={"library_mix": True})
+    added = OUTSIDERS[0]
+
+    def edit():
+        _playlist_file([*MEMBERS, added])
+        deck.take(PL, [*MEMBERS, added], META, "phone")
+        _heard(added, 1, skipped=False, seconds=170.0, key=PL)
+
+    done = _once_during(monkeypatch, "mix", edit)
+    answer = _ask(client, "take")
+    assert done == [True]
+    assert deck._load(PL)["heard"] == [added]
+    assert added not in answer["order"]
+
+
+@pytest.mark.parametrize("action", ["take", "reshuffle"])
+def test_a_renamed_deck_leaves_nothing_under_the_old_name(monkeypatch, action):
+    """Переименовали, а до того колоду ещё и тронули — расчёт шёл дважды."""
+    first = _take()
+    steps = [
+        lambda: _heard(first["order"][0], 1, skipped=False, seconds=170.0, key=PL),
+        lambda: deck.rename_playlist("Мой", "Новый"),
+    ]
+    real, in_time = deck._sync, []
+
+    def sync(state, members, rng):
+        if steps and threading.current_thread() is threading.main_thread():
+            in_time.append(_aside(steps.pop(0)))
+        return real(state, members, rng)
+
+    monkeypatch.setattr(deck, "_sync", sync)
+    answer = getattr(deck, action)(PL, MEMBERS, META, "laptop", rng=random.Random(4))
+    assert in_time == [True, True]
+    assert answer["order"]
+    new_key = deck.playlist_key("Новый")
+    assert [r["key"] for r in db.db_query("SELECT key FROM decks")] == [new_key]
+    assert deck._load(new_key)["heard"] == [first["order"][0]]
+    assert PL not in deck._LEASES
+
+
+def test_an_early_end_of_the_round_is_logged_once(caplog):
+    rest = _hear_all_but(5, skipped=5)
+    tag = {"source_key": PL, "source_round": 1}
+    touched = []
+
+    def weight(path):
+        if not touched:
+            touched.append(None)
+            touched[0] = _aside(
+                lambda: deck.heard(
+                    rest[0], started=time.time() - 5, played_seconds=4, skipped=True, **tag
+                )
+            )
+        return 1.0
+
+    # Вес спрашивают у треков, ещё не пропущенных: один такой и добавим.
+    with caplog.at_level("INFO", logger="adder.deck"):
+        out = deck.take(PL, [*MEMBERS, OUTSIDERS[0]], META, "laptop", weight=weight)
+    assert touched == [True] and out["round"] == 2
+    assert sum("closed early" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_removed_mixed_track_is_not_offered_again_this_round():
+    out = _take(mix=_mixer(OUTSIDERS, []))
+    gone = out["extra"][0]["path"]
+    assert PL in deck.removed(gone)
+    again = _take(mix=_mixer(OUTSIDERS, []))
+    assert again["extra"] and gone not in {e["path"] for e in again["extra"]}
+    assert again["left"] == len(MEMBERS)  # курсор круга не сдвинулся
+    assert deck.removed(gone) == []
+
+
+def test_a_replaced_file_is_the_same_track_among_the_mixed_ones():
+    out = _take(mix=_mixer(OUTSIDERS, []))
+    heard, waiting = (e["path"] for e in out["extra"][:2])
+    _heard(heard, 1, skipped=False, seconds=170.0, key=PL)
+    dropped = MEMBERS[0]
+    deck.take(PL, MEMBERS[1:], META, "laptop")  # убрали из подборки
+    for path in (heard, waiting, dropped):
+        deck.rename_path(path, "new/" + path)
+    state = deck._load(PL)
+    assert state["extra_heard"] == ["new/" + heard]
+    assert state["extra"][:2] == ["new/" + heard, "new/" + waiting]
+    assert state["gone"] == ["new/" + dropped]
