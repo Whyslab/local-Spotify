@@ -285,6 +285,37 @@ function pushPage(state) {
     restoringScroll = 0;
 }
 
+/* Где остановились в каждом разделе — до перезагрузки страницы. */
+const tabScroll = new Map();
+const tabKey = (id) => (id === "viewLibrary" ? id + ":" + libraryMode : id);
+
+function rememberScroll() {
+    if (LAB_PAGES.includes(activeView) || ["viewSearch", "viewAdd", "viewLyrics"].includes(activeView)) return;
+    tabScroll.set(tabKey(activeView), scroller().scrollTop);
+}
+
+/* Нажали вкладку раздела, в котором и стоим, — плавно наверх, как в iOS. Уже
+ * наверху — обычное нажатие (главная обновит находки). */
+document.addEventListener("click", (event) => {
+    const tab = event.target instanceof Element && event.target.closest(".tabbar .tab, .side-item[data-nav]");
+    if (!tab || event.defaultPrevented) return;
+    const [view, mode] = tab.dataset.nav.split(" ")[0].split(":");
+    if (view !== activeView || (mode && mode !== libraryMode) || scroller().scrollTop < 8) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const smooth = window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+    scroller().scrollTo({ top: 0, behavior: smooth ? "smooth" : "auto" });
+}, true);
+
+/* «Треки», «Артисты», «Альбомы» — каждый на своём месте. */
+async function restoreTabScroll(drawn) {
+    const key = tabKey(activeView);
+    await drawn;
+    if (tabKey(activeView) !== key) return;
+    restoringScroll = tabScroll.get(tabKey(activeView)) || 0;
+    applyScroll();
+}
+
 /* Прокрутку ставим, когда страница уже нарисована. */
 function applyScroll() {
     if (restoringScroll === null) return;
@@ -300,6 +331,13 @@ function goBack(fallback) {
 }
 
 window.addEventListener("popstate", () => {
+    /* «Назад» закрыл раскрытый плеер (look.js): страница под ним не менялась,
+     * и место в списке остаётся. */
+    if (window.sheetClosedByBack) {
+        window.sheetClosedByBack = false;
+        recordTop();
+        return;
+    }
     if (window.sheetBackPending) {
         window.sheetBackPending = false;
         if (pendingPush) {
@@ -433,6 +471,8 @@ function placeFilter(id) {
 
 function onViewShown(id) {
     placeFilter(id);
+    paintPageTint();
+    followTitle();
     /* Каждый заход на главную — новые находки. */
     if (id === "viewHome") showFinds(true);
     if (id === "viewPlaylists") renderPlaylistsGrid(true);
@@ -442,10 +482,11 @@ function onViewShown(id) {
         /* Ушли в раздел — недогруженная страница артиста не вернёт сюда. */
         labTicket += 1;
         recordTop();
-        /* Раздел открывается с начала; при возврате «назад» — с того места,
-         * где был (restoringScroll ставит popstate). */
-        if (restoringScroll === null) scroller().scrollTop = 0;
-        else applyScroll();
+        /* Раздел открывается там, где его оставили; при возврате «назад» —
+         * с места из записи истории (restoringScroll ставит popstate). Поиск и
+         * «Добавить» — с начала: там важнее поле сверху. */
+        if (restoringScroll === null) restoringScroll = tabScroll.get(tabKey(id)) || 0;
+        applyScroll();
     } else {
         applyScroll();
     }
@@ -628,14 +669,7 @@ function renderLabHome(data) {
     const yours = yourPlaylistsSection();
     if (yours) parts.push(yours);
 
-    /* Одинаковые песни в фонотеке (с 15.11.2026): сказать и отвести туда,
-     * где выбирают, что оставить. */
-    if (data.duplicates > 0) {
-        const n = data.duplicates;
-        parts.push(labSection("Одинаковые песни", { label: "Посмотреть", run: openLibraryDuplicates },
-            el("p", "o-section-note",
-                `${n % 10 === 1 && n % 100 !== 11 ? "Нашлась" : "Нашлось"} ${plural(n, "песня", "песни", "песен")} в нескольких экземплярах — можно оставить по одному.`)));
-    }
+    showServiceDuplicates(data.duplicates);
 
     /* «Клипы» — очередь на починку (с 19.11.2026): разобранное ждёт решения. */
     const repairs = data.repairs || {};
@@ -884,7 +918,7 @@ function renderStats() {
         if (on) on.focus();
     });
     /* Пока считается новый период, прежние цифры стоят: экран не мигает. */
-    const shown = body.querySelector(".stats-content") || el("div", "stats-content", "", el("p", "empty", "Считаю…"));
+    const shown = body.querySelector(".stats-content") || el("div", "stats-content", "", skeleton("rows"));
     const entry = body.querySelector(".wrapped-entry") || wrappedEntry();
     put(body, entry, seg, shown);
     fetch("/api/stats?period=" + statsPeriod, { headers: headers() })
@@ -892,9 +926,18 @@ function renderStats() {
         .catch(() => null)
         .then((data) => {
             if (ticket !== statsTicket || !body.isConnected) return;
-            put(body, entry, seg, data ? statsContent(data) : el("div", "stats-content", "", el("p", "empty", "Не собралось.")));
+            put(body, entry, seg, data ? statsContent(data) : statsFailed());
             if (typeof markPlayingRow === "function") markPlayingRow();
         });
+}
+
+function statsFailed() {
+    const box = el("div", "stats-content");
+    homeNote(box, "Статистика не загрузилась.", () => {
+        box.replaceChildren(skeleton("rows"));
+        renderStats();
+    });
+    return box;
 }
 
 function statsContent(data) {
@@ -1044,6 +1087,8 @@ function collectionHead({ coverEl, title, subtitle, onSubtitle, meta, tracks, pl
     if (sub && !onSubtitle) sub.disabled = true;
     const shuffle = capsule("Перемешать", "shuffle", () => openShuffleChoice(shuffle, plain, smart));
     shuffle.setAttribute("aria-haspopup", "menu");
+    const play = capsule("Слушать", "play", () => playQueue(tracks, 0, "manual"));
+    play.classList.add("is-play");
     const note = el("p", "note");
     if (noteId) note.id = noteId;
     return el("header", "o-col-head", "",
@@ -1051,7 +1096,7 @@ function collectionHead({ coverEl, title, subtitle, onSubtitle, meta, tracks, pl
         el("h1", "o-col-title", title),
         sub,
         el("p", "o-col-meta", meta),
-        el("div", "o-actions is-center", "", capsule("Слушать", "play", () => playQueue(tracks, 0, "manual")), shuffle),
+        el("div", "o-actions is-center", "", play, shuffle),
         note);
 }
 
@@ -1129,6 +1174,8 @@ function showAlbum(group) {
             noteId: "albumNote",
         }),
         labRows(group.tracks, true));
+    setPageTint("viewAlbum", null);
+    whenArt(coverEl, (img) => { if (coverEl.isConnected) setPageTint("viewAlbum", img.src); });
     switchView("viewAlbum");
     setViewTitle(group.album);
     markPlayingRow();
@@ -1178,6 +1225,24 @@ async function renderMoodPage(key) {
 function artistHero(name, fallbackPath) {
     const cover = labArtistCover(name, fallbackPath, 0);
     cover.classList.add("is-hero");
+    setPageTint("viewArtist", null);
+    whenArt(cover, (img) => {
+        if (!cover.isConnected) return;
+        setPageTint("viewArtist", img.src);
+        /* На ноутбуке квадратное фото растягивалось в полосу и резалось по
+         * глазам: теперь оно квадратом, а фоном — оно же, размытое. Своя
+         * широкая шапка для полосы и сделана — её не трогаем. */
+        const hero = cover.parentElement;
+        const blur = document.createElement("img");
+        blur.className = "o-hero-blur";
+        blur.alt = "";
+        blur.src = img.src;
+        hero.querySelector(".o-hero-blur")?.remove();
+        hero.prepend(blur);
+        img.decode().catch(() => {}).then(() => {
+            hero.classList.toggle("is-wide", img.naturalWidth > img.naturalHeight * 1.5);
+        });
+    });
     return cover;
 }
 
@@ -1231,8 +1296,7 @@ async function openArtistMenu(anchor, name) {
 }
 
 function artistNote(text) {
-    const note = document.getElementById("artistNote");
-    if (note) note.textContent = text;
+    showToast(text, { owner: "artist" });
 }
 
 function pickArtistPhoto(name) {
@@ -1252,7 +1316,7 @@ function pickArtistPhoto(name) {
             const data = await r.json().catch(() => ({}));
             if (!r.ok) { artistNote(data.detail || "Не удалось загрузить шапку"); return; }
         } catch (e) {
-            artistNote("Не удалось загрузить шапку: " + e.message);
+            artistNote("Не удалось загрузить шапку: " + humanError(e));
             return;
         }
         artistNote("");
@@ -1266,7 +1330,7 @@ async function dropArtistPhoto(name) {
         const r = await fetch("/api/artist-photo?name=" + encodeURIComponent(name), { method: "DELETE", headers: headers() });
         if (!r.ok) { artistNote("Не удалось убрать шапку"); return; }
     } catch (e) {
-        artistNote("Не удалось убрать шапку: " + e.message);
+        artistNote("Не удалось убрать шапку: " + humanError(e));
         return;
     }
     artistPhotoChanged(name);
@@ -1280,6 +1344,27 @@ function artistPhotoChanged(name) {
     const hero = document.querySelector("#artistBody .o-hero > .o-cover");
     const artist = groupArtists(labTracks || []).find((a) => a.name === name);
     if (hero) hero.replaceWith(artistHero(name, artist && artist.cover));
+}
+
+/* Одинаковые песни — в «Настройках» (с главной убраны 14.12.2026): сказать и
+ * отвести туда, где выбирают, что оставить. Число приходит с главной. */
+function showServiceDuplicates(n) {
+    const box = document.getElementById("serviceDuplicates");
+    if (!box) return;
+    box.hidden = !(n > 0);
+    if (n > 0) {
+        box.firstElementChild.textContent = `${n % 10 === 1 && n % 100 !== 11 ? "Нашлась" : "Нашлось"} `
+            + `${plural(n, "песня", "песни", "песен")} в нескольких экземплярах — можно оставить по одному.`;
+    }
+}
+
+/* Настройки открыли раньше главной — числа ещё нет. */
+async function loadServiceDuplicates() {
+    if (homeCache) { showServiceDuplicates(homeCache.duplicates); return; }
+    try {
+        const r = await fetch("/api/duplicates/library", { headers: headers() });
+        if (r.ok) showServiceDuplicates((await r.json()).length);
+    } catch (e) { /* без сети — строки просто нет */ }
 }
 
 function openLibraryDuplicates() {
@@ -1685,7 +1770,7 @@ async function addSimilarToPlaylist(name, t, row, add) {
         setPlaylistNote("Добавлено: " + (t.title || "трек"));
     } catch (e) {
         add.disabled = false;
-        setPlaylistNote("Не добавилось: " + e.message);
+        setPlaylistNote("Не добавилось: " + humanError(e));
     }
 }
 

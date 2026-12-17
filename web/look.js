@@ -72,6 +72,7 @@ function applyTint() {
 function setCoverTint(on) {
     try { localStorage.setItem(TINT_KEY, on ? "1" : "0"); } catch (e) { /* приватное окно */ }
     applyTint();
+    paintPageTint();
 }
 
 /* Средний цвет по насыщенным точкам уменьшенной копии: фон обложки обычно
@@ -109,6 +110,38 @@ function colorOf(url) {
 let nowArtUrl = null;            // обложка играющего трека (600 px), для «крупно»
 let nowArtPath = null;           // …и чья она: nowRequested меняется раньше, чем приходит картинка
 
+/* Чёткая обложка раскрытого плеера. 600 точек на экране айфона (345 pt × 3)
+ * растягивались почти вдвое. Сразу видна прежняя, а 1200 встаёт на её место,
+ * когда уже раскодирована. Нужна не всем экранам — спрашиваем по размеру. */
+let sharpArt = null;             // {path, url}
+
+function dropSharpArt() {
+    if (!sharpArt) return;
+    const { url } = sharpArt;
+    sharpArt = null;
+    setTimeout(() => URL.revokeObjectURL(url), 400);
+}
+
+function sharpenArt() {
+    const art = document.getElementById("playerArt");
+    const path = nowArtPath;
+    if (!art || !path || !nowArtUrl || (sharpArt && sharpArt.path === path)) return;
+    if (art.clientWidth * (window.devicePixelRatio || 1) < 700) return;
+    fetch("/api/cover?path=" + encodeURIComponent(path) + "&size=1200", { headers: headers(), cache: "no-cache" })
+        .then((r) => (r.ok ? r.blob() : null))
+        .then(async (blob) => {
+            if (!blob || nowArtPath !== path) return;
+            const url = URL.createObjectURL(blob);
+            const probe = new Image();
+            probe.src = url;
+            try { await probe.decode(); } catch (e) { URL.revokeObjectURL(url); return; }
+            if (nowArtPath !== path || sharpArt) { URL.revokeObjectURL(url); return; }
+            sharpArt = { path, url };
+            art.style.backgroundImage = `url("${url}")`;
+        })
+        .catch(() => { /* нет сети — остаётся прежняя */ });
+}
+
 document.addEventListener("nowcover", (event) => {
     const url = event.detail && event.detail.url;
     nowArtUrl = url || null;
@@ -124,6 +157,8 @@ document.addEventListener("nowcover", (event) => {
         art.style.backgroundImage = url ? `url("${url}")` : "";
         art.classList.toggle("is-empty", !url);
     }
+    dropSharpArt();
+    if (sheetOpen()) sharpenArt();
     const bg = document.getElementById("player");
     if (bg) bg.style.setProperty("--art", url ? `url("${url}")` : "none");
     tintFor = url;
@@ -134,6 +169,86 @@ document.addEventListener("nowcover", (event) => {
         applyTint();
     });
 });
+
+/* ---------------- Шапка страницы — в цвет своей обложки ----------------
+ *
+ * У подборки, альбома и артиста — цвет их обложки, а не того, что играет
+ * (тот — в акценте). Красит #views::before в style.css; выключили «Цвет из
+ * обложки» — шапка чёрная, как раньше. */
+const pageTints = new Map();     // раздел → [r, g, b] | null
+const pageTintAsked = new Map(); // раздел → номер запроса: поздний ответ не в счёт
+
+function paintPageTint() {
+    const views = document.getElementById("views");
+    const rgb = tintEnabled() ? pageTints.get(activeView) : null;
+    views.classList.toggle("has-page-tint", Boolean(rgb));
+    if (!rgb) return;
+    const [h, s] = toHsl(rgb);
+    /* Почти серая обложка так и остаётся серой, а не получает чужой цвет. */
+    const sat = s < 12 ? s : Math.max(35, Math.min(70, s));
+    views.style.setProperty("--page-tint", `hsl(${h} ${sat}% 26%)`);
+    views.style.setProperty("--page-deep", `hsl(${h} ${Math.min(sat, 40)}% 12%)`);
+}
+
+function setPageTint(view, url) {
+    const ask = (pageTintAsked.get(view) || 0) + 1;
+    pageTintAsked.set(view, ask);
+    if (!url) {
+        pageTints.delete(view);
+        paintPageTint();
+        return;
+    }
+    colorOf(url).then((rgb) => {
+        if (pageTintAsked.get(view) !== ask) return;
+        pageTints.set(view, rgb);
+        paintPageTint();
+    });
+}
+
+/* Картинка в обложке появляется, когда доедет: сказать один раз. */
+function whenArt(box, then) {
+    const ready = () => {
+        const img = box.querySelector("img");
+        if (img) then(img);
+        return Boolean(img);
+    };
+    if (ready()) return;
+    const seen = new MutationObserver(() => { if (ready()) seen.disconnect(); });
+    seen.observe(box, { childList: true });
+}
+
+/* ---------------- Тонкая шапка при прокрутке ----------------
+ *
+ * Крупный заголовок уехал вверх — его текст остаётся сверху в тонкой полосе,
+ * как в приложениях iOS. Диктору она не нужна: заголовок на странице есть. */
+const TITLE_OF = { viewPlaylist: "#playlistName", viewAlbum: ".o-col-title", viewMood: ".o-col-title", viewArtist: ".o-hero-text h1" };
+let titleSeen = null;
+
+/* Сдвинули страницу — у «‹ Назад» появляется подложка. */
+document.addEventListener("scroll", (event) => {
+    const views = document.getElementById("views");
+    if (event.target === document) views.classList.toggle("is-scrolled", document.scrollingElement.scrollTop > 8);
+    else if (event.target === views) views.classList.toggle("is-scrolled", views.scrollTop > 8);
+}, { capture: true, passive: true });
+
+function followTitle() {
+    if (titleSeen) titleSeen.disconnect();
+    titleSeen = null;
+    const bar = document.getElementById("stickyTitle");
+    if (!bar) return;
+    bar.classList.remove("is-on");
+    // В поиске сверху прилипает само поле, у текста песни — своя прокрутка.
+    if (activeView === "viewSearch" || activeView === "viewLyrics") return;
+    const own = TITLE_OF[activeView];
+    const title = own ? document.querySelector(`#${activeView} ${own}`) : document.getElementById("viewTitle");
+    if (!title) return;
+    titleSeen = new IntersectionObserver(([entry]) => {
+        bar.firstElementChild.textContent = title.textContent;
+        bar.classList.toggle("is-on", title.isConnected && !entry.isIntersecting
+            && entry.boundingClientRect.height > 0 && entry.boundingClientRect.bottom < 100);
+    }, { rootMargin: "-24px 0px 0px 0px" });
+    titleSeen.observe(title);
+}
 
 /* ---------------- Большой плеер на телефоне ---------------- */
 
@@ -146,6 +261,71 @@ function sheetOpen() {
     return Boolean(app && app.classList.contains("player-open"));
 }
 
+/* ---------------- Перелёт обложки ----------------
+ *
+ * Раскрыли — обложка из мини-плеера долетает до своего места в большом;
+ * свернули — лист уезжает вниз, а она возвращается. Летит копия, а сам плеер
+ * меняется сразу: кнопки и «назад» не ждут конца движения. */
+const FLY_MS = 420;
+const FLY_EASE = "cubic-bezier(.22, .9, .24, 1)";
+let sheetDrop = 0;      // докуда лист утянули пальцем, когда отпустили
+let flying = [];
+
+const calmMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function stopFlying() {
+    for (const node of flying) node.remove();
+    flying = [];
+    document.getElementById("playerArt").style.visibility = "";
+}
+
+function artBox(art) {
+    const { left, top, width } = art.getBoundingClientRect();
+    return { left, top, width };
+}
+
+/* В раскрытом плеере — по раскладке, а не getBoundingClientRect: лист сам ещё
+ * едет. На паузе обложка меньше (style.css, .is-paused). */
+function sheetArtBox(art) {
+    const width = art.offsetWidth * (document.getElementById("player").classList.contains("is-paused") ? 0.82 : 1);
+    const inset = (art.offsetWidth - width) / 2;
+    return { left: art.offsetLeft + inset, top: art.offsetTop + inset, width };
+}
+
+function flyArt(from, to) {
+    const art = document.getElementById("playerArt");
+    const picture = getComputedStyle(art).backgroundImage;
+    if (!from.width || !to.width || picture === "none") return;
+    const copy = document.createElement("div");
+    copy.className = "art-fly";
+    copy.style.cssText = `left:${to.left}px;top:${to.top}px;width:${to.width}px;height:${to.width}px`;
+    copy.style.backgroundImage = picture;
+    document.body.append(copy);
+    flying.push(copy);
+    art.style.visibility = "hidden";
+    const scale = from.width / to.width;
+    copy.animate([
+        { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${scale})`, borderRadius: `${8 / scale}px` },
+        { transform: "none", borderRadius: "10px" },
+    ], { duration: FLY_MS, easing: FLY_EASE }).finished.then(() => {
+        if (flying.includes(copy)) stopFlying();
+    }, () => { /* прервали — убрано в stopFlying */ });
+}
+
+function dropSheet(from) {
+    const sheet = document.createElement("div");
+    sheet.className = "sheet-fall";
+    const bar = document.getElementById("player");
+    const look = getComputedStyle(bar);
+    sheet.style.background = `linear-gradient(180deg, color-mix(in srgb, ${look.getPropertyValue("--sheet-mid")} 45%, #141414), `
+        + `color-mix(in srgb, ${look.getPropertyValue("--sheet-deep")} 45%, #0a0a0a) 55%, #060606)`;
+    document.body.append(sheet);
+    flying.push(sheet);
+    sheet.animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }],
+        { duration: 300, easing: "cubic-bezier(.4, 0, .7, .4)", fill: "forwards" })
+        .finished.then(() => sheet.remove(), () => { /* уже убран */ });
+}
+
 function expandPlayer(from) {
     /* На компьютере название в полосе выделяют мышью — раскрывает только
      * обложка (и кнопки текста и очереди). */
@@ -154,6 +334,9 @@ function expandPlayer(from) {
     /* Плеер уже раскрыт: обложка в нём открывает себя крупно. */
     if (app && sheetOpen() && from === "art") { zoomNowCover(); return; }
     if (!app || sheetOpen() || document.getElementById("player").hidden) return;
+    stopFlying();
+    const art = document.getElementById("playerArt");
+    const small = artBox(art);
     app.classList.add("player-open");
     document.documentElement.classList.add("sheet-lock");
     setModal(true);
@@ -162,10 +345,14 @@ function expandPlayer(from) {
     /* Своя запись в истории: «назад» на телефоне сворачивает плеер, а не
      * уводит со страницы. */
     history.pushState({ playerOpen: true }, "");
+    requestAnimationFrame(sharpenArt);  // размер обложки известен после раскладки
     document.getElementById("playerGrab").focus({ preventScroll: true, focusVisible: false });
     /* На компьютере справа место под текст — открываем сразу его, как в
      * варианте; на телефоне — большая обложка. */
     if (WIDE.matches && !sheetPanel) showInSheet("lyrics");
+    if (!calmMotion()) {
+        flyArt(small, sheetArtBox(art));
+    }
 }
 
 /* Раскрытый плеер — окно поверх страницы: диктор называет его диалогом, а
@@ -177,6 +364,11 @@ function setModal(on) {
     for (const child of app.children) {
         if (child !== bar) child.inert = on;
     }
+    /* Плашка сообщений — внутрь плеера: вокруг него всё отключено, и «×» с
+     * «Отменить» не нажимались бы. */
+    const toast = document.getElementById("toast");
+    toast.inert = false;
+    (on ? bar : app).append(toast);
     if (on) {
         bar.setAttribute("role", "dialog");
         bar.setAttribute("aria-modal", "true");
@@ -335,12 +527,20 @@ function collapsePlayer(fromHistory) {
     if (!app || !sheetOpen()) return;
     const bar = document.getElementById("player");
     const hadFocus = bar.contains(document.activeElement) || document.activeElement === document.body;
+    stopFlying();
+    const art = document.getElementById("playerArt");
+    const drop = sheetDrop;
+    const big = sheetArtBox(art);
+    big.top += drop;
+    sheetDrop = 0;
+    if (!calmMotion()) dropSheet(drop);
     showInSheet(null);
     const facts = document.getElementById("nowFacts");
     if (facts) giveBack(facts);
     app.classList.remove("player-open");
     document.documentElement.classList.remove("sheet-lock");
     setModal(false);
+    if (!calmMotion() && !bar.hidden) flyArt(big, artBox(art));
     /* Фокус — туда, откуда плеер открывали, а не в начало страницы. */
     if (hadFocus && !bar.hidden) document.getElementById("playerArt").focus({ preventScroll: true, focusVisible: false });
     if (!fromHistory && history.state && history.state.playerOpen) {
@@ -352,7 +552,10 @@ function collapsePlayer(fromHistory) {
 }
 
 window.addEventListener("popstate", () => {
-    if (sheetOpen() && !(history.state && history.state.playerOpen)) collapsePlayer(true);
+    if (sheetOpen() && !(history.state && history.state.playerOpen)) {
+        window.sheetClosedByBack = true;  // views.js: место в списке не трогать
+        collapsePlayer(true);
+    }
 });
 
 /* Узел переезжает в большой плеер и возвращается на своё место ровно туда,
@@ -490,7 +693,10 @@ new MutationObserver(() => {
         /* Размах — только если палец ещё двигался: задержали перед
          * отпусканием — значит не бросок. */
         const fling = performance.now() - lastWall < 80 && velocity > 0.6;
-        if (lastY - startY > 140 || fling) collapsePlayer();
+        if (lastY - startY > 140 || fling) {
+            sheetDrop = Math.max(0, lastY - startY);
+            collapsePlayer();
+        }
     };
     bar.addEventListener("pointerup", release);
     bar.addEventListener("pointercancel", release);
@@ -526,22 +732,7 @@ const SKIP_SWIPE_PX = 70;
     const canSkip = (way) => (way < 0
         ? peekNext() >= 0
         : (!player.switching && player.audio.currentTime > 3) || peekPrev() >= 0);
-    let nothingTimer = 0, noteBefore = [], nothingShown = null;
-    const sayNothing = (text) => {
-        const note = document.getElementById("playerNote");
-        if (!note) return;
-        /* Прежнюю подпись вернуть потом. Свою же «ничего нет» не запоминать,
-         * а новую, пришедшую между двумя свайпами, — запомнить. */
-        if (note.textContent !== nothingShown) noteBefore = [...note.childNodes];
-        note.textContent = text;
-        nothingShown = text;
-        clearTimeout(nothingTimer);
-        nothingTimer = setTimeout(() => {
-            if (note.textContent === text) note.replaceChildren(...noteBefore);
-            noteBefore = [];
-            nothingShown = null;
-        }, 2500);
-    };
+    const sayNothing = (text) => showToast(text, { owner: "nothing", stay: 2500 });
     bar.addEventListener("pointerdown", (e) => {
         if (sheetOpen() || WIDE.matches || e.button !== 0) return;
         /* Вся полоса, кроме кнопок: название, пока въезжает после прошлого

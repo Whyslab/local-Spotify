@@ -6,7 +6,16 @@
 
 * { box-sizing: border-box; }
 
+/* Доля пройденного — число, а не строка: так заливка перемотки может ехать
+   плавно (большой плеер, .app.player-open #playerSeek). */
+@property --sheet-deep { syntax: "<color>"; inherits: true; initial-value: #101010; }
+@property --sheet-mid { syntax: "<color>"; inherits: true; initial-value: #000; }
+@property --spot { syntax: "<color>"; inherits: false; initial-value: transparent; }
+@property --seek { syntax: "<number>"; inherits: true; initial-value: 0; }
+
 :root {
+    /* Полосы прокрутки и системные поля — тёмные. */
+    color-scheme: dark;
     /* «Обложка» (с 01.10.2026). Чёрный, как экран айфона ночью, и серые в
        духе iOS. Цвет в палитре один — акцент, и он берётся из обложки того,
        что играет (look.js ставит --tint на .app). Выключили цвет в
@@ -59,10 +68,9 @@ body {
     min-height: 100vh;
     background: var(--bg);
     color: var(--text);
-    /* На айфоне и маке — системный шрифт, его и рисует «Обложка». Там, где
-       его нет (ноутбук с Linux, окно GTK), — Onest из web/fonts: кириллица
-       у него ровная и он ближе всех к системному по рисунку. */
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Onest",
+    /* Onest из web/fonts — одно лицо на телефоне и ноутбуке (решение
+       14.12.2026): стоял вторым, и айфон всегда брал свой SF. */
+    font-family: "Onest", -apple-system, BlinkMacSystemFont, "SF Pro Text",
                  "Adwaita Sans", system-ui, sans-serif;
     font-size: 16px;
     line-height: 1.38;
@@ -88,11 +96,12 @@ body::before {
     background: radial-gradient(circle, #ffffff0b, transparent 62%);
     pointer-events: none;
     z-index: 0;
-    transition: background .6s ease;
+    --spot: var(--glow, transparent);
+    transition: --spot .7s ease-out;
 }
 body:has(.app.is-tinted)::before {
     /* --glow ставится только от настоящей обложки (look.js). */
-    background: radial-gradient(circle, color-mix(in srgb, var(--glow, transparent) 22%, transparent), transparent 64%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--spot) 22%, transparent), transparent 64%);
 }
 
 .app {
@@ -674,6 +683,8 @@ code {
 .playlist-meta { min-width: 0; width: 100%; }
 .playlist-meta h2 { margin: 4px 0 2px; font-size: 22px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; }
 .playlist-meta p { margin: 0 0 12px; color: var(--text-3); font-size: 14px; }
+/* На цветной шапке серый мелкий текст терялся. */
+.has-page-tint :is(#playlistCount, .o-col-meta, .o-col-sub:disabled) { color: rgba(255, 255, 255, 0.76); }
 /* «Слушать» и «Перемешать» — серые плашки с акцентным текстом, как у
    альбома в iOS; «⋯» — круглая кнопка рядом. */
 .playlist-meta .row { justify-content: center; align-items: center; flex-wrap: nowrap; }
@@ -740,6 +751,41 @@ code {
    без цвета — белым жирным на подсвеченной полосе. */
 .track.is-playing .track-title { font-weight: 650; color: var(--accent); }
 .track.is-playing { background-color: var(--fill-2); }
+/* …и полоски «эквалайзера» поверх обложки; на паузе стоят. Восемь кадров в
+   секунду, а не шестьдесят: строка на экране всё время, пока играет, и каждый
+   кадр — перерисовка на батарее телефона. */
+.track.is-playing .cover, .queue-row.is-playing .cover { position: relative; }
+:is(.track, .queue-row).is-playing .cover::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: rgb(0 0 0 / 0.55);
+}
+:is(.track, .queue-row).is-playing .cover::after {
+    content: "";
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    margin: auto;
+    width: 21px;
+    height: 20px;
+    --bar: linear-gradient(var(--accent) 0 0);
+    background: var(--bar) 0 100%, var(--bar) 6px 100%, var(--bar) 12px 100%, var(--bar) 18px 100%;
+    background-repeat: no-repeat;
+    background-size: 3px 60%, 3px 100%, 3px 45%, 3px 75%;
+}
+@keyframes row-eq {
+    0%, 100% { background-size: 3px 60%, 3px 100%, 3px 45%, 3px 75%; }
+    20% { background-size: 3px 90%, 3px 55%, 3px 70%, 3px 35%; }
+    40% { background-size: 3px 40%, 3px 80%, 3px 100%, 3px 60%; }
+    60% { background-size: 3px 75%, 3px 35%, 3px 60%, 3px 95%; }
+    80% { background-size: 3px 30%, 3px 65%, 3px 85%, 3px 50%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    :is(.track, .queue-row).is-playing .cover::after { animation: row-eq 1.25s steps(2, jump-none) infinite; }
+    .app:has(#player.is-paused) :is(.track, .queue-row).is-playing .cover::after { animation-play-state: paused; }
+}
 /* Скачан на это устройство — стрелка вниз перед названием: играет без сети. */
 .track.is-offline .track-title::before {
     content: "\2193\00a0";
@@ -808,49 +854,13 @@ button.danger {
     white-space: nowrap;
     cursor: pointer;
 }
-.outside-action:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+@media (hover: hover) { .outside-action:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); } }
 .outside-action:disabled { color: var(--text-3); cursor: default; }
 .outside-action.is-on { border-color: var(--accent); }
 
 /* Выбор при замене: что взять — название и пояснение под ним. */
 .replace-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
 .replace-choice small { color: var(--text-3); font-size: 11px; font-weight: 400; }
-
-/* Итог замены — заметно и надолго (сам не исчезает). */
-.replace-notice {
-    position: fixed;
-    top: calc(12px + env(safe-area-inset-top, 0px));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 90;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    /* max-content: у left:50% браузер даёт блоку лишь половину ширины, и
-       записка на телефоне сжималась в узкий столбик. */
-    width: max-content;
-    max-width: min(560px, calc(100vw - 32px));
-    padding: 10px 8px 10px 16px;
-    border-radius: 14px;
-    background: var(--accent);
-    color: var(--accent-ink);
-    font-size: 14px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-.replace-notice-close {
-    flex: none;
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: 20px;
-    line-height: 1;
-    cursor: pointer;
-}
-.replace-notice-close:hover { background: rgba(0, 0, 0, 0.08); }
 
 /* «Подмешивать новое»: три кнопки под пунктами меню. */
 .mix-choice {
@@ -884,7 +894,7 @@ button.danger {
     font-size: 12px;
     cursor: pointer;
 }
-.mix-choice-option:hover { background: rgba(255, 255, 255, 0.08); }
+@media (hover: hover) { .mix-choice-option:hover { background: rgba(255, 255, 255, 0.08); } }
 .mix-choice-option[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .repeat-one {
     position: absolute;
@@ -943,7 +953,9 @@ button.danger {
     border-radius: var(--r-control, 8px);
     cursor: pointer;
 }
-.queue-row:hover { background: var(--fill-2); }
+/* Подсветка под указателем — только где он есть: на телефоне :hover залипал
+   после касания. Так же у остальных :hover в этом файле. */
+@media (hover: hover) { .queue-row:hover { background: var(--fill-2); } }
 
 /* Меню строки. Висит над списком, а не раздвигает его: строки не должны
    прыгать под рукой в момент, когда по ним целятся. */
@@ -1006,7 +1018,8 @@ button.danger {
     font-size: 16px;
     font-weight: 400;
 }
-.row-menu-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+@media (hover: hover) { .row-menu-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); } }
+.row-menu-item:active:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
 .row-menu-item:disabled { color: var(--text-3); cursor: default; }
 .row-menu-item.is-danger { color: var(--danger); }
 
@@ -1159,7 +1172,7 @@ button.danger {
 /* Варианты текста — кнопки выбора: им рамка нужна, иначе без коробки строки
    не выглядят нажимаемыми. */
 .track.lyrics-choice { text-align: left; padding: 10px 12px; margin-bottom: 8px; border-radius: var(--r-row); background: var(--fill-2); background-image: none; }
-.track.lyrics-choice:hover { background-color: var(--fill); }
+@media (hover: hover) { .track.lyrics-choice:hover { background-color: var(--fill); } }
 .lyrics-choice .track-info { flex: 1 1 auto; min-width: 0; }
 .lyrics-choice .track-artist { white-space: normal; }
 .lyrics-choice.fits .track-title::after {
@@ -1298,10 +1311,6 @@ button.ghost.is-on { color: var(--accent-ink); background: var(--accent); font-w
     overflow: hidden;
     text-overflow: ellipsis;
 }
-/* Пояснение плеера («Нет сети: … пропущен») важнее имени артиста — в мини
-   оно встаёт на его место. */
-.player-note { color: var(--warn); font-size: 12px; line-height: 1.3; }
-.player-note:empty { display: none; }
 
 .player-controls {
     grid-area: controls;
@@ -1337,8 +1346,6 @@ button.ghost.is-on { color: var(--accent-ink); background: var(--accent); font-w
 
 /* Мини-плеер — только там, где нет полосы плеера (уже 1100 точек). */
 @media (max-width: 1099.98px) {
-    .app:not(.player-open) .player-note:not(:empty) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .app:not(.player-open) .player-track:has(.player-note:not(:empty)) .player-artist { display: none; }
     .app:not(.player-open) .player-controls > .icon-button:first-child { display: none; }
     .app:not(.player-open) .player-controls .icon { width: 24px; height: 24px; }
     .app:not(.player-open) .player-controls .icon-button { width: 44px; height: 44px; min-height: 44px; }
@@ -1393,7 +1400,11 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     gap: 0;
     align-items: center;
     animation: sheet-up .44s var(--spring);
-    transition: transform .3s var(--spring);
+    /* Цвет листа — своими переменными: переливаться должен только он, а не
+       акцент всей страницы (тысяча строк пересчитывалась бы каждый кадр). */
+    --sheet-deep: var(--tint-deep, #101010);
+    --sheet-mid: var(--tint-mid, #000);
+    transition: transform .3s var(--spring), --sheet-deep .7s ease-out, --sheet-mid .7s ease-out;
 }
 .app.player-open .player.is-dragging { transition: none; }
 @keyframes sheet-up { from { transform: translateY(100%); } }
@@ -1405,7 +1416,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     position: absolute;
     inset: -25%;
     z-index: -2;
-    background: var(--art, none) center / cover no-repeat, var(--tint-deep, #101010);
+    background: var(--art, none) center / cover no-repeat, var(--sheet-deep);
     filter: blur(80px) saturate(1.7) brightness(0.5);
     transform: translateZ(0);
 }
@@ -1448,7 +1459,8 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     aspect-ratio: 1;
     justify-self: center;
     border-radius: 12px;
-    box-shadow: 0 26px 60px rgba(0, 0, 0, 0.55);
+    /* Тень — цвета самой обложки (look.js), без него — чёрная. */
+    box-shadow: 0 30px 80px -10px var(--sheet-mid), 0 10px 30px rgba(0, 0, 0, 0.45);
     transition: transform .6s cubic-bezier(0.34, 1.32, 0.64, 1), box-shadow .6s ease-out;
 }
 /* На паузе обложка отступает, как в Apple Music: видно, что не играет. */
@@ -1472,7 +1484,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .app.player-open .player-love .icon { width: 26px; height: 26px; }
 .app.player-open .player-title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
 .app.player-open .player-artist { font-size: 19px; color: rgba(255, 255, 255, 0.66); }
-.app.player-open .player-note { font-size: 13px; margin-top: 4px; }
 .app.player-open .player-more {
     grid-area: more;
     display: flex;
@@ -1487,6 +1498,19 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 
 .app.player-open .player-progress { display: contents; }
 .app.player-open #playerSeek { grid-area: seek; width: 100%; min-width: 0; height: 28px; margin-top: 18px; }
+/* Перемотка: тонкая дорожка без бегунка; под пальцем она толще, бегунок и
+   время ярче. Заливка едет между отметками времени (их четыре в секунду). */
+.app.player-open .seek-range::-webkit-slider-runnable-track { height: var(--seek-h, 5px); border-radius: 6px; transition: height .18s ease-out; }
+.app.player-open .seek-range::-moz-range-track,
+.app.player-open .seek-range::-moz-range-progress { height: var(--seek-h, 5px); border-radius: 6px; transition: height .18s ease-out; }
+.app.player-open .seek-range::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: calc((var(--seek-h, 5px) - 16px) / 2); opacity: var(--thumb, 0); transition: opacity .18s ease-out; }
+.app.player-open .seek-range::-moz-range-thumb { width: 16px; height: 16px; opacity: var(--thumb, 0); transition: opacity .18s ease-out; }
+.app.player-open .seek-range:active { --seek-h: 10px; --thumb: 1; }
+.app.player-open .seek-range:focus-visible { --thumb: 1; }
+.app.player-open .player-progress:has(.seek-range:active) #playerElapsed { color: #fff; font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+    .app.player-open .seek-range:not(:active) { transition: --seek .26s linear; }
+}
 .app.player-open #playerElapsed { grid-area: el; }
 .app.player-open #playerTotal { grid-area: tot; justify-self: end; }
 .app.player-open .player-time { color: rgba(255, 255, 255, 0.55); font-size: 12px; }
@@ -2103,7 +2127,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     .playlist-meta .row { justify-content: flex-start; }
     /* Текст песни на широком экране — на подложке цвета обложки. */
     .app.is-tinted #views:has(> #viewLyrics:not([hidden])) {
-        background: radial-gradient(120% 90% at 15% 0%, var(--tint-mid), transparent 60%), var(--tint-deep);
+        background: radial-gradient(120% 90% at 15% 0%, var(--sheet-mid), transparent 60%), var(--sheet-deep);
     }
 
     /* Rows built for a thumb waste a desktop. The phone keeps its 44px hit
@@ -2274,7 +2298,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     font-size: 15px;
     font-weight: 400;
 }
-.fade-menu button:hover { background: rgba(255, 255, 255, 0.08); }
+@media (hover: hover) { .fade-menu button:hover { background: rgba(255, 255, 255, 0.08); } }
 /* Выбранный переход: раньше выбор нигде не был виден — нажал и гадай. */
 .fade-menu button[aria-checked="true"] { color: var(--accent, var(--text)); font-weight: 600; }
 .fade-menu button[aria-checked="true"]::after { content: " ✓"; }
@@ -2528,6 +2552,15 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
   background: var(--fill-2); color: var(--accent) !important; font-size: 17px; font-weight: 600; max-width: 220px;
   transition: transform 120ms ease-out, background-color 160ms ease-out; }
 .o-capsule:active { transform: scale(0.97); background: var(--fill); }
+/* «Слушать» — главное действие страницы: белый круг (решение 14.12.2026).
+   Подпись остаётся для диктора. Родитель в селекторе — чтобы ширина пересилила
+   раскладку своей строки. */
+:is(.o-actions, .playlist-meta .row) > .o-capsule.is-play {
+  flex: 0 0 56px; width: 56px; max-width: 56px; height: 56px; padding: 0; border-radius: 50%;
+  background: #fff; color: #000 !important; }
+.o-capsule.is-play span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.o-capsule.is-play .icon { width: 28px; height: 28px; margin-left: 3px; }
+.o-capsule.is-play:active { background: #d9d9de; }
 .o-list-head { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 16px 6px; color: var(--text-2); font-size: 15px; }
 .o-list-head .o-link { font-size: 15px; }
 .o-backbar { position: sticky; top: 0; z-index: 5; padding: 6px 8px; }
@@ -2543,16 +2576,18 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .o-hero { position: relative; width: 100%; aspect-ratio: 1; max-height: 64dvh; overflow: hidden; }
 .o-hero > .o-cover { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; }
 .o-hero > .o-cover::after { display: none; }
+.o-hero-blur { display: none; position: absolute; inset: -60px; width: calc(100% + 120px); height: calc(100% + 120px); object-fit: cover;
+  filter: blur(40px) saturate(1.3) brightness(0.55); }
 /* Фото артиста квадратное, а шапка на ноутбуке широкая: лицо обычно в
    верхней трети снимка, и центр по вертикали его срезал. */
 .o-hero > .o-cover.is-hero img { object-position: 50% 28%; }
 .o-actions .o-more-round { margin-left: auto; }
-.o-hero-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, transparent 25%, transparent 50%, #000 100%); }
+.o-hero-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, transparent 25%, transparent 50%, var(--page-edge, #000) 100%); }
 .o-back-float { position: absolute; top: 8px; left: 8px; width: 40px; padding: 0; justify-content: center; border-radius: 50%; color: #fff;
   background: rgba(0, 0, 0, 0.32); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .o-hero-text { position: absolute; left: 16px; right: 16px; bottom: 14px; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .o-hero-text h1 { margin: 0; font-size: clamp(32px, 9vw, 56px); font-weight: 800; letter-spacing: -0.03em; line-height: 1; text-wrap: balance; }
-.o-play-round { width: 54px; height: 54px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: #000; }
+.o-play-round { width: 54px; height: 54px; flex: none; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #000; }
 .o-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 18px 14px; padding: 0 16px; }
 .o-grid .o-card-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .o-search { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 6px;
@@ -2597,7 +2632,14 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     .o-col-title { margin-top: 70px; font-size: 30px; }
     .o-col-sub { text-align: left !important; }
     .o-col-head .o-actions { justify-content: flex-start; }
-    .o-hero { aspect-ratio: auto; height: 380px; border-radius: 14px; }
+    .o-hero { aspect-ratio: auto; height: 320px; border-radius: 14px; }
+    /* Квадратное фото — квадратом рядом с именем, фоном — оно же, размытое.
+       Своя широкая шапка (.is-wide) — во всю полосу, как была. */
+    .o-hero:not(.is-wide) > .o-cover.is-hero { inset: auto auto 28px 28px; width: 220px; height: 220px; border-radius: 12px; z-index: 1;
+      box-shadow: 0 20px 50px rgb(0 0 0 / 0.6); }
+    .o-hero:not(.is-wide) > .o-cover.is-hero img { object-position: 50% 50%; }
+    .o-hero:not(.is-wide) > .o-hero-blur { display: block; }
+    .o-hero:not(.is-wide) > .o-hero-text { left: 276px; right: 28px; bottom: 36px; }
     .o-browse-grid { grid-template-columns: repeat(4, 1fr); }
 }
 
@@ -2632,6 +2674,8 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .top-add .icon { width: 26px; height: 26px; }
 .app:not([data-view="viewHome"]):not([data-view="viewLibrary"]):not([data-view="viewPlaylists"]) .top-add { display: none; }
 #statusPill { min-height: 0; border: 0; cursor: pointer; }
+/* Видна только при беде: «онлайн» всегда — это шум. Настройки — шестерёнкой. */
+#statusPill:is(.pill-ok, .pill-idle) { display: none; }
 .topbar .search { display: none; order: 3; flex: 1 0 100%; margin: 12px 0 0; }
 .app[data-view="viewLibrary"] .topbar .search { display: flex; }
 #viewPlaylist .search { display: flex; margin: 4px 0 12px; }
@@ -2838,6 +2882,10 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     top: 0;
     margin-inline: 0;
     padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 6px;
+}
+/* Подложка — когда под плашкой едут строки; в покое сквозь неё видна шапка в
+   цвет обложки. Встала тонкая шапка с названием — подложка уже у неё. */
+#views.is-scrolled:not(:has(> .sticky-title.is-on)) .o-backbar {
     background: rgba(0, 0, 0, 0.72);
     -webkit-backdrop-filter: var(--blur);
     backdrop-filter: var(--blur);
@@ -2890,7 +2938,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     min-height: 0; padding: 8px; margin: 0; border: 0; border-radius: 10px;
     background: none; color: var(--text); text-align: left; font: inherit;
 }
-.disco-choice:hover { background: var(--fill-2); }
+@media (hover: hover) { .disco-choice:hover { background: var(--fill-2); } }
 .disco-pic { flex: none; width: 48px; height: 48px; border-radius: 50%; overflow: hidden; background: var(--fill-2); }
 .disco-pic.is-square { width: 44px; height: 44px; border-radius: 6px; }
 .disco-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -3000,24 +3048,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    одну строку: при длинном названии «27 раз» ломалось на две. */
 .stats-tracks .track-time { display: block; flex: none; white-space: nowrap; }
 
-/* «Вернуть» в пояснении под названием (♥ снято) — ссылкой, а не плашкой:
-   строка в мини-плеере одна. 44 px по высоте — под палец. */
-.player-note-action {
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--text);
-    font: inherit;
-    font-weight: 650;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    cursor: pointer;
-}
-@media (pointer: coarse) {
-    .player-note-action { position: relative; }
-    .player-note-action::after { content: ""; position: absolute; inset: -14px -10px; }
-}
 
 /* Открыта клавиатура телефона (app.js, watchKeyboard): мини-плеер и вкладки
  * не всплывают над ней посреди списка. Большой плеер — сам экран, его не трогаем. */
@@ -3535,7 +3565,7 @@ kbd {
     background: rgb(255 255 255 / 0.14);
     color: #fff;
 }
-.cover-dialog-close:hover { background: rgb(255 255 255 / 0.24); }
+@media (hover: hover) { .cover-dialog-close:hover { background: rgb(255 255 255 / 0.24); } }
 .cover-dialog::backdrop {
     background-color: rgb(0 0 0 / 0);
     backdrop-filter: blur(0);
@@ -3563,4 +3593,168 @@ kbd {
 }
 @media (prefers-reduced-motion: reduce) {
     .cover-dialog, .cover-dialog::backdrop { transition-duration: .1s; }
+}
+
+/* Настройки → «Фонотека»: одинаковые песни. */
+.service-duplicates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-2); }
+.service-duplicates[hidden] { display: none; }
+.service-duplicates .ghost { flex: none; }
+
+/* ================= Шапка в цвет своей обложки и тонкая шапка (17.12.2026) ================= */
+
+#views { position: relative; }
+/* Слой цвета — под содержимым, во всю ширину экрана. Проявляется
+   прозрачностью: сам градиент при смене обложки не перетекает. */
+#views::before {
+    content: "";
+    position: absolute;
+    top: calc(-10px - env(safe-area-inset-top, 0px));
+    left: calc(50% - 50vw);
+    width: 100vw;
+    height: 560px;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(180deg, var(--page-tint, #000) 0, var(--page-deep, #000) 270px, transparent);
+}
+#views.has-page-tint::before { opacity: 1; }
+.app[data-view="viewArtist"] #views.has-page-tint { --page-edge: var(--page-deep); }
+.app[data-view="viewArtist"] #views::before { height: 760px; background: linear-gradient(180deg, var(--page-deep, #000) 440px, transparent); }
+@media (prefers-reduced-motion: no-preference) { #views::before { transition: opacity .35s ease-out; } }
+
+.sticky-title { position: sticky; top: 0; z-index: 4; height: 0; margin-inline: -16px; pointer-events: none; }
+.sticky-title > span {
+    position: absolute;
+    inset: calc(-10px - env(safe-area-inset-top, 0px)) 0 auto;
+    padding: calc(env(safe-area-inset-top, 0px) + 13px) 120px 12px;
+    font-size: 17px;
+    line-height: 27px;
+    font-weight: 650;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: rgba(18, 18, 20, 0.78);
+    -webkit-backdrop-filter: var(--blur);
+    backdrop-filter: var(--blur);
+    box-shadow: 0 0.5px 0 var(--line-2);
+    opacity: 0;
+    visibility: hidden;
+}
+.sticky-title.is-on > span { inset-block-start: 0; opacity: 1; visibility: visible; }
+@media (prefers-reduced-motion: no-preference) {
+    .sticky-title > span { transition: opacity .18s ease-out, visibility .18s; }
+}
+@media (min-width: 1100px) {
+    #views::before { top: 0; left: 0; width: 100%; }
+    .app[data-view="viewArtist"] #views::before { height: 620px; background: linear-gradient(180deg, var(--page-deep, #000) 340px, transparent); }
+    #views > .sticky-title { margin-inline: -28px; max-width: none; }
+    .sticky-title.is-on > span { inset-block-start: -6px; padding-block: 18px 12px; }
+}
+
+/* ================= Одна плашка сообщений (17.12.2026) ================= */
+
+.toast {
+    position: fixed;
+    inset: auto auto calc(var(--tabbar) + env(safe-area-inset-bottom, 0px) + 10px) 50%;
+    z-index: 95;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    /* max-content: у left: 50% браузер даёт блоку лишь половину ширины. */
+    width: max-content;
+    max-width: min(560px, calc(100vw - 24px));
+    max-height: 60dvh;
+    overflow: auto;
+    margin: 0;
+    padding: 4px 4px 4px 16px;
+    border: 0;
+    border-radius: 14px;
+    background: #f2f2f4;
+    color: #111;
+    box-shadow: 0 10px 34px rgb(0 0 0 / 0.55);
+    transform: translateX(-50%);
+}
+/* Пустая — не display: none: диктор читает появившийся текст только в блоке,
+   который уже был на странице. */
+.toast:not(.is-on) { width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; pointer-events: none; }
+.toast:not(.is-on) .toast-close, .toast:not(.is-on) .toast-action { display: none; }
+/* Мини-плеер на экране — плашка над ним; плеер раскрыт — под его верхним краем:
+   внизу там громкость. */
+.app:has(#player:not([hidden])) .toast { bottom: calc(var(--tabbar) + var(--player) + env(safe-area-inset-bottom, 0px) + 10px); }
+.app.player-open #player #toast { inset: calc(env(safe-area-inset-top, 0px) + 44px) auto auto 50%; }
+.toast-text { flex: 1; min-width: 0; padding: 10px 0; font-size: 14px; line-height: 1.35; font-weight: 550; overflow-wrap: anywhere; }
+.toast-action, .toast-close { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.toast-action { min-height: 44px; margin: -12px 0; padding: 0 8px; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
+.toast-close { flex: none; width: 44px; height: 44px; font-size: 20px; line-height: 1; color: #55555c; }
+.toast :focus-visible { outline: 2px solid #111; outline-offset: -6px; border-radius: 10px; }
+@media (prefers-reduced-motion: no-preference) {
+    .toast.is-on { animation: toast-in .22s cubic-bezier(.2, .8, .2, 1); }
+    @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 12px); } }
+}
+@media (min-width: 1100px) {
+    .app:has(#player:not([hidden])) .toast { bottom: calc(var(--player) + 14px); }
+    .toast { bottom: 24px; }
+}
+
+/* ================= Силуэты загрузки, перелёт обложки, жесты строк (17.12.2026) ================= */
+
+.sk { display: block; border-radius: 8px; background: var(--surface-2); }
+.sk-head { width: 168px; height: 22px; margin: 26px 0 14px; }
+#homeBody > .skeleton { padding-inline: 16px 0; }
+.sk-shelf { display: grid; grid-auto-flow: column; grid-auto-columns: 148px; gap: 12px; overflow: hidden; }
+.sk-card { aspect-ratio: 1; }
+.sk-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.sk-lines { flex: 1; }
+.sk-cover { flex: none; width: 48px; height: 48px; }
+.sk-line { width: min(62%, 320px); height: 13px; margin: 5px 0; }
+.sk-line.is-short { width: min(36%, 180px); height: 11px; }
+@media (min-width: 1100px) { .sk-shelf { grid-auto-columns: 176px; gap: 18px; } }
+@media (prefers-reduced-motion: no-preference) {
+    .skeleton { animation: sk-breathe 1.6s ease-in-out infinite alternate; }
+    @keyframes sk-breathe { from { opacity: 1; } to { opacity: .45; } }
+}
+.empty > .ghost { margin-top: 12px; }
+
+.sheet-fall { position: fixed; inset: 0; z-index: 39; pointer-events: none; }
+.art-fly {
+    position: fixed;
+    z-index: 41;
+    pointer-events: none;
+    transform-origin: 0 0;
+    background: center / cover no-repeat;
+    will-change: transform;
+}
+
+@media (hover: none) { .track:active:not(:has(button:active)) { background-color: var(--fill-2); } }
+@media (pointer: coarse) { .track:not(.queue-row) { touch-action: pan-y; } }
+.track.is-nexting { position: relative; overflow: hidden; }
+.track.is-nexting > * { transform: translateX(var(--swipe, 0px)); }
+.track.is-nexting::before {
+    content: "Следующим";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--swipe, 0px);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--fill-2);
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 650;
+    white-space: nowrap;
+}
+.track.is-nexting.is-armed::before { background: var(--accent); color: var(--accent-ink); }
+
+/* Под палец — 44 точки, а видимый размер прежний: зона нажатия невидимая. */
+@media (pointer: coarse) {
+    :is(#topAdd, #topSettings, #playlistReverse, .row-more, .o-back, .o-seg-item, .queue-reshuffle, .player-grab, #viewService .ghost.small) { position: relative; }
+    :is(#topAdd, #topSettings, #playlistReverse, .row-more, .o-back)::after { content: ""; position: absolute; inset: -2px; }
+    .o-seg-item::after { content: ""; position: absolute; inset: -6px 0; }
+    :is(.queue-reshuffle, #viewService .ghost.small)::after { content: ""; position: absolute; inset: -8px 0; }
+    .player-grab::after { content: ""; position: absolute; inset: 0 0 -10px; }
+    #playlistSort { min-height: 44px; }
+    .app.player-open #playerSeek { height: 44px; margin-block: 10px -8px; }
+    .app.player-open #playerVolumeRange { height: 44px; margin-block: -15px; }
 }

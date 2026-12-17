@@ -165,7 +165,7 @@ async function repairListen(path, which, note) {
         repairSound = new Audio(url);
         await repairSound.play();
     } catch (e) {
-        note.textContent = e.message || "Не играет";
+        note.textContent = humanError(e);
     }
 }
 
@@ -189,7 +189,7 @@ async function repairAction(what, item, card, note) {
         else if (what === "keep") setPlaylistNote("Оставлен как есть и убран из «Клипов».");
     } catch (e) {
         for (const b of card.querySelectorAll("button")) b.disabled = false;
-        note.textContent = e.message;
+        note.textContent = humanError(e);
     }
 }
 

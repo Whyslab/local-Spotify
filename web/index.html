@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>local-Spotify</title>
@@ -37,6 +38,8 @@
   </section>
 
   <main id="views">
+    <!-- Название раздела, когда крупный заголовок уехал (look.js, followTitle). -->
+    <div id="stickyTitle" class="sticky-title" aria-hidden="true"><span></span></div>
     <!-- Крупный заголовок раздела — внутри прокрутки, как в iOS: уезжает
          вместе со страницей. На страницах артиста, альбома, настроения и
          подборки его нет — у них своя шапка. -->
@@ -180,7 +183,14 @@
          раздел «Добавить». -->
     <section id="viewHome" class="view">
       <div id="homeBody">
-        <p class="empty">Собираю…</p>
+        <!-- То же рисует skeleton("shelves") в app.js. -->
+        <div class="skeleton is-shelves">
+          <p class="visually-hidden" role="status">Загружается</p>
+          <div aria-hidden="true">
+            <i class="sk sk-head"></i><div class="sk-shelf"><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i></div>
+            <i class="sk sk-head"></i><div class="sk-shelf"><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -194,7 +204,7 @@
       </div>
 
       <div class="o-actions library-actions">
-        <button class="o-capsule" type="button" onclick="playWholeLibrary()">
+        <button class="o-capsule is-play" type="button" onclick="playWholeLibrary()">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>
           <span>Слушать</span>
         </button>
@@ -277,7 +287,7 @@
           <h2 id="playlistName"></h2>
           <p id="playlistCount" class="muted"></p>
           <div class="row wrap">
-            <button class="o-capsule" type="button" onclick="playPlaylist()">
+            <button class="o-capsule is-play" type="button" onclick="playPlaylist()">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg><span>Слушать</span></button>
             <button class="o-capsule" type="button" onclick="openPlaylistShuffle(this)" aria-haspopup="menu" aria-expanded="false"
                     title="Обычное или умное перемешивание">
@@ -450,6 +460,11 @@
         </div>
         <div id="libraryHealth" class="facts"></div>
         <p id="libraryHealthJob" class="muted"></p>
+        <!-- Одинаковые песни: сказать и отвести туда, где выбирают, что оставить. -->
+        <div id="serviceDuplicates" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" onclick="openLibraryDuplicates()">Посмотреть</button>
+        </div>
       </div>
 
       <div class="card">
@@ -464,6 +479,12 @@
     </section>
 
   </main>
+
+  <!-- Все сообщения — одной плашкой над плеером (app.js, showToast). -->
+  <div id="toast" class="toast" role="region" aria-label="Сообщения">
+    <div id="playerNote" class="toast-text" role="status"></div>
+    <button class="toast-close" type="button" onclick="closeToast()" aria-label="Закрыть сообщение">×</button>
+  </div>
 
   <!-- Sits above the tab bar and stays put while the views change underneath. -->
   <aside id="playQueue" class="play-queue" hidden aria-label="Очередь воспроизведения">
@@ -494,7 +515,6 @@
       <!-- Играет трек не из фонотеки (умная очередь с подмесом) — видно сразу,
            без открытой очереди (аудит 19.11.2026, п. 3). -->
       <div id="playerOutsideTag" class="player-outside-tag" hidden>не из фонотеки</div>
-      <div id="playerNote" class="player-note"></div>
     </div>
     <!-- ♥ — подборка Monday (player.js, «Любимое»). -->
     <button id="playerLove" class="icon-button player-love" type="button" onclick="toggleFavourite()"

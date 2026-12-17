@@ -469,7 +469,7 @@ async function toggleTrackDownload(track) {
         if (isDownloaded(track.path)) await removeDownloaded(track.path);
         else { await askToKeepStorage(); await downloadTrack(track); }
     } catch (e) {
-        setOfflineNote(isQuotaError(e) ? "На устройстве кончилось место." : `«${track.title}»: ${e.message}`);
+        setOfflineNote(isQuotaError(e) ? "На устройстве кончилось место." : `«${track.title}»: ${humanError(e)}`);
     }
     refreshOfflineMarks();
 }
@@ -653,8 +653,7 @@ function uniqueTracks(entries) {
 }
 
 function setOfflineNote(text) {
-    const note = document.getElementById("playlistNote");
-    if (note) note.textContent = text;
+    showToast(text, { owner: "offline" });
 }
 
 /* Кнопка в шапке подборки: сколько скачано и что можно сделать. */

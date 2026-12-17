@@ -60,7 +60,7 @@ SHELF_PREFIX = "★ "
 # 429 от YouTube останавливает все скачивания разом (queue.py), поэтому проб мало.
 MAX_PROBES = 5
 # Те же размеры, что thumbs.SIZES: по ним уборка находит миниатюры проб.
-THUMB_SIZES = (96, 300, 600)
+THUMB_SIZES = (96, 300, 600, 1200)
 ACTIVE_STATUSES = frozenset({"queued", "downloading", "tagging"})
 COUNTED_TABLES = ("tasks", "plays", "audio_features")
 # Ночные таймеры (03:05/03:30/04:30 + случайная задержка): ни снимок базы, ни

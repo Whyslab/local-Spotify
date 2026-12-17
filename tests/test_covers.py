@@ -497,3 +497,25 @@ def test_a_long_cyrillic_playlist_name_still_gets_its_cover(temp_env):
     name = "Ж" * 118  # 236 байт: подборка с таким именем создаётся
     covers.store(name, JPEG)
     assert covers.cover_file(name) is not None
+
+
+def test_the_big_cover_is_never_stretched(tmp_path):
+    """1200 — для большого плеера на телефоне. Обложку 500×500 растянуть до
+    1200 — больше байтов, а чётче не станет."""
+    from adder import thumbs
+
+    def size_of(name, side):
+        source = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s={side}x{side}:d=0.04",
+             "-frames:v", "1", "-f", "mjpeg", "pipe:1"], capture_output=True, check=True).stdout  # fmt: skip
+        small, _mime = thumbs.shrink((source, "image/jpeg"), 1200)
+        picture = tmp_path / f"{name}.jpg"
+        picture.write_bytes(small)
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
+             "stream=width,height", "-of", "csv=p=0", str(picture)],
+            capture_output=True, check=True, text=True).stdout.strip()  # fmt: skip
+        return probe
+
+    assert size_of("little", 500) == "500,500"
+    assert size_of("big", 1600) == "1200,1200"

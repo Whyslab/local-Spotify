@@ -1246,7 +1246,7 @@ COVERS_MAX = 64
 
 class CoverItem(BaseModel):
     path: str = Field(max_length=4096)
-    size: int = Field(gt=0, le=thumbs.SIZES[-1])
+    size: int = Field(gt=0, le=600)  # 1200 — по одной, большому плееру (/api/cover)
 
 
 class CoversRequest(BaseModel):

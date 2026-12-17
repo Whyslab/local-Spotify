@@ -23,9 +23,9 @@ from . import ingest, library, runtime
 
 logger = logging.getLogger("adder")
 
-SIZES = (96, 300, 600)
+SIZES = (96, 300, 600, 1200)
 # Строка списка и плитка: их заготавливаем заранее. 600 — большой плеер,
-# он один на экране.
+# он один на экране; 1200 — он же на экране телефона (три точки на пиксель).
 PREPARED = (96, 300)
 # Холодный список просил сорок миниатюр разом и запускал сорок ffmpeg.
 _FFMPEG = threading.BoundedSemaphore(2)
@@ -37,7 +37,7 @@ LATER = "later"
 
 
 def nearest(size: int) -> int:
-    """Ближайший из трёх размеров: иначе кэш рос бы на каждый пиксель."""
+    """Ближайший из размеров SIZES: иначе кэш рос бы на каждый пиксель."""
     return next((s for s in SIZES if s >= size), SIZES[-1])
 
 
@@ -64,7 +64,9 @@ def shrink(art: tuple[bytes, str], size: int) -> tuple[bytes, str]:
             done = subprocess.run(
                 [
                     "ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "pipe:0",
-                    "-vf", f"scale={size}:{size}:force_original_aspect_ratio=decrease",
+                    # Не больше самой картинки: растянутая весит больше, а чётче не станет.
+                    "-vf", f"scale='min({size},iw)':'min({size},ih)'"
+                           ":force_original_aspect_ratio=decrease",
                     "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "pipe:1",
                 ],
                 input=art[0],

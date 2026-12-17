@@ -483,7 +483,11 @@ def test_a_track_that_cannot_start_does_not_leave_the_player_switching(page):
     page.evaluate(
         "nextStream = null; streamUrlFor = () => Promise.reject(new Error('Сломалось')); prevTrack()"
     )
-    page.wait_for_function("document.getElementById('playerNote').textContent === 'Сломалось'")
+    page.wait_for_function(
+        "document.getElementById('playerNote').textContent.startsWith('Сломалось')"
+    )
+    # Сказано, что делать дальше, — кнопкой.
+    assert page.locator("#toast").get_by_role("button", name="Повторить").is_visible()
     assert page.evaluate("player.switching") is False
 
 
@@ -1334,7 +1338,7 @@ def _offline_edit(page, server, name):
     page.evaluate(f"openPlaylist('{name}')")
     page.context.set_offline(True)
     assert page.evaluate(f"savePlaylist(['{QUIET_PATH}', '{LOUD_PATH}'])") is True
-    assert "без сети" in page.locator("#playlistNote").inner_text().lower()
+    assert "без сети" in page.locator("#playerNote").inner_text().lower()
     # The phone shows its own order at once, and keeps it across a reload.
     assert page.evaluate("player.playlist.entries.map(e => e.path)") == [QUIET_PATH, LOUD_PATH]
     assert name in page.evaluate(
@@ -1863,6 +1867,7 @@ def test_a_mini_player_swipe_stays_in_its_lane_and_says_when_nothing_is_next(pag
     page.mouse.up()
     page.wait_for_function(
         "document.getElementById('playerNote').textContent === 'Дальше ничего нет'"
+        " && document.getElementById('toast').classList.contains('is-on')"
     )
     assert page.evaluate("player.index") == 0
     page.wait_for_function("document.querySelector('#player .player-track').style.transform === ''")
@@ -2972,8 +2977,9 @@ def test_a_replacement_from_the_library_says_how_it_went(page):
         "sendReplacement(\x27Quiet/Singles/Quiet.m4a\x27, \x27https://youtu.be/x\x27, null, {}, null); true"
     )
     page.wait_for_function(
-        "(document.getElementById(\x27replaceNotice\x27) || {}).textContent?.includes(\x27Ссылка не открылась\x27)"
+        "document.getElementById(\x27playerNote\x27).textContent.includes(\x27Ссылка не открылась\x27)"
     )
+    assert page.evaluate("document.getElementById('toast').classList.contains('is-on')")
 
 
 def test_a_playlist_row_menu_adds_to_a_playlist_and_shows_the_track_in_the_library(page, server):
@@ -3145,19 +3151,25 @@ def test_replace_by_link_shows_what_comes_and_then_the_new_length(page):
     assert form.get_by_role("button", name="Взять студийную").count() == 1
 
     form.get_by_role("button", name="Взять мою ссылку").dispatch_event("click")
-    page.wait_for_function("document.getElementById('replaceNotice') !== null", timeout=15000)
+    page.wait_for_function(
+        "document.getElementById('playerNote').textContent.includes('было 31:28')", timeout=15000
+    )
     assert sent == [{"path": loud, "url": "https://www.youtube.com/watch?v=XWDNhc0lAj0&t=100",
                      "choice": "link", "start": 95, "end": 190, "title": "Cristoforo Colombo"}]  # fmt: skip
-    notice = page.locator("#replaceNotice").inner_text()
+    notice = page.locator("#playerNote").inner_text()
     assert "было 31:28 → стало 0:12" in notice
     assert page.evaluate("player.queue[0].duration") == 12
     # Играл 31-минутный файл, стала версия на 0:12 — с начала, а не с прежней
     # минуты за концом новой (она бы сразу «доиграла»).
     assert page.evaluate("window.__from.at(-1)") == 0  # раньше — защита от зависаний
     page.wait_for_timeout(500)
-    assert page.locator("#replaceNotice").is_visible()  # само не исчезает
-    page.locator("#replaceNotice .replace-notice-close").click()
-    assert page.locator("#replaceNotice").count() == 0
+    # Другое сообщение итог только заслоняет, сам он не исчезает.
+    page.evaluate("setPlayerNote('Другое'); toastLeft = 0; true")
+    page.wait_for_function(
+        "document.getElementById('playerNote').textContent.includes('было 31:28')"
+    )
+    page.locator("#toast .toast-close").dispatch_event("click")
+    assert not page.evaluate("document.getElementById('toast').classList.contains('is-on')")
     # В панели задач сбой без названия — голой ссылкой, без служебного «#replace:…».
     assert (
         page.evaluate("taskTitle({status: 'error', url: 'https://youtu.be/x#replace:keep=1'})")
@@ -3220,7 +3232,7 @@ def test_on_a_phone_the_four_tabs_are_home_library_playlists_search(page):
     page.locator("#topAdd").click()
     page.wait_for_function("activeView === 'viewAdd'")
     page.evaluate("switchView('viewHome')")
-    page.locator("#statusPill").click()
+    page.locator("#topSettings").click()
     page.wait_for_function("activeView === 'viewService'")
 
 
@@ -4767,8 +4779,8 @@ def test_a_featured_artist_gets_a_page_of_the_tracks_they_are_on(page):
     assert "Такого артиста" not in page.locator("#artistBody").inner_text()
 
 
-def test_library_duplicates_are_told_on_home_and_chosen_in_add(page):
-    """С 15.11.2026: одинаковые песни во всей фонотеке — главная говорит,
+def test_library_duplicates_are_told_in_settings_and_chosen_in_add(page):
+    """С 15.11.2026: одинаковые песни во всей фонотеке — «Настройки» говорят,
     «Добавить» показывает экземпляры рядом и даёт оставить один."""
     page.evaluate(
         """() => {
@@ -4797,10 +4809,12 @@ def test_library_duplicates_are_told_on_home_and_chosen_in_add(page):
         renderLabHome(homeDataForMoods || {});
         }"""
     )
-    home = page.locator("#homeBody .o-section", has_text="Одинаковые песни")
-    home.wait_for()
-    assert "Нашлась 1 песня в нескольких экземплярах" in home.inner_text()
-    home.get_by_role("button", name="Посмотреть").click()
+    assert page.locator("#homeBody", has_text="экземплярах").count() == 0
+    page.evaluate("homeCache = { ...(homeCache || {}), duplicates: 1 }; switchView('viewService')")
+    told = page.locator("#serviceDuplicates")
+    told.wait_for()
+    assert "Нашлась 1 песня в нескольких экземплярах" in told.inner_text()
+    told.get_by_role("button", name="Посмотреть").click()
     page.wait_for_function("activeView === 'viewAdd'")
     card = page.locator("#libraryDuplicates .duplicate")
     card.wait_for()
@@ -5528,6 +5542,8 @@ def test_every_control_on_every_screen_has_no_console_errors(page, server, size)
                 break
             name = now["found"][index]
             where[0] = f"{screen}: «{name}»"
+            # Плашка прошлого нажатия лежит на нижних строках, пока не уйдёт сама.
+            page.evaluate("closeToast()")
             try:
                 page.locator(f'[data-sweep="{index}"]').click(timeout=2000)
             except playwright.Error:
@@ -6123,7 +6139,7 @@ def test_reshuffle_that_fails_keeps_the_smart_queue(page):
     before = _route_titles(page)
     _smart_stub(page, fail=True)
     page.evaluate("reshuffleQueue()")
-    page.wait_for_function("playerNote.textContent === 'Ошибка 500'")
+    page.wait_for_function("playerNote.textContent.includes('Ошибка 500')")
     assert _route_titles(page) == before
     assert page.evaluate("[player.shuffle, player.queueMode]") == ["smart", "smart"]
 
@@ -7305,9 +7321,11 @@ def test_keep_as_is_takes_the_card_away(page):
     state = _klipy_page(page, REPAIR_ITEMS)
     try:
         page.locator(".repair-card").nth(0).get_by_role("button", name="Оставить как есть").click()
+        page.wait_for_function(
+            "document.getElementById('playerNote').textContent.includes('Оставлен как есть')"
+        )
         page.wait_for_function("document.querySelectorAll('.repair-card').length === 1")
         assert state["sent"] == [("keep", {"path": REPAIR_LOUD, "video_id": "upl"})]
-        assert "Оставлен как есть" in page.locator("#playlistNote").inner_text()
     finally:
         _unroute_klipy(page)
 
@@ -7906,7 +7924,10 @@ def test_on_a_phone_small_controls_get_a_finger_sized_target(server, browser):
             "document.getElementById('librarySort').getBoundingClientRect().height"
         )
         assert sort_height >= 44
-        # «онлайн» видом прежний (29 точек), а нажимается и на 7 выше и ниже.
+        # Значок состояния виден только при беде (№2), видом прежний (29 точек),
+        # а нажимается и на 7 выше и ниже.
+        assert phone.locator("#statusPill").is_hidden()
+        phone.evaluate("refresh = async () => {}; statusPill.className = 'pill pill-error'")
         pill = phone.evaluate(
             """() => { const b = document.getElementById('statusPill'), r = b.getBoundingClientRect();
             const at = (y) => { const n = document.elementFromPoint(r.left + r.width / 2, y); return !!n && b.contains(n); };
@@ -9122,6 +9143,196 @@ def test_one_missing_file_does_not_leave_the_install_without_fonts(page):
     assert fonts == [4, False]
 
 
+# --- Волна 4: вид, сообщения, жесты (17.12.2026) -------------------------------
+
+
+def _touch(page, selector, index, *steps):
+    """Жест пальцем по строке: (событие, сдвиг по x, сдвиг по y) от её точки."""
+    page.evaluate(
+        """([selector, index, steps]) => {
+            const row = document.querySelectorAll(selector)[index];
+            const box = row.getBoundingClientRect();
+            for (const [type, x, y] of steps) row.querySelector('.track-title').dispatchEvent(
+                new PointerEvent(type, {bubbles: true, isPrimary: true, pointerType: 'touch', pointerId: 31,
+                    clientX: box.left + 100 + x, clientY: box.top + 20 + y}));
+        }""",
+        [selector, index, [list(step) for step in steps]],
+    )
+
+
+def test_a_browser_error_is_told_in_russian(page):
+    """№9: Safari говорит «Load failed», Chromium — «Failed to fetch»."""
+    said = page.evaluate(
+        """[new TypeError('Load failed'), new TypeError('Failed to fetch'),
+            new DOMException('The operation was aborted.', 'AbortError'),
+            new Error('Queue full'), new Error('Something odd'), new Error('Этого трека уже нет')].map(humanError)"""
+    )
+    assert said[:3] == ["Нет связи с сервером"] * 3
+    assert "загрузок" in said[3]
+    assert said[5] == "Этого трека уже нет"
+    assert not any(re.search("[a-z]", text, re.IGNORECASE) for text in said)
+
+
+def test_adding_next_can_be_undone(page):
+    open_library(page)
+    page.evaluate(
+        "playAt = async (i) => { player.index = i; renderQueuePanel(); return true; };"
+        f"playQueue([{LOUD}, {QUIET}], 0, 'manual'); true"
+    )
+    page.wait_for_function("player.index === 0")
+    before = page.evaluate("[...player.order]")
+    page.evaluate(f"enqueue([{{...{LOUD}, title: 'Third'}}], 'next'); true")
+    assert page.evaluate("player.queue[player.order[1]].title") == "Third"
+    page.locator("#toast").get_by_role("button", name="Отменить").click()
+    assert page.evaluate("[...player.order]") == before
+    assert not page.evaluate("document.getElementById('toast').classList.contains('is-on')")
+    # Отменённое не вернётся и с новым кругом.
+    assert page.evaluate("player.dropped.has(2)")
+
+
+def test_the_toast_works_over_the_open_player(page):
+    """Раскрытый плеер отключает всё вокруг себя — «×» плашки не нажимался."""
+    open_library(page)
+    page.evaluate(f"playQueue([{LOUD}], 0, 'manual'); player.audio.pause(); true")
+    page.locator("#player").wait_for(state="visible")
+    page.evaluate("expandPlayer('art'); setPlayerNote('Проверка'); true")
+    page.wait_for_timeout(700)  # лист доехал
+    box = page.locator("#toast").bounding_box()
+    assert box["height"] < 80 and box["y"] < 120, box  # строка у верха, а не полэкрана
+    page.locator("#toast .toast-close").click(timeout=3000)
+    assert not page.evaluate("document.getElementById('toast').classList.contains('is-on')")
+    page.evaluate("setPlayerNote('Ещё'); collapsePlayer(); true")
+    page.locator("#toast .toast-close").click(timeout=3000)
+
+
+def test_a_swipe_right_plays_next_and_a_hold_opens_the_menu(server, browser):
+    context, phone = _phone(server, browser)
+    try:
+        open_library(phone)
+        phone.evaluate(
+            "window.played = 0; playAt = async (i) => { player.index = i; return true; };"
+            f"playQueue([{LOUD}], 0, 'manual'); playFromLibrary = () => {{ window.played += 1; }}; true"
+        )
+        phone.wait_for_function("player.index === 0")
+        rows = "#library .track"
+        title = phone.evaluate("document.querySelectorAll('#library .track')[1].track.title")
+        # Мало — не свайп; вниз — прокрутка.
+        _touch(phone, rows, 1, ("pointerdown", 0, 0), ("pointermove", 50, 0), ("pointerup", 50, 0))
+        _touch(phone, rows, 1, ("pointerdown", 0, 0), ("pointermove", 5, 40), ("pointermove", 120, 40), ("pointerup", 120, 40))  # fmt: skip
+        assert phone.evaluate("player.order.length") == 1
+        _touch(phone, rows, 1, ("pointerdown", 0, 0), ("pointermove", 30, 0), ("pointermove", 110, 2), ("pointerup", 110, 2))  # fmt: skip
+        assert phone.evaluate("player.queue[player.order[1]].title") == title
+        assert phone.locator(".track.is-nexting").count() == 0
+
+        _touch(phone, rows, 1, ("pointerdown", 0, 0))
+        phone.locator(".row-menu").wait_for(timeout=3000)
+        _touch(phone, rows, 1, ("pointerup", 0, 0))
+        phone.evaluate(
+            "document.querySelectorAll('#library .track')[1].querySelector('.track-title').click()"
+        )
+        assert phone.evaluate("window.played") == 0  # долгое нажатие трек не включает
+        assert phone.locator(".row-menu").is_visible()
+    finally:
+        context.close()
+
+
+def _tall(page):
+    """Раздел длиннее окна: в тестовой фонотеке всего несколько строк."""
+    page.evaluate(
+        "for (const id of ['viewLibrary', 'viewHome']) document.getElementById(id).style.minHeight = '4000px'"
+    )
+
+
+def test_every_tab_keeps_its_place(page):
+    """№23: место помнится по разделам; «назад», закрывший плеер, его не сбивает;
+    повторное нажатие вкладки — наверх."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_library(page)
+    _tall(page)
+    page.evaluate("scroller().scrollTop = 700")
+    page.evaluate("switchView('viewHome')")
+    page.wait_for_function("scroller().scrollTop === 0")
+    page.evaluate("switchView('viewLibrary')")
+    page.wait_for_function("scroller().scrollTop === 700")
+
+    page.evaluate(f"playQueue([{LOUD}], 0, 'manual'); player.audio.pause(); true")
+    page.locator("#player").wait_for(state="visible")
+    page.evaluate("expandPlayer('art')")
+    page.evaluate("history.back()")
+    page.wait_for_function("!sheetOpen()")
+    page.wait_for_timeout(150)
+    assert page.evaluate("scroller().scrollTop") == 700
+
+    page.locator(".tab[data-view=viewLibrary]").click()
+    page.wait_for_function("scroller().scrollTop === 0")
+
+
+def test_the_title_stays_on_top_when_the_page_is_scrolled(page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_library(page)
+    _tall(page)
+    bar = page.locator("#stickyTitle span")
+    assert bar.is_hidden()
+    page.evaluate("scroller().scrollTop = 500")
+    page.wait_for_function("document.getElementById('stickyTitle').classList.contains('is-on')")
+    assert bar.text_content() == "Фонотека"
+    page.evaluate("scroller().scrollTop = 0")
+    page.wait_for_function("!document.getElementById('stickyTitle').classList.contains('is-on')")
+
+
+def test_the_page_head_takes_the_colour_of_its_own_cover(page):
+    """№1: цвет — от обложки страницы, а не от того, что играет."""
+    red = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='40' height='40' fill='%23c01010'/></svg>"
+    page.evaluate("switchView('viewAlbum')")
+    page.evaluate("(url) => setPageTint('viewAlbum', url)", red)
+    page.wait_for_function("document.getElementById('views').classList.contains('has-page-tint')")
+    hue = page.evaluate("document.getElementById('views').style.getPropertyValue('--page-tint')")
+    assert re.match(r"hsl\((0|35\d|[1-5]) ", hue), hue
+    page.evaluate("setCoverTint(false)")
+    assert not page.evaluate("document.getElementById('views').classList.contains('has-page-tint')")
+    page.evaluate("setCoverTint(true)")
+    page.evaluate("switchView('viewLibrary')")
+    assert not page.evaluate("document.getElementById('views').classList.contains('has-page-tint')")
+
+
+def test_a_failed_home_offers_to_try_again(page):
+    """№8: вместо серого «Не собралось.» — что случилось и «Повторить»."""
+    page.evaluate("switchView('viewHome')")
+    page.wait_for_function("homeCache && !homeLoading")  # запрос открытия страницы прошёл
+    page.evaluate(
+        "window.realFetch = window.fetch;"
+        "window.fetch = (url, ...rest) => String(url).startsWith('/api/home')"
+        " ? Promise.reject(new TypeError('Load failed')) : window.realFetch(url, ...rest);"
+        "drawSavedHome = async () => {}; homeCache = homeRendered = null; switchView('viewHome'); home(); true"
+    )
+    again = page.locator("#homeBody").get_by_role("button", name="Повторить")
+    again.wait_for(timeout=5000)
+    assert "Нет связи с сервером" in page.locator("#homeBody").inner_text()
+    page.evaluate("window.fetch = window.realFetch; true")
+    again.click()
+    page.locator("#homeBody .o-section").first.wait_for(timeout=10000)
+    assert page.locator("#homeBody .skeleton").count() == 0
+
+
+@pytest.mark.parametrize("calm", [False, True])
+def test_the_cover_flight_leaves_nothing_behind(page, calm):
+    """№11: копия обложки и лист убираются; «Уменьшить движение» — без них."""
+    page.emulate_media(reduced_motion="reduce" if calm else "no-preference")
+    open_library(page)
+    page.evaluate(f"playQueue([{LOUD}], 0, 'manual'); player.audio.pause(); true")
+    page.locator("#player").wait_for(state="visible")
+    page.evaluate(
+        "document.getElementById('playerArt').style.backgroundImage = 'linear-gradient(red, blue)'"
+    )
+    flying = "document.querySelectorAll('.art-fly, .sheet-fall').length"
+    assert page.evaluate(f"expandPlayer('art'); {flying}") == (0 if calm else 1)
+    # Свернули посреди полёта — прежняя копия не остаётся висеть.
+    assert page.evaluate(f"collapsePlayer(); {flying}") == (0 if calm else 2)
+    page.wait_for_function(f"{flying} === 0")
+    assert page.evaluate("document.getElementById('playerArt').style.visibility") == ""
+    assert page.evaluate("sheetOpen()") is False
+
+
 def test_a_file_frozen_halfway_does_not_hold_the_saving(page):
     """Файл отдал начало и замолчал: замок сохранения держался бы без срока, и
     следующий worker не встал бы."""
@@ -9197,3 +9408,29 @@ def test_home_is_left_alone_while_the_page_itself_scrolls(page):
         }"""
     )
     assert left < 1000
+
+
+def test_the_end_of_a_replacement_stays_and_its_steps_do_not(page):
+    """Итог ждёт, пока его закроют; «качается» без итога не возвращается вечно.
+    Чужое «стереть» не прячет того, что ещё не показалось."""
+    said = "document.getElementById('playerNote').textContent"
+    page.evaluate(
+        "closeToast(); tellReplacement('Версия качается. Скоро.'); setPlayerNote('Другое')"
+    )
+    page.evaluate("hideToast()")
+    assert page.evaluate(said) == ""
+    page.evaluate("showNotice('Заменено: «А»'); setPlayerNote('Другое'); hideToast()")
+    assert page.evaluate(said) == "Заменено: «А»"
+    page.evaluate("closeToast()")
+    assert page.evaluate(said) == ""
+    page.evaluate("showToast('Собираю…', {owner: 'mix'}); setPlayerNote('')")
+    page.wait_for_function("document.getElementById('toast').classList.contains('is-on')")
+    # С клавиатуры: Esc внутри плашки закрывает её.
+    page.evaluate("setPlayerNoteAction('Убрано', 'Отменить', () => {})")
+    page.locator("#toast .toast-action").focus()
+    page.keyboard.press("Escape")
+    page.wait_for_function("!document.getElementById('toast').classList.contains('is-on')")
+    # Пустая плашка — на странице (для диктора), но ничего не закрывает.
+    box = page.locator("#toast").bounding_box()
+    assert box and box["width"] <= 1
+    assert not page.locator("#toast .toast-close").is_visible()

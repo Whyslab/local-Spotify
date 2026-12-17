@@ -547,7 +547,8 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         player.audio.removeAttribute("src");
         player.audio.load();
         renderPlayer();
-        setPlayerNote(tooManyGone ? `Подряд ${tracksWord(skipped + 1)} нет в фонотеке — остановлено` : e.message);
+        if (tooManyGone) setPlayerNote(`Подряд ${tracksWord(skipped + 1)} нет в фонотеке — остановлено`);
+        else setPlayerNoteAction(humanError(e), "Повторить", () => { if (generation === player.generation) togglePlay(); });
         return false;
     }
     if (generation !== player.generation) return false;
@@ -591,7 +592,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         renderPlayer();
         movePlayingRow();
         renderQueuePanel();
-        setPlayerNote(e.name === "NotAllowedError" ? "Нажмите «играть» — телефон не дал включить само" : e.message);
+        setPlayerNote(e.name === "NotAllowedError" ? "Нажмите «играть» — телефон не дал включить само" : humanError(e));
         return false;
     }
     if (generation !== player.generation) return false;
@@ -752,7 +753,7 @@ async function keepOutside(track) {
         }
     } catch (e) {
         track.kept = undefined;
-        setPlayerNote(e.message);
+        setPlayerNote(humanError(e));
     }
     renderKeepButton();
     renderQueuePanel();
@@ -1288,7 +1289,7 @@ async function smartifyQueue(base = null) {
     } catch (e) {
         if (ticket !== player.smartTicket) return null;
         if (unreachableError(e)) return smartifyFromDownloads(ticket, epoch, paths);
-        setPlayerNote(e.message);
+        setPlayerNote("Умная очередь не собралась: " + humanError(e));
         return false;
     }
     /* Пока ждали, могли выключить, выбрать другое или включить другую
@@ -1858,7 +1859,7 @@ async function startRadio(seed, track = null) {
             + (data.external ? `, новых ${data.external}` : ""));
     } catch (e) {
         if (ticket !== player.smartTicket) return;
-        setPlayerNote(unreachableError(e) ? "Радио не собралось: нет связи с сервером" : e.message);
+        setPlayerNote(unreachableError(e) ? "Радио не собралось: нет связи с сервером" : humanError(e));
         radioNoteFailed = true;
     } finally {
         if (radioLoading === mine) radioLoading = null;
@@ -1982,10 +1983,83 @@ function wasLongPress(event) {
 document.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof Element) || !target.closest(".track") || target.closest("input, textarea")) return;
-    if (!wasLongPress(event)) return;
+    if (!wasLongPress(event) && performance.now() - rowGestureAt > 600) return;
     event.preventDefault();
     event.stopPropagation();
 }, true);
+
+/* ---------------- Жесты строк (волна 4, п. 12) ----------------
+ *
+ * Палец задержался на строке — то же меню, что у «⋯»; повёл вправо — «Играть
+ * следующим». Не в очереди: там свайп влево убирает, а ручка тащит. Мышь не
+ * трогаем: у неё щелчок, наведение и перетаскивание строк подборки. */
+const ROW_SWIPE_PX = 84;
+let rowGestureAt = -Infinity;   // жест состоялся: щелчок следом — не нажатие
+let rowTouch = null;
+
+function rowTouchEnd() {
+    if (!rowTouch) return;
+    const { row, timer } = rowTouch;
+    clearTimeout(timer);
+    rowTouch = null;
+    row.classList.remove("is-nexting", "is-armed");
+    row.style.removeProperty("--swipe");
+}
+
+document.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary) rowGestureAt = -Infinity;  // новое нажатие — прежний жест ни при чём
+    if (event.pointerType !== "touch" || !event.isPrimary) { rowTouchEnd(); return; }
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest("button, a, input, textarea, form, .row-menu")) return;
+    const row = target.closest(".track:not(.queue-row)");
+    if (!row || !row.track) return;
+    rowTouchEnd();
+    const more = row.querySelector(':scope > button[aria-haspopup="menu"]');
+    rowTouch = {
+        row, id: event.pointerId, x: event.clientX, y: event.clientY, swiping: false,
+        timer: setTimeout(() => {
+            if (!rowTouch || rowTouch.swiping || !more) return;
+            rowTouchEnd();
+            more.click();
+            rowGestureAt = Infinity;  // до отпускания: сколько держат — неизвестно
+        }, LONG_PRESS_MS),
+    };
+}, { passive: true });
+
+document.addEventListener("pointermove", (event) => {
+    if (!rowTouch || event.pointerId !== rowTouch.id) return;
+    const dx = event.clientX - rowTouch.x, dy = event.clientY - rowTouch.y;
+    if (!rowTouch.swiping) {
+        if (Math.abs(dy) > 10 || dx < -10) { rowTouchEnd(); return; }
+        if (dx < 12 || dx < Math.abs(dy) * 1.5) return;
+        rowTouch.swiping = true;
+        clearTimeout(rowTouch.timer);
+        rowTouch.row.classList.add("is-nexting");
+    }
+    /* За порогом строка идёт втрое туже: видно, что дальше тянуть незачем. */
+    const way = Math.max(0, dx);
+    const shown = way <= ROW_SWIPE_PX ? way : ROW_SWIPE_PX + (way - ROW_SWIPE_PX) / 3;
+    rowTouch.row.style.setProperty("--swipe", shown.toFixed(1) + "px");
+    rowTouch.row.classList.toggle("is-armed", way >= ROW_SWIPE_PX);
+}, { passive: true });
+
+document.addEventListener("pointerup", (event) => {
+    if (rowGestureAt === Infinity) rowGestureAt = performance.now();
+    if (!rowTouch || event.pointerId !== rowTouch.id) return;
+    const { row, swiping, x } = rowTouch;
+    rowTouchEnd();
+    if (!swiping) return;
+    rowGestureAt = performance.now();
+    if (event.clientX - x >= ROW_SWIPE_PX) enqueue([row.track], "next");
+}, true);
+document.addEventListener("pointercancel", () => {
+    if (rowGestureAt === Infinity) rowGestureAt = performance.now();
+    rowTouchEnd();
+}, true);
+/* Android на долгое нажатие открывает своё меню поверх нашего. */
+document.addEventListener("contextmenu", (event) => {
+    if (rowGestureAt === Infinity && event.target instanceof Element && event.target.closest(".track")) event.preventDefault();
+});
 
 function toggleQueuePanel() {
     const panel = document.getElementById("playQueue");
@@ -2218,9 +2292,29 @@ function enqueue(tracks, where) {
         playQueue(list.map(t => queueCopy(t, false)), 0, "manual");
         return;
     }
+    const before = player.queue.length;
+    const epoch = player.queueEpoch;
     insertQueued(list, where);
     const name = list.length === 1 ? `«${trackNames(list[0]).title}»` : `${tracksWord(list.length)}`;
-    setPlayerNote(where === "next" ? `${name} — следующим` : `${name} — в очереди`);
+    setPlayerNoteAction(where === "next" ? `${name} — следующим` : `${name} — в очереди`, "Отменить",
+        () => undoEnqueue(before, list.length, epoch));
+}
+
+/* Номера добавленных в очереди известны: она только дописывается в конец.
+ * Уже играет или сыгран — не трогаем; включили другое — отменять нечего. */
+function undoEnqueue(first, count, epoch) {
+    if (epoch !== player.queueEpoch) return;
+    const at = player.order.indexOf(player.index);
+    if (!player.order.slice(at + 1).some(i => i >= first && i < first + count)) {
+        setPlayerNote("Уже играет — отменять нечего");
+        return;
+    }
+    player.order = player.order.filter((i, place) => i < first || i >= first + count || place <= at);
+    /* В dropped — иначе новый круг или «Перемешать заново» вернули бы их. */
+    for (let i = first; i < first + count; i += 1) if (!player.order.includes(i)) player.dropped.add(i);
+    player.orderAt = player.order.indexOf(player.index);
+    saveQueueSoon();
+    renderQueuePanel();
 }
 
 /* То же без пояснения: добавленное руками переезжает в новую очередь
@@ -2785,7 +2879,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
         }
         say(summary);
     } catch (e) {
-        say(e.message);
+        say(humanError(e));
     }
 }
 
@@ -2831,7 +2925,7 @@ function togglePlay() {
         /* play() отказывает вслух — трек не грузится, браузер не разрешил. Без
          * catch это была немая ошибка в консоли и кнопка, которая «не жмётся». */
         player.audio.play().catch(e => {
-            if (e.name !== "AbortError") setPlayerNote(e.message);
+            if (e.name !== "AbortError") setPlayerNote(humanError(e));
             renderPlayer();
         });
     } else {
@@ -3091,24 +3185,13 @@ async function reloadCurrentSource(from = null) {
 /* ---------------- Player bar ---------------- */
 
 function setPlayerNote(text) {
-    document.getElementById("playerNote").textContent = text || "";
+    showToast(text);
 }
 
-/* Пояснение с кнопкой («Убрано из «Monday». Вернуть»). Нажатие — только
- * кнопка: строка под названием раскрывает плеер, и без stopPropagation
- * «Вернуть» заодно открывало бы его. Сменился трек — пояснение стирается,
- * как обычное. */
+/* Сообщение с кнопкой («Убрано из «Monday». Вернуть»). Сменился трек —
+ * стирается, как обычное. */
 function setPlayerNoteAction(text, label, action) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "player-note-action";
-    button.textContent = label;
-    button.onclick = (event) => {
-        event.stopPropagation();
-        button.disabled = true;
-        action();
-    };
-    document.getElementById("playerNote").replaceChildren(document.createTextNode(text + " "), button);
+    showToast(text, { action: { label, run: action } });
 }
 
 function formatTime(seconds) {
@@ -3130,6 +3213,9 @@ function renderPlayer() {
     const track = player.queue[player.index];
     bar.hidden = !track;
     document.getElementById("nowPanel").hidden = !track;
+    /* Вкладка и окно на рабочем столе — с тем, что играет. */
+    const named = track ? trackNames(track) : null;
+    document.title = named ? [named.title, named.artist].filter(Boolean).join(" — ") : "local-Spotify";
     if (!track) {
         /* Очередь опустела — обложки нет, и цвет оформления уходит вместе с
          * ней (look.js слушает nowcover). */
@@ -3589,7 +3675,7 @@ function openLyricsFinder() {
                 : "В каталоге ничего нет. Поправь запрос или вставь свой текст ниже.";
             for (const item of found) list.appendChild(choiceRow(item));
         } catch (e) {
-            if (ticket === runTicket) note.textContent = e.message;
+            if (ticket === runTicket) note.textContent = humanError(e);
         }
     };
 
@@ -3616,7 +3702,7 @@ function openLyricsFinder() {
                 await post("/api/lyrics/choose", { path: track.path, id: item.id });
                 close();
             } catch (e) {
-                note.textContent = e.message;
+                note.textContent = humanError(e);
             }
         };
         return row;
@@ -3630,7 +3716,7 @@ function openLyricsFinder() {
             await post("/api/lyrics/custom", { path: track.path, text: own.value });
             close();
         } catch (e) {
-            note.textContent = e.message;
+            note.textContent = humanError(e);
         }
     };
     run("");
@@ -3726,7 +3812,7 @@ async function removeLyrics() {
         }
         loadLyrics(player.queue[player.index] || track, true);
     } catch (e) {
-        setPlayerNote("Текст не убран: " + e.message);
+        setPlayerNote("Текст не убран: " + humanError(e));
     } finally {
         if (button) button.disabled = false;
     }
@@ -4046,6 +4132,9 @@ function loadPlaylistCover(host, name) {
     /* Список подборки берём, только когда её обложка на экране: в рельсе на
      * телефоне её не видно вовсе, а «Monday» — это 150 КБ. */
     const fallback = () => whenCoverVisible(host, fallbackNow);
+    /* Шапка подборки — в цвет своей обложки (look.js). */
+    const tint = (url) => { if (host.id === "playlistCover") setPageTint("viewPlaylist", url); };
+    tint(null);
     const fallbackNow = (signal) => playlistFirstTrack(name).then(path => {
         if (!path) { letter(); return; }
         return coverUrl(`track:${THUMB_LARGE}:${path}`, "/api/cover?path=" + encodeURIComponent(path) + "&size=" + THUMB_LARGE, signal)
@@ -4057,6 +4146,7 @@ function loadPlaylistCover(host, name) {
                 img.onerror = letter;
                 img.src = url;
                 host.classList.remove("is-heart"); host.replaceChildren(img);
+                tint(url);
             })
             .catch((error) => {
                 if (error && error.name === "AbortError") return false;  // ушла с экрана
@@ -4081,6 +4171,7 @@ function loadPlaylistCover(host, name) {
             img.onerror = letter;
             img.src = url;
             host.classList.remove("is-heart"); host.replaceChildren(img);
+            tint(url);
         })
         .catch(letter);
 }
@@ -4092,14 +4183,7 @@ async function openPlaylist(name) {
     const mine = ++navigation;
     const fail = (text) => {
         if (mine !== navigation) return false;
-        setPlaylistNote(text);
-        /* Открывали из рельсы или меню, а не из подборки — её заметки не
-         * видно. Строка под плеером видна, только пока что-то играет; иначе —
-         * строка под заголовком страницы (её перепишет следующий опрос). */
-        if (activeView !== "viewPlaylist") {
-            if (!document.getElementById("player").hidden) setPlayerNote(text);
-            else document.getElementById("libraryStats").textContent = text;
-        }
+        showToast(text, { owner: "playlist", action: { label: "Повторить", run: () => openPlaylist(name) } });
         return false;
     };
     let data;
@@ -4108,7 +4192,7 @@ async function openPlaylist(name) {
         if (!r.ok) return fail("Не удалось открыть подборку");
         data = await r.json();
     } catch (e) {
-        return fail("Не удалось открыть подборку: " + e.message);
+        return fail("Не удалось открыть подборку: " + humanError(e));
     }
     if (mine !== navigation) return false;
     player.playlist = withPendingEdit(data);
@@ -4201,9 +4285,12 @@ const DRAG_TYPE = "application/x-ls-index";
 function playlistTrackRow(entry, position) {
     const row = document.createElement("div");
     row.className = "track playlist-track";
-    row.draggable = true;
+    /* Пальцем перетаскивание начиналось бы с долгого нажатия — там теперь меню
+     * (в нём «Выше» и «Ниже»). */
+    row.draggable = !window.matchMedia("(hover: none) and (pointer: coarse)").matches;
     row.dataset.index = String(position);
     row.dataset.trackPath = entry.path;
+    row.track = entry;
 
     /* Свой тип данных, а не text/plain: брошенный на строку текст, ссылка
      * или файл давали Number("") = 0, и первый трек подборки уезжал на место
@@ -4761,7 +4848,7 @@ function askForReplacement(button, position, options = {}) {
             preview = await fetchReplacePreview(entry.path, url);
         } catch (e) {
             go.disabled = false;
-            if (form.isConnected) showFormError(note, e.message);
+            if (form.isConnected) showFormError(note, humanError(e));
             return;
         }
         if (!form.isConnected) return;  // окошко закрыли, пока ждали
@@ -4857,25 +4944,9 @@ function showReplaceChoice(form, button, entry, url, p) {
 
 /* Заметная записка, которая сама не исчезает: «Заменено: было 31:28 → стало
  * 1:35». Под плеером записка стирается при смене трека, и 18.11 итог замены
- * мелькнул и пропал. Закрывается крестиком или следующей запиской. */
+ * мелькнул и пропал. Закрывается крестиком или следующей запиской о замене. */
 function showNotice(text) {
-    let box = document.getElementById("replaceNotice");
-    if (!box) {
-        box = document.createElement("div");
-        box.id = "replaceNotice";
-        box.className = "replace-notice";
-        box.setAttribute("role", "status");
-        document.body.appendChild(box);
-    }
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "replace-notice-close";
-    close.setAttribute("aria-label", "Закрыть");
-    close.textContent = "×";
-    close.onclick = () => box.remove();
-    const message = document.createElement("span");
-    message.textContent = text;
-    box.replaceChildren(message, close);
+    showToast(text, { owner: "replace", stay: Infinity });
 }
 
 /* Замена доехала: у всего, что звучит или ждёт в очереди под старым путём, —
@@ -4912,16 +4983,11 @@ async function applyReplacement(oldPath, newPath) {
     return row;
 }
 
-/* Ход замены — и в заметке подборки, и под плеером: заметка подборки стоит
- * над списком, и у строки в глубине Monday её не видно. Так «Заменить» и
- * выглядело неработающим (05.11.2026): отказ сервера был, но наверху. */
+/* Ход замены. Идёт долго, и за это время трек успевает смениться — своё
+ * имя, чтобы смена трека итог не стёрла. */
 function tellReplacement(text) {
-    setPlaylistNote(text);
-    const playerShown = !document.getElementById("player").hidden;
-    if (playerShown) setPlayerNote(text);
-    /* Замена из фонотеки (с 22.11.2026): заметка подборки на скрытой
-     * странице, плеера может не быть — иначе ход замены не виден вовсе. */
-    else if (activeView !== "viewPlaylist") showNotice(text);
+    showToast("", { owner: "replace" });  // прежний шаг больше не закреплён
+    showToast(text, { owner: "replace" });
 }
 
 /* Фонотека на экране — перерисовать: в строке старый путь и длина. */
@@ -4939,19 +5005,19 @@ async function watchReplacement(tid, name, entry = null) {
         let task;
         try {
             const r = await fetch(`/api/tasks/${tid}`, { headers: headers() });
-            if (r.status === 404) return;
+            if (r.status === 404) { tellReplacement("Чем кончилась замена — видно в «Добавить»."); return; }
             if (!r.ok) continue;
             task = await r.json();
         } catch (e) { continue; }
         if (task.status === "error") {
-            tellReplacement("Замена не удалась: " + (task.error || "ошибка загрузки"));
+            showNotice("Замена не удалась: " + (task.error || "ошибка загрузки"));
             return;
         }
         if (task.status !== "done") continue;
         const what = task.title ? `«${task.title}»` : "новая версия";
         /* replace_outcome: 1 — встал на место, 0 — старый остался (почему — в warning). */
         if (task.replace_outcome === 0) {
-            tellReplacement(`Не заменено: ${task.warning || "старый трек остался"}`);
+            showNotice(`Не заменено: ${task.warning || "старый трек остался"}`);
             return;
         }
         const before = entry && entry.duration;
@@ -4959,7 +5025,6 @@ async function watchReplacement(tid, name, entry = null) {
         const lengths = before && row && row.duration
             ? ` — было ${lengthText(before)} → стало ${lengthText(row.duration)}` : "";
         const text = `Заменено: ${what}${lengths}` + (task.warning ? `. ${task.warning}` : "");
-        tellReplacement(text);
         showNotice(text);
         if (name && playlistOnScreen(name)) await openPlaylist(name);
         await refreshLibraryAfterReplacement();
@@ -4990,11 +5055,10 @@ async function sendReplacement(path, url, file, choice = {}, entry = null) {
             });
         }
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) { tellReplacement(data.detail || "Не удалось заменить"); return; }
+        if (!r.ok) { showNotice(data.detail || "Не удалось заменить"); return; }
         if (data.replaced_with) {
             /* Трек по ссылке уже был в фонотеке — он встал на место сразу. */
             await applyReplacement(was.path, data.replaced_with);
-            tellReplacement("Этот трек уже был в фонотеке — он встал на место старого.");
             showNotice("Этот трек уже был в фонотеке — он встал на место старого.");
             if (name && playlistOnScreen(name)) await openPlaylist(name);
             await refreshLibraryAfterReplacement();
@@ -5003,7 +5067,7 @@ async function sendReplacement(path, url, file, choice = {}, entry = null) {
         tellReplacement("Версия качается. Когда доедет — встанет на это же место.");
         if (typeof data.task === "number") watchReplacement(data.task, name, was);
     } catch (e) {
-        tellReplacement("Не удалось заменить: " + e.message);
+        showNotice("Не удалось заменить: " + humanError(e));
     }
 }
 
@@ -5084,31 +5148,20 @@ async function removeAt(position) {
  * переименовали) — не трогаем ничего: раньше трек возвращался в ту, что на
  * экране в момент нажатия. */
 function offerUndoRemoval(removed, position, name) {
-    const note = document.getElementById("playlistNote");
-    if (!note) return;
-    note.replaceChildren();
-
-    const text = document.createElement("span");
-    text.textContent = `Убрано: ${removed.title || removed.path}. `
-        + (pendingEdit(name) ? "Без сети — уйдёт, когда сеть вернётся. " : "");
-
-    const undo = document.createElement("button");
-    undo.className = "ghost small-inline";
-    undo.textContent = "Вернуть";
-    undo.onclick = async () => {
+    const text = `Убрано: ${removed.title || removed.path}.`
+        + (pendingEdit(name) ? " Без сети — уйдёт, когда сеть вернётся." : "");
+    const undo = async () => {
         if (!player.playlist || player.playlist.name !== name) {
             setPlaylistNote(`Открыта другая подборка — вернуть в «${playlistLabel(name)}» отсюда нельзя.`);
             return;
         }
-        undo.disabled = true;
         const paths = player.playlist.entries.map(e => e.path);
         /* На то же место: «вернуть» в конец списка — это не возврат. */
         paths.splice(Math.min(position, paths.length), 0, removed.path);
         if (await savePlaylist(paths, [removed])) setPlaylistNote("Вернули на место.");
     };
 
-    note.append(text, undo);
-    setTimeout(() => { if (note.contains(undo)) setPlaylistNote(""); }, 30000);
+    showToast(text, { owner: "playlist", action: { label: "Вернуть", run: undo }, stay: 30000 });
 }
 
 /* Сохранение идёт одно за раз. Каждое несёт номер версии, и три быстрых
@@ -5413,8 +5466,7 @@ async function flushPlaylistEdits() {
 }
 
 function setPlayerNoteOrPlaylist(name, text) {
-    if (activeView === "viewPlaylist" && player.playlist && player.playlist.name === name) setPlaylistNote(text);
-    else if (!document.getElementById("player").hidden) setPlayerNote(text);
+    showToast(text, { owner: "playlist" });
 }
 
 /* Выбор при конфликте — в заметке открытой подборки; если открыта другая,
@@ -5469,7 +5521,7 @@ async function resolveEditConflict(name, keepMine) {
             showEditConflict(name);
             if (note) {
                 const why = document.createElement("span");
-                why.textContent = " Не сохранилось: " + e.message;
+                why.textContent = " Не сохранилось: " + humanError(e);
                 note.append(why);
             }
             return;
@@ -5583,7 +5635,7 @@ async function savePlaylist(paths, extra = []) {
         setPlaylistNote("");
         return true;
     } catch (e) {
-        setPlaylistNote(e.message);
+        setPlaylistNote(humanError(e));
         return false;
     } finally {
         playlistSaving = false;
@@ -5592,8 +5644,12 @@ async function savePlaylist(paths, extra = []) {
     }
 }
 
+/* Сообщение о подборке — той же плашкой. В самой странице (#playlistNote)
+ * остаётся то, что ждёт решения: чью версию оставить. Оно уже неактуально,
+ * раз пришло новое слово. */
 function setPlaylistNote(text) {
-    document.getElementById("playlistNote").textContent = text || "";
+    document.getElementById("playlistNote").textContent = "";
+    showToast(text, { owner: "playlist" });
 }
 
 function playPlaylist() {
@@ -5834,7 +5890,7 @@ async function createPlaylist(name) {
         }
         if (!r.ok) return data.detail || "Не удалось создать";
     } catch (e) {
-        return "Не удалось создать: " + e.message;
+        return "Не удалось создать: " + humanError(e);
     }
     return "";
 }
@@ -5865,7 +5921,7 @@ async function renamePlaylist() {
         moveViewSettings(pl.name, next);
         player.playlist = withPendingEdit(await r.json());
     } catch (e) {
-        setPlaylistNote("Не удалось переименовать: " + e.message);
+        setPlaylistNote("Не удалось переименовать: " + humanError(e));
         return;
     }
     document.getElementById("playlistRename").value = "";
@@ -5937,7 +5993,7 @@ async function deletePlaylist(name) {
         });
         if (!r.ok) { setPlaylistNote("Не удалось удалить"); return; }
     } catch (e) {
-        setPlaylistNote("Не удалось удалить: " + e.message);
+        setPlaylistNote("Не удалось удалить: " + humanError(e));
         return;
     }
     dropPendingEdit(name);
@@ -5967,7 +6023,7 @@ async function uploadCover(input) {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) { setPlaylistNote(data.detail || "Не удалось загрузить обложку"); return; }
     } catch (e) {
-        setPlaylistNote("Не удалось загрузить обложку: " + e.message);
+        setPlaylistNote("Не удалось загрузить обложку: " + humanError(e));
         return;
     }
     // Старую из кэша выкинуть, иначе новая не появится до перезагрузки.
@@ -6024,7 +6080,7 @@ async function askAddToPlaylist(card, track) {
         if (!r.ok) throw new Error("Ошибка " + r.status);
         all = await r.json();
     } catch (e) {
-        note.textContent = e.message;
+        note.textContent = humanError(e);
         return;
     }
 
@@ -6083,7 +6139,7 @@ async function addToPlaylist(box, card, note, cancel, name, track) {
         playlists();
         setTimeout(() => box.replaceWith(card), 1200);
     } catch (e) {
-        note.textContent = e.message;
+        note.textContent = humanError(e);
         for (const b of box.querySelectorAll("button")) b.disabled = false;
         cancel.textContent = "Закрыть";
     }
@@ -6309,16 +6365,10 @@ function renderFavourite() {
     button.title = on ? "Убрать из любимого" : "В любимое";
 }
 
-/* Сказать, что вышло: под плеером, а если ничего не играет (сердце
- * нажали из меню строки) — в заметке открытой подборки. undo — кнопка
- * «Вернуть» (только под плеером). */
+/* Сказать, что вышло. undo — кнопка «Вернуть». */
 function sayFavourite(text, undo) {
-    if (!document.getElementById("player").hidden) {
-        if (undo) setPlayerNoteAction(text, "Вернуть", undo);
-        else setPlayerNote(text);
-    } else if (activeView === "viewPlaylist") {
-        setPlaylistNote(text);
-    }
+    if (undo) setPlayerNoteAction(text, "Вернуть", undo);
+    else setPlayerNote(text);
 }
 
 /* Прочитать Monday, поправить список change(paths) → новый список и
@@ -6348,7 +6398,7 @@ async function editFavourites(track, change) {
 function favouriteFailed(e) {
     // Обрыв связи fetch сообщает по-английски («Failed to fetch»).
     sayFavourite(e instanceof TypeError ? "Нет связи с сервером, а копии любимого здесь нет — попробуйте позже"
-        : (e.message || "Не получилось"));
+        : humanError(e));
 }
 
 async function toggleFavourite(track = player.queue[player.index]) {

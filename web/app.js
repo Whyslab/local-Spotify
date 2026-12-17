@@ -316,6 +316,131 @@ const VIEW_TITLES = {
 const VIEW_KEY = "lastView";
 const PLAYLIST_KEY = "lastPlaylist";
 
+/* ---------------- Сообщения ----------------
+ *
+ * Ошибка — словами для человека. Браузер говорит по-английски («Load failed»,
+ * «Failed to fetch»), часть ответов сервера — тоже; такое не показываем.
+ * Русский текст (наш или сервера) проходит как есть. */
+const SERVER_WORDS = {
+    "Invalid or missing API token": "Ключ доступа не подошёл",
+    "Library is not readable right now": "Фонотека сейчас не читается — попробуй чуть позже",
+    "Only library tracks can be edited": "Менять можно только треки фонотеки",
+    "Queue full": "Очередь загрузок полна — подожди, пока часть скачается",
+    "Track is not downloaded yet": "Трек ещё качается",
+    "Playlist already exists": "Подборка с таким названием уже есть",
+    "A playlist with that name already exists": "Подборка с таким названием уже есть",
+    "Playlist name is empty": "Нужно название подборки",
+    "Playlist name is too long": "Название подборки слишком длинное",
+    "Playlist name contains illegal characters": "В названии подборки есть недопустимые знаки",
+    "Playlist not found": "Такой подборки уже нет",
+    "Cover must be a JPEG, PNG or WebP image (detected from the file itself)": "Обложка — только JPEG, PNG или WebP",
+    "Stream link is invalid or has expired": "Ссылка на звук устарела — нажми «играть» ещё раз",
+    "Track not found": "Этого трека в фонотеке нет",
+    "Upload is too large": "Файл слишком большой",
+};
+
+function humanError(e) {
+    const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
+    if (/[а-яё]/i.test(text)) return text;
+    if (SERVER_WORDS[text]) return SERVER_WORDS[text];
+    const name = (e && e.name) || "";
+    if (name === "NotSupportedError") return "Файл не открылся";
+    if (name === "QuotaExceededError") return "На устройстве кончилось место";
+    if (navigator.onLine === false) return "Нет сети";
+    if (name === "TypeError" || name === "AbortError" || name === "TimeoutError" || name === "NetworkError"
+        || /load failed|failed to fetch|network|abort/i.test(text)) return "Нет связи с сервером";
+    return "Не получилось — попробуй ещё раз";
+}
+
+/* Одна плашка на все сообщения — над плеером, поверх любой страницы. Не в
+ * верхнем слое браузера (popover): открытое меню строки должно быть выше её.
+ *
+ * owner — чьё сообщение: стереть своё («») не должно стирать чужое.
+ * «Собираю…» (кончается на «…») появляется, только если ждать приходится, и
+ * висит до ответа; остальное уходит само. Время идёт, пока страницу видно:
+ * «пропущен — нет сети» с погашенным экраном иначе прошло бы незамеченным. */
+const TOAST_MS = 7000;
+const CAN_HOVER = window.matchMedia("(hover: hover)");  // у пальца :hover залипает
+const TOAST_ACTION_MS = 12000;
+const TOAST_WAIT_MS = 400;
+let toastOwner = "";
+let toastLeft = 0;
+let toastShowTimer = null;
+/* Итог замены ждёт, пока его закроют (18.11 он мелькнул и пропал): другое
+ * сообщение его только заслоняет. */
+let toastPinned = null;
+
+function showToast(text, { owner = "player", action = null, stay = 0 } = {}) {
+    const box = document.getElementById("toast");
+    const note = document.getElementById("playerNote");
+    if (!text) {
+        if (toastPinned && toastPinned.owner === owner) toastPinned = null;
+        if (toastOwner === owner) hideToast();
+        return;
+    }
+    clearTimeout(toastShowTimer);
+    if (stay === Infinity) toastPinned = { text, owner };
+    const words = /[а-яё]/i.test(text) ? text : humanError(text);
+    const parts = [document.createTextNode(words)];
+    if (action) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "toast-action";
+        button.textContent = action.label;
+        button.onclick = () => {
+            button.disabled = true;
+            hideToast();
+            action.run();
+        };
+        parts.push(document.createTextNode(" "), button);
+    }
+    note.replaceChildren(...parts);
+    toastOwner = owner;
+    const waiting = words.endsWith("…");
+    toastLeft = waiting ? Infinity : stay || (action ? TOAST_ACTION_MS : TOAST_MS);
+    if (!waiting || box.classList.contains("is-on")) box.classList.add("is-on");
+    else toastShowTimer = setTimeout(() => box.classList.add("is-on"), TOAST_WAIT_MS);
+}
+
+/* Крестик — прочитано: закреплённое тоже уходит. */
+function closeToast() {
+    if (toastPinned && toastOwner === toastPinned.owner) toastPinned = null;
+    hideToast();
+}
+
+function hideToast() {
+    clearTimeout(toastShowTimer);
+    const box = document.getElementById("toast");
+    const hadFocus = box.contains(document.activeElement);
+    box.classList.remove("is-on");
+    document.getElementById("playerNote").textContent = "";
+    toastOwner = "";
+    if (hadFocus && toastReturn && toastReturn.isConnected) toastReturn.focus({ preventScroll: true });
+    if (toastPinned) showToast(toastPinned.text, { owner: toastPinned.owner, stay: Infinity });
+}
+
+/* Закрыли с клавиатуры — фокус туда, откуда пришёл. */
+let toastReturn = null;
+document.addEventListener("focusin", (event) => {
+    const box = document.getElementById("toast");
+    if (box && box.contains(event.target) && !box.contains(event.relatedTarget)) toastReturn = event.relatedTarget;
+});
+
+document.addEventListener("keydown", (event) => {
+    const box = document.getElementById("toast");
+    if (event.key !== "Escape" || !box || !box.contains(event.target)) return;
+    event.stopPropagation();  // закрывается плашка, а не плеер под ней
+    closeToast();
+}, true);
+
+setInterval(() => {
+    const box = document.getElementById("toast");
+    if (!box || !box.classList.contains("is-on") || document.hidden) return;
+    if (box.contains(document.activeElement) || (CAN_HOVER.matches && box.matches(":hover"))) return;  // читают или тянутся к кнопке
+    toastLeft -= 500;
+    if (toastLeft <= 0) hideToast();
+}, 500);
+
 function setViewTitle(text) {
     const title = document.getElementById("viewTitle");
     if (title) title.textContent = text;
@@ -334,6 +459,7 @@ function leavePlaylist() {
 
 function switchView(id) {
     navigation += 1;
+    if (typeof rememberScroll === "function") rememberScroll();
     /* Меню «⋯» лежит поверх страницы (в body) и иначе пережило бы уход с неё. */
     if (typeof closeTrackMenu === "function") closeTrackMenu();
     if (id === "viewLibrary") probeMark("tolib");
@@ -351,7 +477,7 @@ function switchView(id) {
     for (const section of document.querySelectorAll(".view")) {
         section.hidden = section.id !== id;
     }
-    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); }
+    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); }
     /* Поиск по всей фонотеке — при входе в раздел, а не на каждом опросе. */
     if (id === "viewAdd") libraryDuplicates();
     /* Вкладки и пункты левой панели подсвечивает views.js (syncNav): у
@@ -508,7 +634,7 @@ async function addTracks() {
         tasks();
         health();  // новая загрузка — в рельсе сразу, не через полминуты
     } catch (e) {
-        result.textContent = e.message;
+        result.textContent = humanError(e);
     }
 }
 
@@ -814,7 +940,7 @@ async function resolveLibraryDuplicate(paths, keep, card) {
     } catch (e) {
         for (const b of card.querySelectorAll("button")) b.disabled = false;
         const note = card.querySelector("p");
-        if (note) note.textContent = "Не вышло: " + e.message;
+        if (note) note.textContent = "Не вышло: " + humanError(e);
     }
 }
 
@@ -1538,11 +1664,57 @@ let homeRendered = null;
  * однажды уже стоило утечки токена из хранилища через подставленное название
  * трека, и тест на это правило стоит именно потому, что тогда оно уплыло
  * незаметно. Исключений нет даже для строки без данных. */
-function homeNote(box, text) {
-    const note = document.createElement("p");
+function homeNote(box, text, again = null) {
+    const note = document.createElement("div");
     note.className = "empty";
-    note.textContent = text;
+    const words = document.createElement("p");
+    words.setAttribute("role", "status");
+    words.textContent = text;
+    note.append(words);
+    if (again) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost";
+        button.textContent = "Повторить";
+        button.onclick = again;
+        note.append(button);
+    }
     box.replaceChildren(note);
+}
+
+/* Пока грузится — силуэты на местах будущего: «shelves» — полки главной,
+ * «rows» — строки. Ничего не прыгает, когда данные пришли. Диктору — одна
+ * фраза вместо десятка пустых блоков. */
+function skeleton(kind) {
+    const box = document.createElement("div");
+    box.className = "skeleton is-" + kind;
+    const words = document.createElement("p");
+    words.className = "visually-hidden";
+    words.setAttribute("role", "status");
+    words.textContent = "Загружается";
+    const shapes = document.createElement("div");
+    shapes.setAttribute("aria-hidden", "true");
+    const shape = (cls, ...inside) => {
+        const node = document.createElement("div");
+        node.className = cls;
+        node.append(...inside);
+        return node;
+    };
+    const times = (n, make) => Array.from({ length: n }, make);
+    shapes.append(...(kind === "rows"
+        ? times(8, () => shape("sk-row", shape("sk sk-cover"),
+            shape("sk-lines", shape("sk sk-line"), shape("sk sk-line is-short"))))
+        : times(3, () => [shape("sk sk-head"), shape("sk-shelf", ...times(8, () => shape("sk sk-card")))]).flat()));
+    box.append(words, shapes);
+    return box;
+}
+
+/* Главная не собралась: что случилось и «Повторить». */
+function homeFailed(box, error) {
+    homeNote(box, "Главная не загрузилась. " + humanError(error) + ".", () => {
+        box.replaceChildren(skeleton("shelves"));
+        home();
+    });
 }
 
 /* Запрос главной в пути. Ушли в фонотеку и вернулись, пока он шёл, — второй
@@ -1596,7 +1768,7 @@ async function loadHome(box, again = false) {
     if (!again) drawSavedHome();
     try {
         const r = await fetch("/api/home", { headers: headers() });
-        if (!r.ok) { if (!homeCache) homeNote(box, "Не собралось."); return; }
+        if (!r.ok) { if (!homeCache) homeFailed(box, "Сервер ответил ошибкой " + r.status); return; }
         const data = await r.json();
         /* Из копии (sw.js не дождался сети) — не свежая: перечитать, когда
          * сеть проснётся, а не через полчаса. */
@@ -1617,7 +1789,7 @@ async function loadHome(box, again = false) {
         homeRendered = homeCache;
         markAppReady();
     } catch (e) {
-        if (!homeCache) homeNote(box, "Не собралось.");
+        if (!homeCache) homeFailed(box, e);
     }
 }
 
@@ -1716,9 +1888,15 @@ function initLibrarySort() {
 
 initLibrarySort();
 
+/* Сколько строк было раскрыто: без них сохранённое место не достать. */
+const libraryLimits = new Map();
+
 function setLibraryMode(mode) {
+    if (activeView === "viewLibrary" && typeof rememberScroll === "function") rememberScroll();
+    const same = libraryMode === mode;
+    libraryLimits.set(libraryMode, libraryLimit);
     libraryMode = mode;
-    libraryLimit = LIBRARY_PAGE;
+    libraryLimit = (!same && libraryLimits.get(mode)) || LIBRARY_PAGE;
     for (const [name, id] of [["tracks", "modeTracks"], ["artists", "modeArtists"], ["albums", "modeAlbums"]]) {
         const b = document.getElementById(id);
         if (!b) continue;
@@ -1729,7 +1907,9 @@ function setLibraryMode(mode) {
     if (typeof syncNav === "function") syncNav();
     /* Режим — часть того, куда вернёт «назад». */
     if (typeof recordTop === "function") recordTop();
-    fillLibraryLyricHits(library());
+    const drawn = library();
+    fillLibraryLyricHits(drawn);
+    if (!same && activeView === "viewLibrary" && typeof restoreTabScroll === "function") restoreTabScroll(drawn);
 }
 
 function groupIntoAlbums(rows) {
@@ -2511,6 +2691,7 @@ function libraryRow(t, rows) {
     const card = document.createElement("div");
     card.className = "track";
     card.dataset.trackPath = t.path;
+    card.track = t;
 
     const cover = document.createElement("div");
     cover.className = "cover";
@@ -2710,7 +2891,7 @@ function askEdit(card, t, rows) {
                 setPlayerNote("Новая обложка не нашлась — оставлена прежняя");
             }
         } catch (e) {
-            note.textContent = e.message;
+            note.textContent = humanError(e);
             save.disabled = cancel.disabled = false;
             save.textContent = "Сохранить";
         }
@@ -2777,7 +2958,7 @@ async function removeTrack(t) {
         const err = await r.json().catch(() => ({}));
         return err.detail || ("Не удалось удалить: " + r.status);
     } catch (e) {
-        return "Не удалось удалить: " + e.message;
+        return "Не удалось удалить: " + humanError(e);
     }
 }
 
@@ -2922,7 +3103,7 @@ async function followPlaylistImport(job, result) {
         } catch (e) {
             /* Связь могла моргнуть; импорт на сервере идёт и без страницы. */
             if (++failures >= 5) {
-                result.textContent = "Нет связи со службой: " + e.message + ". Импорт на сервере продолжается.";
+                result.textContent = "Нет связи со службой: " + humanError(e) + ". Импорт на сервере продолжается.";
                 return;
             }
         }
@@ -2943,7 +3124,7 @@ async function importPlaylists(links, result) {
             if (data.job) await followPlaylistImport(data.job, result);
             else result.textContent = playlistImportText(data);
         } catch (e) {
-            result.textContent = e.message;
+            result.textContent = humanError(e);
         }
     }
     tasks();
@@ -2970,7 +3151,7 @@ async function runAlbumSearch() {
         note.textContent = albums.length ? "" : "Альбомов не нашлось";
         for (const album of albums) box.appendChild(albumRow(album, note));
     } catch (e) {
-        if (ticket === searchTicket) note.textContent = e.message;
+        if (ticket === searchTicket) note.textContent = humanError(e);
     }
 }
 
@@ -3021,7 +3202,7 @@ function albumRow(album, note) {
             note.textContent = parts.join(". ");
             tasks();
         } catch (e) {
-            note.textContent = e.message;
+            note.textContent = humanError(e);
             take.disabled = false;
         }
     };
@@ -3055,7 +3236,7 @@ async function runArtistSearch() {
         artistSay(found.length ? "Какой из них?" : "Такого артиста Deezer не знает");
         for (const artist of found) artistBox().appendChild(artistChoiceRow(artist));
     } catch (e) {
-        if (ticket === artistTicket) artistSay(e.message);
+        if (ticket === artistTicket) artistSay(humanError(e));
     }
 }
 
@@ -3114,7 +3295,7 @@ async function openDiscography(id, name) {
         if (ticket !== artistTicket) return;
         if (!r.ok) { artistSay(data.detail || ("Ошибка " + r.status)); return; }
     } catch (e) {
-        if (ticket === artistTicket) artistSay(e.message);
+        if (ticket === artistTicket) artistSay(humanError(e));
         return;
     }
     renderDiscography(data);
@@ -3245,7 +3426,7 @@ function renderDiscography(data) {
             artistBox().replaceChildren();
             artistSay(`${plural(chosen.length, "трек", "трека", "треков")} ждут поиска на YouTube — по одному, в фоне. Страницу можно закрыть.`);
         } catch (e) {
-            artistSay(e.message);
+            artistSay(humanError(e));
             take.disabled = false;
         }
     };
@@ -3343,7 +3524,7 @@ async function runSearch() {
         note.textContent = data.results.length ? "" : "Ничего не нашлось.";
         for (const item of data.results) box.appendChild(searchRow(item));
     } catch (e) {
-        if (ticket === searchTicket) note.textContent = e.message;
+        if (ticket === searchTicket) note.textContent = humanError(e);
     }
 }
 
@@ -3415,7 +3596,7 @@ async function importFiles(fileList) {
         note.textContent = parts.join(", ");
         tasks();
     } catch (e) {
-        note.textContent = e.message;
+        note.textContent = humanError(e);
     }
 }
 
