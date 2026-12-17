@@ -3186,6 +3186,22 @@ input:placeholder-shown + .search-clear { display: none; }
     box-shadow: 0 18px 50px rgba(0, 0, 0, .6);
 }
 .floating-ask .confirm { margin: 0; }
+/* Форма «Заменить по ссылке» — меню строки, то есть absolute: окошко без
+   высоты, и её не было видно вовсе (17.12.2026). */
+.floating-ask .row-menu-form {
+    position: static;
+    min-width: 0;
+    background: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+    animation: none;
+}
+/* Плеер не раскрыт — над его полосой, а не поверх неё. */
+body:has(.app:not(.player-open)) .floating-ask { bottom: calc(var(--tabbar) + var(--player) + env(safe-area-inset-bottom, 0px) + 10px); }
+@media (min-width: 1100px) {
+    body:has(.app:not(.player-open)) .floating-ask { bottom: calc(var(--player) + 14px); }
+}
 
 /* Главная: «Продолжить» и «Ваши подборки» — наверху, плитки настроения
    компактные (аудит 19.11, п. 8). */
@@ -3599,6 +3615,8 @@ kbd {
 .service-duplicates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-2); }
 .service-duplicates[hidden] { display: none; }
 .service-duplicates .ghost { flex: none; }
+#uncensoredCard { margin-top: 12px; }
+#uncensoredCard .repair-card { margin: 0; }
 
 /* ================= Шапка в цвет своей обложки и тонкая шапка (17.12.2026) ================= */
 

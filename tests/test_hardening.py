@@ -4,6 +4,9 @@
 без ключа и что происходит с кривым вводом.
 """
 
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -709,3 +712,24 @@ def test_allowed_nets_empty_is_the_default_and_junk_stops_the_start():
     for junk in ("bogus", "10.0.0.0/33", ","):
         with pytest.raises(ValueError):
             config.parse_nets(junk)
+
+
+def test_the_tests_never_read_the_owners_env(tmp_path):
+    """ADDER_ENV_FILE: у тестов пустой, у службы — adder/.env, как раньше."""
+    assert os.environ["ADDER_ENV_FILE"] == os.devnull
+    env_file = tmp_path / "other.env"
+    env_file.write_text("API_TOKEN=from-file\nPORT=9999\n")
+    code = "from adder import config; print(config.API_TOKEN, config.PORT)"
+    clean = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+
+    def run(**env):
+        return subprocess.run(
+            [sys.executable, "-c", code], env={**clean, **env}, capture_output=True, text=True
+        )
+
+    assert run(ADDER_ENV_FILE=str(env_file)).stdout.split() == ["from-file", "9999"]
+    assert run(ADDER_ENV_FILE=os.devnull).returncode != 0  # ключа нет — служба не встаёт

@@ -152,17 +152,20 @@ function repairCard(item) {
     return card;
 }
 
-async function repairListen(path, which, note) {
+function repairListen(path, which, note) {
+    return playExcerpt("/api/repairs/listen?path=" + encodeURIComponent(path) + "&which=" + which, note);
+}
+
+async function playExcerpt(url, note) {
     note.textContent = "";
     try {
-        const r = await fetch("/api/repairs/listen?path=" + encodeURIComponent(path) + "&which=" + which,
-            { headers: headers(), cache: "no-store" });
+        const r = await fetch(url, { headers: headers(), cache: "no-store" });
         if (!r.ok) throw new Error("Кусок не загрузился");
-        const url = URL.createObjectURL(await r.blob());
+        const sound = URL.createObjectURL(await r.blob());
         if (repairSound) { repairSound.pause(); URL.revokeObjectURL(repairSound.src); }
         /* Плеер — на паузу: два звука сразу не сравнить. */
         if (!player.audio.paused) player.audio.pause();
-        repairSound = new Audio(url);
+        repairSound = new Audio(sound);
         await repairSound.play();
     } catch (e) {
         note.textContent = humanError(e);
@@ -201,4 +204,169 @@ function repairPasteLink(path, note) {
     if (!row || !more) { note.textContent = "Строки трека не видно — сбрось поиск по подборке."; return; }
     row.scrollIntoView({ block: "center" });
     askForReplacement(more, Number(row.dataset.index));
+}
+
+/* ---------------- Откатить замену ----------------
+ * Пункт «⋯» у треков, чью замену помнит служба: оригинал лежит рядом. Список
+ * спрашивается раз за загрузку и после каждой замены. */
+
+let undoablePaths = new Set();
+
+async function loadUndoable() {
+    try {
+        const r = await fetch("/api/repairs/undoable", { headers: headers(), cache: "no-store" });
+        if (r.ok) undoablePaths = new Set((await r.json()).paths);
+    } catch (e) { /* без сети — пункта просто нет */ }
+}
+
+/* Не сразу: первому экрану список не нужен. */
+document.addEventListener("DOMContentLoaded", () => { setTimeout(loadUndoable, 3000); });
+
+const canUndoReplacement = (track) => Boolean(track && undoablePaths.has(track.path));
+
+function askUndoReplacement(track) {
+    const { title } = trackNames(track);
+    setPlayerNoteAction(`Вернуть «${title}», какой она была до замены?`, "Вернуть", () => undoReplacement(track.path, title));
+}
+
+async function undoReplacement(path, title) {
+    setPlayerNote("Возвращаю…");
+    try {
+        await postDecision("/api/repairs/undo", path);
+        undoablePaths.delete(path);
+        await applyReplacement(path, path);
+        setPlayerNote(`«${title}» — снова прежняя версия`);
+    } catch (e) {
+        setPlayerNote(humanError(e));
+    }
+}
+
+async function postDecision(url, path) {
+    const r = await fetch(url, {
+        method: "POST",
+        headers: { ...headers(), "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || "Не вышло");
+    return data;
+}
+
+/* ---------------- Без цензуры ----------------
+ * Треки с заглушёнными словами, для которых есть чистая копия
+ * (adder/uncensored.py): «Настройки» → «Фонотека». По одному: послушал отрывок
+ * — решил — следующий. Файл меняется только кнопкой «Заменить». */
+
+let uncensoredItems = [];
+let uncensoredAt = 0;
+
+async function loadUncensored() {
+    const line = document.getElementById("serviceUncensored");
+    if (!line) return;
+    try {
+        const r = await fetch("/api/uncensored", { headers: headers(), cache: "no-store" });
+        if (!r.ok) return;
+        uncensoredItems = (await r.json()).items;
+    } catch (e) { return; /* без сети — что было, то и показано */ }
+    uncensoredAt = Math.min(uncensoredAt, Math.max(uncensoredItems.length - 1, 0));
+    drawUncensored();
+}
+
+function toggleUncensored() {
+    const box = document.getElementById("uncensoredCard");
+    box.hidden = !box.hidden;
+    if (box.hidden && repairSound) repairSound.pause();
+    drawUncensored();
+}
+
+function drawUncensored() {
+    const line = document.getElementById("serviceUncensored");
+    const box = document.getElementById("uncensoredCard");
+    const left = uncensoredItems.length;
+    const open = !box.hidden;
+    line.hidden = !left && !open;
+    const word = plural(left, "трек", "трека", "треков");
+    line.querySelector("span").textContent = left
+        ? `${word} с заглушёнными словами — есть версии без цензуры.` : "Все треки без цензуры разобраны.";
+    const toggle = line.querySelector("button");
+    toggle.textContent = open ? "Свернуть" : "Послушать";
+    toggle.setAttribute("aria-expanded", String(open));
+    if (!open) { box.replaceChildren(); return; }
+    if (!left) { box.replaceChildren(); box.hidden = true; toggle.hidden = true; return; }
+    toggle.hidden = false;
+    box.replaceChildren(uncensoredCard(uncensoredItems[uncensoredAt], uncensoredAt + 1, left));
+}
+
+function uncensoredCard(item, number, total) {
+    const card = document.createElement("div");
+    card.className = "confirm repair-card";
+    card.tabIndex = -1;
+    const name = document.createElement("div");
+    name.className = "track-title";
+    name.textContent = item.title;
+    const who = document.createElement("div");
+    who.className = "track-artist";
+    who.textContent = item.artist;
+    const note = repairLine("repair-note", "");
+    note.setAttribute("role", "status");
+    const listen = document.createElement("div");
+    listen.className = "row wrap";
+    for (let n = 0; n < item.clips; n += 1) {
+        const query = `path=${encodeURIComponent(item.path)}&n=${n}`;
+        listen.appendChild(repairButton(item.clips > 1 ? `▶ Отрывок ${n + 1}` : "▶ Отрывок", "ghost",
+            () => playExcerpt("/api/uncensored/listen?" + query, note)));
+    }
+    const decide = document.createElement("div");
+    decide.className = "row wrap";
+    decide.append(
+        repairButton("Заменить", "ghost repair-main", () => decideUncensored("replace", item, card, note)),
+        repairButton("Оставить мою", "ghost", () => decideUncensored("keep", item, card, note)));
+    if (total > 1) {
+        decide.append(repairButton("Следующий", "ghost", () => {
+            uncensoredAt = (uncensoredAt + 1) % uncensoredItems.length;
+            drawUncensored();
+            focusUncensored();
+        }));
+    }
+    card.append(repairLine("repair-why", `${number} из ${total}`), name, who,
+        repairLine("repair-status", item.why.charAt(0).toUpperCase() + item.why.slice(1)),
+        repairLine("repair-why", "В отрывке сначала ваша версия, пауза, потом без цензуры."),
+        listen, decide, note);
+    return card;
+}
+
+/* Карточку пересобрали — фокус клавиатуры на ней самой: на кнопке удержанный
+ * Enter решил бы и за следующий трек. */
+function focusUncensored() {
+    const card = document.querySelector("#uncensoredCard .repair-card");
+    if (card) card.focus({ preventScroll: true });
+}
+
+async function decideUncensored(what, item, card, note) {
+    for (const b of card.querySelectorAll("button")) b.disabled = true;
+    if (repairSound) repairSound.pause();
+    note.textContent = what === "replace" ? "Заменяю — несколько секунд…" : "";
+    try {
+        await postDecision("/api/uncensored/" + what, item.path);
+    } catch (e) {
+        for (const b of card.querySelectorAll("button")) b.disabled = false;
+        note.textContent = humanError(e);
+        return;
+    }
+    uncensoredItems = uncensoredItems.filter(i => i.path !== item.path);
+    if (uncensoredAt >= uncensoredItems.length) uncensoredAt = 0;
+    drawUncensored();
+    focusUncensored();
+    if (what === "replace") {
+        undoablePaths.add(item.path);
+        setPlayerNoteAction(`«${item.title}» — теперь без цензуры`, "Вернуть", () => undoReplacement(item.path, item.title));
+        await applyReplacement(item.path, item.path);
+    } else {
+        setPlayerNoteAction(`«${item.title}» остаётся как есть`, "Отменить", async () => {
+            try {
+                await postDecision("/api/uncensored/again", item.path);
+                await loadUncensored();
+            } catch (e) { setPlayerNote(humanError(e)); }
+        });
+    }
 }

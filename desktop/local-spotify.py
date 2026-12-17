@@ -16,12 +16,15 @@ construction; nothing else in this file knows the difference.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import sys
+import threading
 import time
+import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import gi
 
@@ -158,6 +161,39 @@ def read_token() -> str:
 # MPRIS
 # ---------------------------------------------------------------------------
 
+# Обложка для виджета «что играет»: он берёт картинку по ссылке и ключа службы
+# не знает, поэтому окно кладёт её файлом в свой кэш. Файл один — играющего.
+COVER_DIR = Path(GLib.get_user_cache_dir()) / WEB_DATA_NAME / "mpris"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# Ключ службы — только самой службе: без прокси из окружения и перенаправлений.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def save_cover(path: str) -> str:
+    """Обложка трека — в файл; ссылка на него или "" (нет обложки, нет сети)."""
+    request = urllib.request.Request(
+        f"{SERVICE_URL.rstrip('/')}/api/cover?path={quote(path)}&size=300",
+        headers={"Authorization": f"Bearer {read_token()}"},
+    )
+    try:
+        with _DIRECT.open(request, timeout=10) as answer:
+            data = answer.read(4_000_000)
+        COVER_DIR.mkdir(parents=True, exist_ok=True)
+        # Имя — по содержимому: виджеты помнят картинку по ссылке.
+        file = COVER_DIR / hashlib.sha1(data).hexdigest()[:16]
+        file.write_bytes(data)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        print(f"Cover for the widget is unavailable: {exc}", file=sys.stderr)
+        return ""
+    return file.as_uri()
+
+
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
 ROOT_IFACE = "org.mpris.MediaPlayer2"
 PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
@@ -178,6 +214,8 @@ class MprisService(dbus.service.Object):
         self.status = "Stopped"
         self.metadata = {}
         self.position = 0
+        self.path = ""
+        self.art = ""
 
     # -- root interface --
 
@@ -280,18 +318,44 @@ class MprisService(dbus.service.Object):
 
         title = state.get("title") or ""
         artist = state.get("artist") or ""
+        path = state.get("path") or ""
+        if path != self.path:
+            self.path, self.art = path, ""
+            # Трека со стороны в фонотеке нет — нет и обложки у службы.
+            if path and not state.get("outside"):
+                threading.Thread(target=self._load_cover, args=(path,), daemon=True).start()
         self.metadata = {
             # A stable object path per track, which is what clients key on.
             "mpris:trackid": dbus.ObjectPath(
                 # sha1, not hash(): Python salts str hashes per process, so the
                 # "stable" path changed with every launch.
-                "/org/whyslab/localSpotify/track/"
-                + hashlib.sha1(state.get("path", "").encode()).hexdigest()[:16]
+                "/org/whyslab/localSpotify/track/" + hashlib.sha1(path.encode()).hexdigest()[:16]
             ),
             "mpris:length": dbus.Int64(int(float(state.get("duration") or 0) * 1_000_000)),
             "xesam:title": title,
             "xesam:artist": dbus.Array([artist] if artist else [], signature="s"),
+            "xesam:album": state.get("album") or "",
         }
+        if self.art:
+            self.metadata["mpris:artUrl"] = self.art
+        self._publish()
+
+    def _load_cover(self, path: str) -> None:
+        GLib.idle_add(self._show_cover, path, save_cover(path))
+
+    def _show_cover(self, path: str, art: str) -> bool:
+        # Трек мог смениться, пока качалась. Чистит только нынешний: файл
+        # следующей обложки мог уже лечь, а сюда ещё не дойти.
+        if art and path == self.path:
+            self.art = art
+            self.metadata["mpris:artUrl"] = art
+            self._publish()
+            for old in COVER_DIR.iterdir():
+                if old.as_uri() != self.art:
+                    old.unlink(missing_ok=True)
+        return False
+
+    def _publish(self) -> None:
         self.PropertiesChanged(
             PLAYER_IFACE,
             dbus.Dictionary(

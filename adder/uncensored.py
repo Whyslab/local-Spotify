@@ -1,0 +1,159 @@
+"""Чистые копии заглушённых треков: послушать и решить по каждому.
+
+``scripts/fcensor_audit.py`` сверил фонотеку с базой F_ckCensor и сложил рядом
+с собой отрывки «ваш файл, пауза, чистая копия» и сами копии. Здесь это видно в
+плеере («Настройки» → «Фонотека»): по одному треку, с кнопками «Заменить» и
+«Оставить». Файл меняется только этой кнопкой и только у этого трека (решение
+владельца 14.12.2026); замена — как у «Починки»: тот же путь, теги и обложка
+прежние, старый звук — в ``repair.BACKUP_DIR``, её можно откатить.
+
+Итог сверки (``state.json``) только читается: решения лежат в своей таблице.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from . import config, db, repair, runtime
+
+logger = logging.getLogger(__name__)
+
+DATA = Path.home() / ".local" / "share" / "local-Spotify" / "fcensor-audit"
+BITRATE = "256k"  # как scripts/fcensor_audit.py: копии — MP3, путь трека — .m4a
+_cache: tuple[tuple[int, int], dict] | None = None
+
+
+def _state() -> dict:
+    """Итог сверки; нет файла или не читается — пусто."""
+    global _cache
+    file = DATA / "state.json"
+    try:
+        st = file.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        if _cache is None or _cache[0] != key:
+            state = json.loads(file.read_text(encoding="utf-8"))
+            _cache = (key, state if isinstance(state, dict) else {})
+        return _cache[1]
+    except (OSError, ValueError):
+        return {}
+
+
+def _mark(stat) -> str:
+    """Звук тот же, что при сверке: замена на месте сохраняет дату, но не размер."""
+    return f"{stat.st_mtime_ns}-{stat.st_size}"
+
+
+def _waiting() -> dict[str, dict]:
+    """Треки без решения, чей файл с тех пор не менялся, а копия на месте."""
+    decided = {
+        (r["path"], r["mark"]) for r in db.db_query("SELECT path, mark FROM uncensored_decisions")
+    }
+    found = {}
+    for path, entry in sorted(_state().items(), key=lambda kv: kv[0].lower()):
+        if not isinstance(entry, dict) or entry.get("group") != "censored":
+            continue
+        stamp, clips = entry.get("stamp"), entry.get("clips")
+        if not (isinstance(stamp, list) and isinstance(clips, list) and clips):
+            continue  # послушать нечего — и решать не на чем
+        if not str(entry.get("id") or "").isdigit():
+            continue
+        try:
+            mark = _mark((config.LIBRARY / path).stat())
+        except OSError:
+            continue  # файла нет: его уже заменили или убрали
+        if mark != "-".join(str(n) for n in stamp[:2]):
+            continue
+        if (path, mark) in decided or not _copy(entry).is_file():
+            continue
+        found[path] = {**entry, "mark": mark}
+    return found
+
+
+def _copy(entry: dict) -> Path:
+    return DATA / "keep" / f"{entry['id']}.mp3"
+
+
+def _entry(path: str) -> dict:
+    entry = _waiting().get(path)
+    if entry is None:
+        raise repair.Refused("Этого трека в списке уже нет — обнови страницу")
+    return entry
+
+
+def listing() -> dict:
+    return {
+        "items": [
+            {
+                "path": path,
+                "title": entry.get("title") or Path(path).stem,
+                "artist": entry.get("artist") or "",
+                "theirs": entry.get("their_title") or "",
+                "why": entry.get("why") or "",
+                "clips": len(entry["clips"]),
+            }
+            for path, entry in _waiting().items()
+        ]
+    }
+
+
+def clip(path: str, number: int) -> Path:
+    clips = _entry(path)["clips"]
+    if not 0 <= number < len(clips):
+        raise repair.Refused("Нет такого отрывка")
+    file = DATA / "clips" / Path(str(clips[number])).name
+    if not file.is_file():
+        raise repair.Refused("Отрывка уже нет")
+    return file
+
+
+def _decide(path: str, mark: str, decision: str) -> None:
+    db.db_exec(
+        "INSERT OR REPLACE INTO uncensored_decisions(path, mark, decision, at) VALUES (?, ?, ?, ?)",
+        (path, mark, decision, time.time()),
+    )
+
+
+def keep(path: str) -> dict:
+    """«Оставить»: файл не трогаем, из списка убираем."""
+    _decide(path, _entry(path)["mark"], "kept")
+    return {"path": path, "kept": True}
+
+
+def again(path: str) -> dict:
+    """Передумал после «Оставить» — трек снова в списке."""
+    db.db_exec("DELETE FROM uncensored_decisions WHERE path = ? AND decision = 'kept'", (path,))
+    return {"path": path, "waiting": path in _waiting()}
+
+
+def replace(path: str) -> dict:
+    """«Заменить»: чистая копия — на место этого файла."""
+    from . import library
+
+    entry = _entry(path)
+    stamp = repair._stamp(library.library_track(path))
+    repair.DIR.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="clean-", dir=repair.DIR))
+    try:
+        fresh = work / "new.m4a"
+        done = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(_copy(entry)), "-map", "0:a:0",
+             "-c:a", "aac", "-b:a", BITRATE, "-movflags", "+faststart", str(fresh)],
+            capture_output=True, timeout=600, stdin=subprocess.DEVNULL, env=runtime.child_env(),
+        )  # fmt: skip
+        if done.returncode != 0 or not fresh.is_file():
+            logger.warning("Чистая копия %s не перекодировалась: %s", path, done.stderr[-300:])
+            raise repair.Refused("Чистая копия не читается — трек не тронут")
+        with repair._LOCK:
+            _entry(path)  # пока кодировали, могли решить с другого устройства
+            repair.swap_for(path, fresh, f"https://music.yandex.ru/track/{entry['id']}", stamp)
+            _decide(path, entry["mark"], "replaced")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    logger.info("Без цензуры: %s — заменён", path)
+    return {"path": path, "replaced": True, "note": "Заменён: версия без цензуры"}

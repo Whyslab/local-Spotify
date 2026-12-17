@@ -7,6 +7,7 @@ real shapes (fetched 29.11.2026).
 import argparse
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -261,3 +262,29 @@ def test_a_muted_place_counts_only_with_a_word_on_its_line():
     assert audit.words_at(spots, synced, lambda t: 0.0) == ["", "сука"]
     # The text is timed to their recording: the file's 25 s is their 21 s.
     assert audit.words_at([[25.0, 25.5, "file"]], synced, lambda t: 4.0) == ["сука"]
+
+
+def test_apply_respects_what_was_decided_in_the_player(tmp_path, monkeypatch):
+    database = tmp_path / "adder.db"
+    assert audit.decided_to_keep(database) == set()
+    con = sqlite3.connect(database)
+    assert audit.decided_to_keep(database) == set()  # no such table yet
+    con.execute("CREATE TABLE uncensored_decisions(path TEXT, decision TEXT)")
+    con.executemany(
+        "INSERT INTO uncensored_decisions VALUES (?, ?)",
+        [("mine.m4a", "kept"), ("done.m4a", "replaced")],
+    )
+    con.commit()
+    con.close()
+    touched = []
+    monkeypatch.setattr(audit, "to_m4a", lambda kept, staged: None)
+    monkeypatch.setattr(audit.ua, "swap", lambda path, *rest, **kw: touched.append(path.name))
+    audit.KEEP.mkdir(parents=True)
+    state = {}
+    for number, name in enumerate(("mine.m4a", "other.m4a")):
+        (tmp_path / name).write_bytes(b"not really audio")
+        (audit.KEEP / f"{number}.mp3").write_bytes(b"also not audio")
+        stamp = list(audit.ua._stamp((tmp_path / name).stat()))
+        state[name] = {"group": "censored", "id": str(number), "stamp": stamp}
+    audit.apply(tmp_path, state, argparse.Namespace(skip=None, only=None, db=database))
+    assert touched == ["other.m4a"]

@@ -461,6 +461,12 @@
         <div id="libraryHealth" class="facts"></div>
         <p id="libraryHealthJob" class="muted"></p>
         <!-- Одинаковые песни: сказать и отвести туда, где выбирают, что оставить. -->
+        <!-- Заглушённые треки, для которых есть чистая версия (web/repair.js). -->
+        <div id="serviceUncensored" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" aria-expanded="false" aria-controls="uncensoredCard" onclick="toggleUncensored()">Послушать</button>
+        </div>
+        <div id="uncensoredCard" hidden></div>
         <div id="serviceDuplicates" class="service-duplicates" hidden>
           <span></span>
           <button class="ghost" type="button" onclick="openLibraryDuplicates()">Посмотреть</button>

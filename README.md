@@ -403,7 +403,8 @@ Back up state (SQLite plus `.env`):
 ```bash
 .venv/bin/pip install -r requirements-dev.txt   # pytest, ruff, playwright
 .venv/bin/python -m playwright install chromium  # once, for the browser tests
-.venv/bin/pytest -q
+.venv/bin/pytest -q                              # everything, ~15 min
+.venv/bin/pytest -q -m "not browser and not sound"  # the quick run, ~2 min
 .venv/bin/ruff check . && .venv/bin/ruff format --check adder scripts tests desktop
 .venv/bin/mypy                                   # type check, settings in mypy.ini
 ```

@@ -55,6 +55,10 @@ def make_track(
     beat = 60.0 / tempo
     k = int(0.12 * SR)
     kick = np.sin(2 * np.pi * 55 * np.arange(k) / SR) * np.exp(-np.arange(k) / (0.03 * SR))
+    # Хвост гаснет до нуля: обрезанный на 0,12 с щёлкал, и с новыми numpy и
+    # librosa щелчок проходил порог «удара» — трек стучал там, где бочки нет.
+    tail = int(0.03 * SR)
+    kick[-tail:] *= np.linspace(1.0, 0.0, tail)
     hat = rng.standard_normal(int(0.01 * SR)) * np.hanning(int(0.01 * SR)) * 0.3
     at = intro
     while at < seconds - 0.2:
@@ -384,9 +388,7 @@ def test_kicks_stay_together_through_a_long_overlap(tracks):
     mono = parts["b"].mean(axis=1)
     env = librosa.onset.onset_strength(y=mono, sr=SR, hop_length=128)
     frames = librosa.onset.onset_detect(onset_envelope=env, sr=SR, hop_length=128, backtrack=False)
-    # Сильные атаки — удары; слабые между ними — щелчок обрезанного хвоста
-    # (порог отсекает и тихие ранние доли вступления: проверяется громкая часть)
-    # бочки в самом тестовом треке (на +0,12 с), не сдвиг.
+    # Порог отсекает тихие ранние доли вступления: проверяется громкая часть.
     frames = frames[env[frames] >= 0.4 * env[frames].max()]
     kb = librosa.frames_to_time(frames, sr=SR, hop_length=128) + plan["a_from"] + plan["lead"]
     assert len(kb) >= 8, kb

@@ -36,6 +36,7 @@ import json
 import logging
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -697,6 +698,22 @@ def to_m4a(source: Path, target: Path) -> Path:
     return target
 
 
+def decided_to_keep(database: Path) -> set[str]:
+    """«Оставить мою» in the player (adder/uncensored.py) holds here too."""
+    if not database.exists():
+        return set()
+    con = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    try:
+        if not con.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'uncensored_decisions'"
+        ).fetchone():
+            return set()  # an older database: nobody has decided anything yet
+        rows = con.execute("SELECT path FROM uncensored_decisions WHERE decision = 'kept'")
+        return {path for (path,) in rows}
+    finally:
+        con.close()
+
+
 def apply(root: Path, state: dict, args: argparse.Namespace) -> int:
     """Swap every "censored" verdict, except the ones named with --skip.
 
@@ -704,6 +721,8 @@ def apply(root: Path, state: dict, args: argparse.Namespace) -> int:
     swapped whatever its group, as long as its uncensored copy was kept."""
     ua.BACKUP = BACKUP
     skip = set(args.skip or [])
+    if not args.only:
+        skip |= decided_to_keep(args.db)
     changed = 0
     for relative, entry in sorted(state.items()):
         group = entry.get("group")

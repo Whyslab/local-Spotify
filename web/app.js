@@ -252,6 +252,7 @@ function saveToken() {
     refresh(true);
     flushPendingPlays();  /* прослушивания, отвергнутые со старым токеном */
     flushPlaylistEdits();  /* правки подборок — тоже */
+    loadUndoable();
     loadFavourites(true);  /* без токена Monday было не прочесть — сердце пряталось */
 }
 
@@ -477,7 +478,7 @@ function switchView(id) {
     for (const section of document.querySelectorAll(".view")) {
         section.hidden = section.id !== id;
     }
-    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); }
+    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); }
     /* Поиск по всей фонотеке — при входе в раздел, а не на каждом опросе. */
     if (id === "viewAdd") libraryDuplicates();
     /* Вкладки и пункты левой панели подсвечивает views.js (syncNav): у
@@ -2795,6 +2796,7 @@ function openLibraryMenu(button, card, t, rows) {
     item("Изменить теги…", () => askEdit(card, t, rows));
     /* Не только из подборки и плеера (просьба 22.11.2026). */
     item("Заменить по ссылке…", () => askForReplacement(button, -1, { entry: t }));
+    if (canUndoReplacement(t)) item("Откатить замену", () => askUndoReplacement(t));
     const line = document.createElement("div");
     line.className = "row-menu-line";
     menu.appendChild(line);

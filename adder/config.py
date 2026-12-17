@@ -10,8 +10,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load .env from the adder directory
-_dotenv_path = Path(__file__).parent / ".env"
+# Load .env from the adder directory. ADDER_ENV_FILE points elsewhere: the tests
+# must not pick up the owner's library, ports and keys (tests/conftest.py).
+_dotenv_path = Path(os.environ.get("ADDER_ENV_FILE") or Path(__file__).parent / ".env")
 load_dotenv(_dotenv_path)
 
 # Configuration values with defaults

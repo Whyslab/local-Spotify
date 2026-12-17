@@ -81,6 +81,7 @@ from . import (
     taste,
     thumbs,
     transitions,
+    uncensored,
     webcovers,
     weekly,
 )
@@ -1553,6 +1554,42 @@ def repairs_keep(req: RepairRequest, authenticated: bool = Depends(verify_token)
 @app.post("/api/repairs/retry")
 def repairs_retry(req: RepairRequest, authenticated: bool = Depends(verify_token)):
     return _repair_call(lambda: repair.retry(req.path))
+
+
+@app.get("/api/repairs/undoable")
+def repairs_undoable(authenticated: bool = Depends(verify_token)):
+    """У каких треков есть «Откатить замену»."""
+    return {"paths": repair.undoable()}
+
+
+@app.post("/api/repairs/undo")
+def repairs_undo(req: RepairRequest, authenticated: bool = Depends(verify_token)):
+    return _repair_call(lambda: repair.undo(req.path))
+
+
+@app.get("/api/uncensored")
+def uncensored_listing(authenticated: bool = Depends(verify_token)):
+    """Заглушённые треки, для которых есть чистая копия, — ждут решения."""
+    return uncensored.listing()
+
+
+@app.get("/api/uncensored/listen")
+def uncensored_listen(
+    path: str, n: int = Query(0, ge=0, le=20), authenticated: bool = Depends(verify_token)
+):
+    """Отрывок: сначала файл из фонотеки, пауза, потом чистая копия."""
+    file = _repair_call(lambda: uncensored.clip(path, n))
+    return FileResponse(file, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/uncensored/{what}")
+def uncensored_decide(
+    what: Literal["replace", "keep", "again"],
+    req: RepairRequest,
+    authenticated: bool = Depends(verify_token),
+):
+    call = {"replace": uncensored.replace, "keep": uncensored.keep, "again": uncensored.again}[what]
+    return _repair_call(lambda: call(req.path))
 
 
 @app.get("/api/library/replaced")

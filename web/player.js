@@ -4627,10 +4627,12 @@ function keepMenuOnScreen(menu) {
     if (height <= below) return;
     const anchor = (menu.offsetParent || menu.parentElement).getBoundingClientRect();
     // Вверх меню встаёт низом на 6 точек ниже верха строки (calc(100% - 6px)).
-    const above = anchor.top + 6 - menuCeiling();
+    // Строка сама под мини-плеером — меню поднимается ещё, до его края.
+    const lift = Math.max(0, anchor.top + 6 - (menuFloor() - 8));
+    const above = anchor.top + 6 - lift - menuCeiling();
     if (height <= above || above > below) {
         menu.style.top = "auto";
-        menu.style.bottom = "calc(100% - 6px)";
+        menu.style.bottom = `calc(100% - 6px + ${Math.round(lift)}px)`;
     }
     const room = Math.max(above, below);
     if (height > room) {
@@ -4706,6 +4708,7 @@ function openTrackMenu(button, position) {
         menu.appendChild(item("Показать в фонотеке", "", () => revealInLibrary(entry)));
     }
     menu.appendChild(item("Заменить по ссылке…", "", () => askForReplacement(button, position)));
+    if (canUndoReplacement(entry)) menu.appendChild(item("Откатить замену", "", () => askUndoReplacement(entry)));
     if (offline.supported && entry && !isOutside(entry)) {
         menu.appendChild(item(isDownloaded(entry.path) ? "Убрать с телефона" : "Скачать на телефон", "",
             () => toggleTrackDownload(entry)));
@@ -4976,6 +4979,8 @@ async function applyReplacement(oldPath, newPath) {
         }
     }
     if (nextStream && nextStream.path === oldPath) nextStream = null;
+    laterStreams.delete(oldPath);
+    if (typeof loadUndoable === "function") loadUndoable();
     saveQueueSoon();
     renderPlayer();
     renderQueuePanel();
@@ -6486,6 +6491,8 @@ function notifyShell() {
         path: track ? track.path : "",
         title: track ? (track.title || track.path) : "",
         artist: track ? (track.artist || "") : "",
+        album: track ? (track.album || "") : "",
+        outside: Boolean(track && isOutside(track)),
         position: player.audio.currentTime || 0,
         duration: player.audio.duration || (track ? track.duration : 0) || 0,
     }));

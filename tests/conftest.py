@@ -9,9 +9,15 @@ already set, which is why this lives in conftest rather than in a fixture.
 import os
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 os.environ.setdefault("API_TOKEN", "test-secret")
+# Настоящий adder/.env — фонотека, порт и ключи владельца — тестам не нужен:
+# с ним они на разных машинах проверяли бы разное. Файла нет — и фонотека по
+# умолчанию тоже не настоящая: пустая папка, которой никто не создавал.
+os.environ["ADDER_ENV_FILE"] = os.devnull
+os.environ.setdefault("LIBRARY_PATH", str(Path(tempfile.gettempdir()) / "local-spotify-no-library"))
 
 PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 if PROJECT_ROOT not in sys.path:
@@ -25,6 +31,28 @@ import pytest  # noqa: E402
 # where RUN_WEBKIT=1. Left out loudly, in the run's header, not skipped quietly.
 RUN_WEBKIT = os.environ.get("RUN_WEBKIT") == "1"
 collect_ignore = [] if RUN_WEBKIT else ["test_ui_webkit.py"]
+
+
+# Метки ставятся по файлу: «pytest -m "not browser and not sound"» — быстрый
+# прогон без браузера и без сборки переходов (README, «Разработка»).
+MARKS = {
+    "test_ui.py": "browser",
+    "test_ui_mix.py": "browser",
+    "test_ui_webkit.py": "browser",
+    "test_transition_render.py": "sound",
+}
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "browser: интерфейс в настоящем браузере (Playwright)")
+    config.addinivalue_line("markers", "sound: сборка переходов, минуты счёта")
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        mark = MARKS.get(item.path.name)
+        if mark:
+            item.add_marker(mark)
 
 
 def pytest_report_header(config):
@@ -82,6 +110,10 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
 
     monkeypatch.setattr(repair, "DIR", tmp_path / "repair")
     monkeypatch.setattr(repair, "BACKUP_DIR", tmp_path / "repair-backup")
+    # Итог сверки с чистыми копиями — личные данные: у теста своя папка.
+    from adder import uncensored
+
+    monkeypatch.setattr(uncensored, "DATA", tmp_path / "fcensor-audit")
     monkeypatch.setattr(repair, "_downloads", collections.deque())
     monkeypatch.setattr(repair, "_last_download", 0.0)
     monkeypatch.setattr(repair, "_banned_until", 0.0)

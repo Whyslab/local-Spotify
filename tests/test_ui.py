@@ -3522,6 +3522,9 @@ def test_artists_open_an_artist_page_and_back_returns(page):
     page.locator("#library .o-artist-row").filter(has_text="Loud Band").click()
     page.wait_for_function("activeView === 'viewArtist'")
     assert page.locator("#artistBody h1").inner_text() == "Loud Band"
+    # Строки с content-visibility: auto в первый кадр ещё пропущены, и
+    # innerText у них пуст: на медленной машине CI тест успевал раньше.
+    page.wait_for_function("document.querySelector('#artistBody .track-title')?.innerText")
     assert page.locator("#artistBody .track-title").all_inner_texts() == ["Loud"]
     # У артиста без альбомов не должно остаться пустого места словом «null».
     assert "null" not in page.locator("#artistBody").inner_text()
@@ -7563,6 +7566,14 @@ def test_the_players_more_menu_has_the_track_actions(page):
     page.get_by_role("menuitem", name="Заменить по ссылке…").click()
     page.locator(".floating-ask input[type=url]").wait_for()
     assert page.locator(".floating-ask").count() == 1
+    # Окошко без высоты Playwright считал видимым: смотреть, что под точкой.
+    seen = page.evaluate(
+        """() => { const ask = document.querySelector('.floating-ask');
+        const last = [...ask.querySelectorAll('button')].pop().getBoundingClientRect();
+        return [ask.contains(document.elementFromPoint(last.left + 5, last.top + last.height / 2)),
+                ask.getBoundingClientRect().bottom <= document.getElementById('player').getBoundingClientRect().top]; }"""
+    )
+    assert seen == [True, True]
     page.locator(".floating-ask input[type=url]").press("Escape")
     page.locator(".floating-ask").wait_for(state="detached")
     page.locator("#playerMore").click()
@@ -9434,3 +9445,129 @@ def test_the_end_of_a_replacement_stays_and_its_steps_do_not(page):
     box = page.locator("#toast").bounding_box()
     assert box and box["width"] <= 1
     assert not page.locator("#toast .toast-close").is_visible()
+
+
+# ---------------------------------------------------------------------------
+# Волна 5: откат замены, «без цензуры»
+# ---------------------------------------------------------------------------
+
+
+def _json_route(page, url, answer, seen=None):
+    def handle(route):
+        if seen is not None:
+            seen.append((route.request.url.split("/api/")[1], route.request.post_data_json))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(answer))
+
+    page.route(url, handle)
+
+
+def test_undo_of_a_replacement_asks_first_and_then_says_so(page):
+    seen = []
+    _json_route(page, "**/api/repairs/undoable", {"paths": [QUIET_PATH]})
+    _json_route(page, "**/api/repairs/undo", {"restored": True}, seen)
+    try:
+        open_library(page)
+        page.evaluate("loadUndoable()")
+        for path, there in ((LOUD_PATH, 0), (QUIET_PATH, 1)):
+            page.locator(
+                f'#library .track[data-track-path="{path}"] button[aria-haspopup="menu"]'
+            ).click()
+            assert page.locator(".row-menu >> text=Откатить замену").count() == there
+            if not there:
+                page.keyboard.press("Escape")
+        page.locator(".row-menu >> text=Откатить замену").click()
+        page.wait_for_function("playerNote.textContent.includes('до замены?')")
+        assert seen == []  # файл меняется только после «Вернуть»
+        _json_route(page, "**/api/repairs/undoable", {"paths": []})
+        page.locator("#toast >> text=Вернуть").last.click()
+        page.wait_for_function("playerNote.textContent.includes('снова прежняя версия')")
+        assert seen == [("repairs/undo", {"path": QUIET_PATH})]
+        assert not page.evaluate(f"canUndoReplacement({{path: {json.dumps(QUIET_PATH)}}})")
+    finally:
+        page.unroute("**/api/repairs/undoable")
+        page.unroute("**/api/repairs/undo")
+        page.evaluate("undoablePaths = new Set(); closeToast(); true")
+
+
+def test_uncensored_tracks_are_decided_one_by_one(page):
+    items = [
+        {"path": path, "title": title, "artist": "<b>A</b>", "why": "у вас тише: 0:26", "clips": 2}
+        for path, title in ((QUIET_PATH, "Quiet"), (LOUD_PATH, "Loud"), ("x/Нет.m4a", "Третий"))
+    ]
+    seen = []
+    _json_route(page, "**/api/uncensored", {"items": items})
+    _json_route(page, "**/api/uncensored/*", {"ok": True}, seen)
+    card = page.locator("#uncensoredCard")
+    try:
+        page.evaluate("switchView('viewService')")
+        page.locator("#serviceUncensored >> text=Послушать").click()
+        assert "3 трека" in page.locator("#serviceUncensored").inner_text()
+        assert "1 из 3" in card.inner_text() and "<b>A</b>" in card.inner_text()
+        assert card.locator("text=▶ Отрывок").count() == 2
+        card.locator("text=Следующий").click()
+        assert "Loud" in card.inner_text() and seen == []
+        card.locator("text=Оставить мою").click()
+        page.wait_for_function(
+            "document.getElementById('uncensoredCard').innerText.includes('2 из 2')"
+        )
+        assert seen == [("uncensored/keep", {"path": LOUD_PATH})]
+        assert page.evaluate(
+            "document.getElementById('uncensoredCard').contains(document.activeElement)"
+        )
+        card.locator("text=Следующий").click()
+        card.locator("text=Заменить").click()
+        page.wait_for_function("playerNote.textContent.includes('без цензуры')")
+        assert seen[-1] == ("uncensored/replace", {"path": QUIET_PATH})
+        # Отказ службы: трек остаётся, причина — в карточке.
+        page.unroute("**/api/uncensored/*")
+        page.route(
+            "**/api/uncensored/*",
+            lambda route: route.fulfill(
+                status=409, content_type="application/json", body='{"detail": "Отрывка уже нет"}'
+            ),
+        )
+        card.locator("text=Заменить").click()
+        # Сначала там «Заменяю…»: ждать надо именно причину.
+        card.locator(".repair-note", has_text="Отрывка уже нет").wait_for()
+        assert card.locator("text=Заменить").is_enabled()
+        page.evaluate("uncensoredItems = []; drawUncensored()")
+        assert card.is_hidden()
+        assert "разобраны" in page.locator("#serviceUncensored").inner_text()
+    finally:
+        page.unroute("**/api/uncensored")
+        page.unroute("**/api/uncensored/*")
+        page.evaluate(
+            "uncensoredItems = []; undoablePaths = new Set(); closeToast();"
+            "document.getElementById('uncensoredCard').hidden = true; drawUncensored(); switchView('viewHome')"
+        )
+
+
+def test_a_held_enter_decides_only_one_uncensored_track(page):
+    """Рецензия 17.12: фокус вставал на «Заменить» следующего трека, и
+    удержанная клавиша заменяла их подряд."""
+    seen = []
+    items = [
+        {"path": f"{n}.m4a", "title": n, "artist": "A", "why": "x", "clips": 0} for n in "abcd"
+    ]
+    _json_route(page, "**/api/uncensored", {"items": items})
+    _json_route(page, "**/api/uncensored/*", {"ok": True}, seen)
+    try:
+        page.evaluate("switchView('viewService')")
+        page.locator("#serviceUncensored >> text=Послушать").click()
+        card = page.locator("#uncensoredCard")
+        card.locator("text=Заменить").focus()
+        for _ in range(8):
+            page.keyboard.down("Enter")
+            page.wait_for_timeout(60)
+        page.keyboard.up("Enter")
+        page.wait_for_timeout(200)
+        assert seen == [("uncensored/replace", {"path": "a.m4a"})]
+        assert page.evaluate("document.activeElement.matches('#uncensoredCard .repair-card')")
+    finally:
+        page.unroute("**/api/uncensored")
+        page.unroute("**/api/uncensored/*")
+        page.evaluate(
+            "uncensoredItems = []; undoablePaths = new Set(); closeToast();"
+            "document.getElementById('uncensoredCard').hidden = true; drawUncensored();"
+            "switchView('viewHome')"
+        )

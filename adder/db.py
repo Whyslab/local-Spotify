@@ -315,6 +315,24 @@ def db_init():
     db_exec("""CREATE TABLE IF NOT EXISTS replaced_in_place(
         path TEXT PRIMARY KEY,
         at REAL NOT NULL)""")
+    # Замены звука на том же пути (adder/repair.py): copy — где в repair-backup
+    # лежит снятый звук, sound — отпечаток поставленного, undoes — какую
+    # замену откатывает эта. state: begun, done, undone, gone (файл сменили
+    # другим путём).
+    db_exec("""CREATE TABLE IF NOT EXISTS repair_swaps(
+        id INTEGER PRIMARY KEY,
+        path TEXT NOT NULL,
+        copy TEXT NOT NULL,
+        sound TEXT NOT NULL,
+        undoes INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL,
+        at REAL NOT NULL)""")
+    # «Без цензуры» (adder/uncensored.py): решение по треку и каким был файл.
+    db_exec("""CREATE TABLE IF NOT EXISTS uncensored_decisions(
+        path TEXT PRIMARY KEY,
+        mark TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        at REAL NOT NULL)""")
     # Колоды обычного перемешивания (adder/deck.py): ключ — «library» или
     # «playlist:<имя>», state — JSON с перестановкой, сыгранным и номером круга.
     db_exec("""CREATE TABLE IF NOT EXISTS decks(

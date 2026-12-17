@@ -7,6 +7,7 @@
 
 import json
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -15,7 +16,8 @@ import pytest
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
-from adder import censor, config, db, library, playlists, repair, runtime, studio
+from adder import app as app_module
+from adder import censor, config, db, library, playlists, repair, runtime, studio, uncensored
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tone.m4a"
 TRACK = "PHARAOH Boulevard Depo/Singles/Champagne Squirt.m4a"
@@ -733,3 +735,375 @@ def test_a_version_with_only_one_of_two_muted_words_is_not_better():
         lines,
     )
     assert result["best"] == "full" and result["better"]
+
+
+# ---------------------------------------------------------------------------
+# «Откатить замену»
+# ---------------------------------------------------------------------------
+
+
+def _samples(file) -> bytes:
+    """Сам звук, без тегов."""
+    done = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(file), "-map", "0:a", "-c", "copy", "-f", "md5", "-"],
+        capture_output=True,
+        check=True,
+    )
+    return done.stdout
+
+
+def _kept_sounds() -> list[bytes]:
+    return [_samples(f) for f in repair.BACKUP_DIR.rglob("*.m4a")]
+
+
+def _other_sound(target: Path, hertz: int = 900) -> Path:
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=frequency={hertz}:duration=2"]
+        + ["-c:a", "aac", str(target)],
+        check=True,
+    )
+    return target
+
+
+def test_undo_brings_the_old_sound_back_with_todays_tags(lib, tmp_path):
+    original = lib.read_bytes()
+    old_sound = _samples(lib)
+    assert repair.undoable() == []
+    with pytest.raises(repair.Refused, match="нечего"):
+        repair.undo(TRACK)  # не заменяли
+    assert lib.read_bytes() == original
+
+    new = _other_sound(tmp_path / "new.m4a")
+    repair.swap_for(TRACK, new, "https://youtu.be/new", repair._stamp(lib))
+    replaced_sound = _samples(lib)
+    assert replaced_sound != old_sound
+    assert repair.undoable() == [TRACK]
+    audio = MP4(lib)
+    audio["\xa9cmt"] = ["поправлено после замены"]
+    audio.save()
+    before = lib.stat()
+    marked = repair.replaced_since(0)[0]["at"]
+
+    repair.undo(TRACK)
+
+    assert _samples(lib) == old_sound
+    tags = MP4(lib).tags
+    assert tags["\xa9cmt"] == ["поправлено после замены"]
+    assert "----:com.apple.iTunes:SOURCE_URL" not in tags  # ссылка была от снятой версии
+    assert lib.stat().st_mtime_ns == before.st_mtime_ns
+    # Ничего не потеряно: оригинал на месте, снятая версия рядом.
+    assert (repair.BACKUP_DIR / TRACK).read_bytes() == original
+    assert replaced_sound in _kept_sounds()
+    # Телефон перекачает, а второй раз откатывать нечего.
+    assert repair.replaced_since(0)[0]["at"] > marked
+    assert repair.undoable() == []
+    with pytest.raises(repair.Refused):
+        repair.undo(TRACK)
+    assert not list(lib.parent.glob(".*"))
+
+
+def test_a_track_put_back_to_klipy_after_undo_is_examined_again(lib, tmp_path):
+    new = _other_sound(tmp_path / "new.m4a")
+    repair.swap_for(TRACK, new, "", repair._stamp(lib))
+    repair.undo(TRACK)
+    repair.refresh()
+    assert _row() is None  # в «Клипах» его не было
+    playlists.create("Клипы", [TRACK])
+    repair.refresh()
+    assert _row()["status"] == "queued"
+
+
+def test_undo_refuses_a_path_outside_the_library(lib):
+    with pytest.raises(repair.Refused):
+        repair.undo("../../etc/passwd")
+
+
+# ---------------------------------------------------------------------------
+# «Без цензуры»: решение по каждому треку (adder/uncensored.py)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def audited(lib):
+    for name in ("keep", "clips"):
+        (uncensored.DATA / name).mkdir(parents=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=700:duration=2"]
+        + [str(uncensored.DATA / "keep" / "777.mp3")],
+        check=True,
+    )
+    (uncensored.DATA / "clips" / "a.mp3").write_bytes(b"clip")
+    st = lib.stat()
+    entry = {
+        "id": "777",
+        "group": "censored",
+        "stamp": [st.st_mtime_ns, st.st_size, 1, 1],
+        "clips": ["a.mp3", "../state.json"],
+        "why": "у вас тише: 0:26",
+        "title": "Champagne Squirt",
+        "artist": "PHARAOH",
+    }
+    state = {
+        TRACK: entry,
+        "PHARAOH Boulevard Depo/Singles/Нет файла.m4a": entry,
+        "Другой/Singles/Совпал.m4a": {**entry, "group": "same"},
+    }
+    (uncensored.DATA / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    return lib
+
+
+def _waiting():
+    return [i["path"] for i in uncensored.listing()["items"]]
+
+
+def test_uncensored_lists_only_what_can_be_decided(audited):
+    assert _waiting() == [TRACK]
+    assert uncensored.clip(TRACK, 0).read_bytes() == b"clip"
+    for wrong in (1, 2, -1):  # чужая папка, за краем
+        with pytest.raises(repair.Refused):
+            uncensored.clip(TRACK, wrong)
+    copy = uncensored.DATA / "keep" / "777.mp3"
+    copy.rename(copy.with_suffix(".нет"))
+    assert _waiting() == []  # менять не на что
+    copy.with_suffix(".нет").rename(copy)
+    audited.write_bytes(audited.read_bytes() + b"0")  # файл уже другой — сверка не про него
+    assert _waiting() == []
+    with pytest.raises(repair.Refused):
+        uncensored.replace(TRACK)
+
+
+def test_uncensored_keep_leaves_the_file_and_can_be_taken_back(audited):
+    original = audited.read_bytes()
+    uncensored.keep(TRACK)
+    assert _waiting() == [] and audited.read_bytes() == original
+    with pytest.raises(repair.Refused):
+        uncensored.replace(TRACK)
+    assert uncensored.again(TRACK)["waiting"]
+    assert _waiting() == [TRACK]
+
+
+def test_uncensored_replaces_one_track_and_it_can_be_undone(audited):
+    original, old_sound = audited.read_bytes(), _samples(audited)
+    uncensored.replace(TRACK)
+    assert _samples(audited) != old_sound
+    tags = MP4(audited).tags
+    assert tags["\xa9cmt"] == ["мои теги"]
+    assert tags["----:com.apple.iTunes:SOURCE_URL"][0].decode().endswith("/track/777")
+    assert (repair.BACKUP_DIR / TRACK).read_bytes() == original
+    assert _waiting() == [] and not list(repair.DIR.glob("*"))
+    assert repair.undoable() == [TRACK]
+    repair.undo(TRACK)
+    assert _samples(audited) == old_sound
+    assert _waiting() == []  # решение принято: сам в список не вернётся
+
+
+def test_uncensored_copy_that_does_not_play_changes_nothing(audited):
+    original = audited.read_bytes()
+    (uncensored.DATA / "keep" / "777.mp3").write_bytes(b"not audio")
+    with pytest.raises(repair.Refused, match="не тронут"):
+        uncensored.replace(TRACK)
+    assert audited.read_bytes() == original
+    assert _waiting() == [TRACK] and not list(repair.DIR.glob("*"))
+
+
+def test_undo_and_uncensored_need_the_key(audited):
+    client = TestClient(app_module.app)
+    for method, url in (
+        ("get", "/api/repairs/undoable"),
+        ("get", "/api/uncensored"),
+        ("get", "/api/uncensored/listen?path=x"),
+        ("post", "/api/repairs/undo"),
+        ("post", "/api/uncensored/replace"),
+        ("post", "/api/uncensored/keep"),
+    ):
+        answer = client.request(method, url, json={"path": TRACK} if method == "post" else None)
+        assert answer.status_code == 401, url
+    good = {"Authorization": f"Bearer {config.API_TOKEN}"}
+    assert client.get("/api/uncensored", headers=good).json()["items"][0]["path"] == TRACK
+    assert (
+        client.post("/api/uncensored/delete", headers=good, json={"path": TRACK}).status_code == 422
+    )
+    assert client.post("/api/repairs/undo", headers=good, json={"path": TRACK}).status_code == 409
+
+
+def _swap(lib, tmp_path, hertz: int) -> bytes:
+    repair.swap_for(TRACK, _other_sound(tmp_path / "n.m4a", hertz), "", repair._stamp(lib))
+    return _samples(lib)
+
+
+def test_two_replacements_lose_nothing_and_are_undone_one_by_one(lib, tmp_path):
+    """Рецензия 17.12: вторая замена стирала первую без копии, а откат
+    возвращал не то, что было до неё."""
+    first = _samples(lib)
+    second = _swap(lib, tmp_path, 900)
+    third = _swap(lib, tmp_path, 500)
+    assert len({first, second, third}) == 3
+    repair.undo(TRACK)
+    assert _samples(lib) == second and repair.undoable() == [TRACK]
+    fourth = _swap(lib, tmp_path, 300)
+    repair.undo(TRACK)
+    assert _samples(lib) == second
+    repair.undo(TRACK)
+    assert _samples(lib) == first and repair.undoable() == []
+    assert {first, second, third, fourth} <= set(_kept_sounds())
+
+
+def test_undo_does_not_touch_a_file_that_came_another_way(lib, tmp_path):
+    _swap(lib, tmp_path, 900)
+    shutil.copy(_other_sound(tmp_path / "other.m4a", 500), lib)  # удалили и добавили заново
+    strange = lib.read_bytes()
+    for _ in range(2):
+        with pytest.raises(repair.Refused, match="другим"):
+            repair.undo(TRACK)
+    assert lib.read_bytes() == strange
+    assert db.db_query("SELECT state FROM repair_swaps") == [{"state": "done"}]
+    # Замена по ссылке на тот же путь снимает откат сразу.
+    _swap(lib, tmp_path, 700)
+    assert repair.undoable() == [TRACK]
+    repair.after_replacement(TRACK, TRACK)
+    assert repair.undoable() == []
+
+
+def test_undo_survives_klipy_and_keep(lib, tmp_path):
+    first = _samples(lib)
+    _swap(lib, tmp_path, 900)
+    playlists.create("Клипы", [TRACK])
+    repair.refresh()
+    assert _row()["status"] == "queued" and repair.undoable() == [TRACK]
+    repair.keep(TRACK)
+    repair.undo(TRACK)
+    assert _samples(lib) == first
+
+
+@pytest.mark.parametrize("moment", ["before", "after", "inside", "undo"])
+def test_a_stop_in_the_middle_of_a_swap_is_finished_at_the_next_start(
+    lib, tmp_path, monkeypatch, moment
+):
+    first = _samples(lib)
+    if moment == "undo":
+        second = _swap(lib, tmp_path, 900)
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*args, **kwargs):
+        raise Killed
+
+    with monkeypatch.context() as m:
+        if moment == "before":
+            # Убитый процесс не прибирает за собой: запись «begun» остаётся.
+            real = db.db_exec
+            m.setattr(
+                db, "db_exec", lambda q, p=(): killed() if q.startswith("DELETE") else real(q, p)
+            )
+            m.setattr(repair.shutil, "move", killed)
+        elif moment == "inside":
+            # Звук на месте, отметка для телефона ещё не записана.
+            m.setattr(repair, "_after_swap", killed)
+        else:
+            m.setattr(repair, "_close_swap", killed)
+        with pytest.raises(Killed):
+            if moment == "undo":
+                repair.undo(TRACK)
+            else:
+                _swap(lib, tmp_path, 900)
+    assert db.db_query("SELECT * FROM repair_swaps WHERE state = 'begun'")
+    (repair.DIR / "clean-old").mkdir(parents=True)
+
+    repair.finish_swaps()
+
+    assert not db.db_query("SELECT * FROM repair_swaps WHERE state = 'begun'")
+    assert not (repair.DIR / "clean-old").exists()
+    if moment == "before":
+        assert _samples(lib) == first and repair.undoable() == []
+    elif moment in ("after", "inside"):
+        assert _samples(lib) != first and repair.undoable() == [TRACK]
+        assert [r["path"] for r in repair.replaced_since(0)] == [TRACK]
+        repair.undo(TRACK)
+        assert _samples(lib) == first
+    else:
+        assert _samples(lib) == first and repair.undoable() == []
+        assert second in _kept_sounds()
+
+
+def test_replacements_made_before_the_journal_can_be_undone(examined, lib):
+    # Выход TestClient из прошлых тестов оставляет флаг остановки поднятым,
+    # а внесение старых замен по нему прерывается.
+    runtime.shutdown_event.clear()
+    first = _samples(lib)
+    repair.replace(TRACK, "upl")
+    db.db_exec("DELETE FROM repair_swaps")  # как на сервере до 17.12.2026
+    assert repair.undoable() == []
+    repair.adopt_old_swaps()
+    repair.adopt_old_swaps()
+    assert len(db.db_query("SELECT * FROM repair_swaps")) == 1
+    repair.undo(TRACK)
+    assert _samples(lib) == first
+    # Файл с чужой ссылкой — не та замена: откат не предлагается.
+    db.db_exec("DELETE FROM repair_swaps")
+    repair.adopt_old_swaps()
+    assert repair.undoable() == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError("сеть"), repair.Retry("потом")])
+def test_a_failed_examination_does_not_undo_a_decision(lib, tmp_path, monkeypatch, error):
+    """Пока трек разбирали, его заменили: ошибка разбора пишет поверх."""
+    playlists.create("Клипы", [TRACK])
+    repair.refresh()
+
+    def examine(path):
+        _swap(lib, tmp_path, 900)
+        raise error
+
+    monkeypatch.setattr(repair, "examine", examine)
+    assert repair.process_one()
+    assert _row()["status"] == "done"
+    assert _klipy() == []
+
+
+@pytest.mark.parametrize(
+    "state", ["[]", "null", "5", '{"a": null}', '{"a": []}', "{", '{"T": {"group": "censored"}}']
+)
+def test_a_broken_audit_file_is_an_empty_list(lib, state):
+    uncensored.DATA.mkdir(parents=True)
+    (uncensored.DATA / "state.json").write_text(state.replace('"T"', json.dumps(TRACK)))
+    assert uncensored.listing() == {"items": []}
+
+
+def test_an_unchecked_interrupted_swap_waits_for_the_next_start(lib, tmp_path, monkeypatch):
+    """Рецензия 17.12: без ffmpeg при старте замена забывалась, и откат пропадал."""
+    with monkeypatch.context() as m:
+        m.setattr(repair, "_close_swap", lambda swap: None)  # остановка после обмена
+        _swap(lib, tmp_path, 900)
+    with monkeypatch.context() as m:
+        m.setattr(repair, "_sound", lambda file: (_ for _ in ()).throw(repair.Refused("нет")))
+        repair.finish_swaps()
+    assert db.db_query("SELECT state FROM repair_swaps") == [{"state": "begun"}]
+    repair.finish_swaps()
+    assert repair.undoable() == [TRACK]
+
+
+def test_old_swaps_do_not_overwrite_what_the_owner_just_did(examined, lib, tmp_path, monkeypatch):
+    """Рецензия 17.12: внесение старых замен шло без замка и ложилось поверх
+    замены, сделанной владельцем в ту же минуту."""
+    runtime.shutdown_event.clear()
+    first = _samples(lib)
+    repair.replace(TRACK, "upl")
+    second = _samples(lib)
+    db.db_exec("DELETE FROM repair_swaps")
+    real = repair._sound
+    calls = []
+
+    def sound_while_the_owner_replaces(file):
+        if not calls:
+            calls.append(file)
+            _swap(lib, tmp_path, 500)  # владелец нажал «Заменить»
+        return real(file)
+
+    monkeypatch.setattr(repair, "_sound", sound_while_the_owner_replaces)
+    repair.adopt_old_swaps()
+    monkeypatch.setattr(repair, "_sound", real)
+    assert len(db.db_query("SELECT * FROM repair_swaps")) == 1
+    repair.undo(TRACK)
+    assert _samples(lib) == second
+    assert first in _kept_sounds()

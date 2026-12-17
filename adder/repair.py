@@ -33,10 +33,12 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import config, db, runtime
@@ -59,6 +61,7 @@ MAX_ATTEMPTS = 3
 RETRY_SECONDS = 3600
 
 ACTIVE = ("queued", "working", "ready", "failed")
+VERSIONS = ".версии"  # в BACKUP_DIR: снятые звуки трека, кроме первого
 KIND_NAMES = {"studio": "студийная", "clip": "официальный клип", "upload": "чужая загрузка"}
 
 _LOCK = threading.RLock()
@@ -682,7 +685,7 @@ def process_one() -> bool:
     except Retry as exc:
         with _LOCK:
             current = _row(path)
-            if current:
+            if current and current["status"] in ("working", "probe"):
                 status = "probe" if current["status"] == "probe" else "queued"
                 _set(path, status=status, error=str(exc), next_at=time.time() + RETRY_SECONDS)
         return True
@@ -698,7 +701,7 @@ def process_one() -> bool:
                     attempts=(current["attempts"] or 0) + 1,
                     next_at=time.time() + RETRY_SECONDS,
                 )
-            elif current:
+            elif current and current["status"] == "working":
                 _set(
                     path,
                     status="failed",
@@ -736,6 +739,7 @@ def _loop() -> None:
     last_refresh = 0.0
     if runtime.shutdown_event.wait(30):
         return
+    adopt_old_swaps()
     while not runtime.shutdown_event.is_set():
         try:
             if time.monotonic() - last_refresh >= POLL_SECONDS:
@@ -762,6 +766,10 @@ def start() -> threading.Thread | None:
     if runtime.under_test():
         return None
     _reset_working()
+    try:
+        finish_swaps()
+    except Exception as exc:  # noqa: BLE001 — служба важнее
+        logger.warning("Починка: прерванные замены не разобраны: %s", exc)
     _thread = threading.Thread(target=_loop, name="repair", daemon=True)
     _thread.start()
     return _thread
@@ -839,9 +847,44 @@ def excerpt(path: str, which: str) -> Path:
     return file
 
 
-def _swap_in_place(rel: str, new: Path, url: str, expected_stamp: str) -> None:
+ITUNSMPB = "----:com.apple.itunes:itunsmpb"
+SOURCE_KEY = "----:com.apple.itunes:source_url"
+
+
+def _sound(file: Path) -> str:
+    """Отпечаток самого звука, без тегов: правка тегов его не меняет."""
+    done = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(file), "-map", "0:a:0", "-c", "copy", "-f", "md5", "-"],
+        capture_output=True, timeout=120, stdin=subprocess.DEVNULL, env=runtime.child_env(),
+    )  # fmt: skip
+    if done.returncode != 0 or not done.stdout.startswith(b"MD5="):
+        raise Refused("Файл не читается — трек не тронут")
+    return done.stdout.decode().strip()
+
+
+def _copy_aside(target: Path, rel: str) -> Path:
+    """Снимаемый звук — в BACKUP_DIR, рядом с прежними: ни одна версия не
+    затирает другую. Первая лежит под своим именем, следующие — в VERSIONS, в
+    папке-метке времени: имя файла прежнее, длиннее не становится."""
+    copy = BACKUP_DIR / rel
+    if copy.exists() and copy.stat().st_size:
+        was = Path(rel)
+        copy = BACKUP_DIR / VERSIONS / was.parent / str(time.time_ns()) / was.name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    # Через .part: оборванная копия не должна сойти за бэкап.
+    part = copy.with_name(copy.name + ".part")
+    shutil.copy2(target, part)
+    os.replace(part, copy)
+    return copy
+
+
+def _swap_in_place(rel: str, new: Path, url: str, expected_stamp: str, undoes: int = 0) -> None:
     """Звук ``new`` — на место файла ``rel``: тот же путь и имя, теги и обложка
-    старого, старый звук — в BACKUP_DIR (первый не перезаписывается)."""
+    старого, старый звук — в BACKUP_DIR.
+
+    Запись в ``repair_swaps`` появляется до обмена и закрывается после: остановка
+    службы посередине не оставит замену без отката (finish_swaps). ``undoes``
+    — это откат той записи."""
     from mutagen.mp4 import MP4
 
     from . import ingest, library, loudness
@@ -855,38 +898,121 @@ def _swap_in_place(rel: str, new: Path, url: str, expected_stamp: str) -> None:
     if fresh.tags is None:
         fresh.add_tags()
     assert fresh.tags is not None
+    # Задержка кодера AAC — свойство звука, а не песни: у нового она своя.
+    delay = {k: v for k, v in fresh.tags.items() if k.lower() == ITUNSMPB}
     fresh.tags.clear()
+    fresh.tags.update(delay)
     for key, value in (source.tags or {}).items():
         low = key.lower()
-        if low == "----:com.apple.itunes:itunsmpb":
-            continue  # задержка кодера AAC — для Opus неверна
+        if low in (ITUNSMPB, SOURCE_KEY):
+            continue
         if "replaygain" in low or "itunnorm" in low:
             continue  # громкость старого звука; loudness.apply меряет новый
         fresh.tags[key] = value
     fresh.save()
-    ingest.write_source(new, url)
+    if url:
+        ingest.write_source(new, url)
     loudness.apply(new)
-    backup = BACKUP_DIR / rel
-    backup.parent.mkdir(parents=True, exist_ok=True)
+    sound = _sound(new)
+    staged = target.with_name(f".{target.name}.repairing")
     with runtime.FILE_LOCK:
         before = target.stat()
         if _stamp(target) != expected_stamp:
             raise Refused("Трек изменился после разбора — разберу заново")
-        if not backup.exists() or backup.stat().st_size == 0:
-            # Через .part: оборванная копия не должна сойти за бэкап.
-            part = backup.with_name(backup.name + ".part")
-            shutil.copy2(target, part)
-            os.replace(part, backup)
-        os.chmod(new, before.st_mode & 0o7777)
-        staged = target.with_name(f".{target.name}.repairing")
+        copy = _copy_aside(target, rel)
+        swap = db.db_exec(
+            "INSERT INTO repair_swaps(path, copy, sound, undoes, state, at)"
+            " VALUES (?, ?, ?, ?, 'begun', ?)",
+            (rel, str(copy.relative_to(BACKUP_DIR)), sound, undoes, time.time()),
+        ).lastrowid
+        assert swap is not None
         try:
+            os.chmod(new, before.st_mode & 0o7777)
             shutil.move(str(new), staged)
             # Дата добавления в фонотеку — mtime: её не трогаем.
             os.utime(staged, ns=(before.st_atime_ns, before.st_mtime_ns))
             os.replace(staged, target)
-        finally:
+        except BaseException:
             staged.unlink(missing_ok=True)
-    _after_swap(rel)
+            db.db_exec("DELETE FROM repair_swaps WHERE id = ?", (swap,))
+            raise
+    _close_swap(swap)
+
+
+def _close_swap(swap: int) -> None:
+    """Звук на месте — дописать всё остальное. Повтор безвреден: пока запись
+    «begun», finish_swaps при старте доделает и это."""
+    row = db.db_query("SELECT * FROM repair_swaps WHERE id = ?", (swap,))[0]
+    _after_swap(row["path"])
+    if row["undoes"]:
+        db.db_exec(
+            "UPDATE repair_swaps SET state = 'undone' WHERE id IN (?, ?)", (swap, row["undoes"])
+        )
+    else:
+        db.db_exec("UPDATE repair_swaps SET state = 'done' WHERE id = ?", (swap,))
+
+
+def finish_swaps() -> None:
+    """При запуске: обмены, прерванные остановкой службы, — довести или забыть,
+    брошенные рабочие папки — убрать."""
+    from . import library
+
+    for row in db.db_query("SELECT * FROM repair_swaps WHERE state = 'begun' ORDER BY id"):
+        try:
+            target = library.library_track(row["path"])
+        except Exception:  # noqa: BLE001 — путь уже не в фонотеке
+            target = None
+        if target is None or not target.is_file():
+            db.db_exec("DELETE FROM repair_swaps WHERE id = ?", (row["id"],))
+            continue
+        target.with_name(f".{target.name}.repairing").unlink(missing_ok=True)
+        try:
+            happened = _sound(target) == row["sound"]
+        except Exception as exc:  # noqa: BLE001 — нет ffmpeg, долго: решить в другой раз
+            logger.warning("Починка: прерванный обмен %s не проверен: %s", row["path"], exc)
+            continue
+        if happened:
+            _close_swap(row["id"])
+        else:
+            db.db_exec("DELETE FROM repair_swaps WHERE id = ?", (row["id"],))
+    for stale in DIR.glob("clean-*"):
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+def adopt_old_swaps() -> None:
+    """Замены, сделанные до таблицы ``repair_swaps``, — внести в неё, по разу. Наша ли
+    это замена, видно по ссылке в файле: она на кандидата того разбора."""
+    from . import library
+
+    for row in db.db_query(
+        "SELECT r.path, r.at, p.result FROM replaced_in_place r JOIN repairs p ON p.path = r.path"
+        " WHERE p.status = 'done' AND r.path NOT IN (SELECT path FROM repair_swaps)"
+    ):
+        if runtime.shutdown_event.is_set():
+            return
+        try:
+            target = library.library_track(row["path"])
+            found = json.loads(row["result"] or "{}")
+            ours = {c["video_id"] for c in found.get("candidates", [])}
+            if not (BACKUP_DIR / row["path"]).is_file():
+                continue
+            if _video_id(_source_of(target)) not in ours:
+                continue
+            stamp = _stamp(target)
+            sound = _sound(target)  # долго — без замка
+            with _LOCK:
+                # Пока считали, владелец мог заменить трек сам: его запись
+                # новее, а наша легла бы поверх.
+                taken = db.db_query("SELECT 1 FROM repair_swaps WHERE path = ?", (row["path"],))
+                if taken or _stamp(target) != stamp:
+                    continue
+                db.db_exec(
+                    "INSERT INTO repair_swaps(path, copy, sound, undoes, state, at)"
+                    " VALUES (?, ?, ?, 0, 'done', ?)",
+                    (row["path"], row["path"], sound, row["at"]),
+                )
+        except Exception as exc:  # noqa: BLE001 — без отката, но не без службы
+            logger.info("Починка: старая замена %s не внесена: %s", row["path"], exc)
 
 
 def _after_swap(rel: str) -> None:
@@ -952,6 +1078,89 @@ def replace(path: str, video_id: str) -> dict:
     return {"path": path, "replaced": True, "note": note}
 
 
+def swap_for(path: str, new: Path, url: str, stamp: str) -> None:
+    """Замена, решённая не в «Клипах» (adder/uncensored.py). Зовут под _LOCK."""
+    _swap_in_place(path, new, url, stamp)
+    if _row(path) is not None:
+        _set(path, status="done")
+        _drop_files(path)
+    try:
+        _remove_from_playlist(path)
+    except Exception as exc:  # noqa: BLE001 — файл уже заменён: это успех
+        logger.warning("Починка: %s не убран из «%s»: %s", path, PLAYLIST, exc)
+
+
+def _last_swap(path: str) -> dict | None:
+    """Последняя неоткаченная замена трека."""
+    rows = db.db_query(
+        "SELECT * FROM repair_swaps WHERE path = ? AND state = 'done' ORDER BY id DESC LIMIT 1",
+        (path,),
+    )
+    return dict(rows[0]) if rows else None
+
+
+def undoable() -> list[str]:
+    """Пути, чью замену можно откатить: звук до неё цел. Тот ли файл сейчас
+    на месте, проверяет сам откат: сверять звук каждого трека здесь долго."""
+    rows = db.db_query(
+        "SELECT path, copy, MAX(id) FROM repair_swaps WHERE state = 'done'"
+        " GROUP BY path ORDER BY path"
+    )
+    return [
+        r["path"]
+        for r in rows
+        if (BACKUP_DIR / r["copy"]).is_file() and (config.LIBRARY / r["path"]).is_file()
+    ]
+
+
+def forget_swaps(*paths: str) -> None:
+    """Файл на этом пути сменился не здесь — прежние замены уже не про него."""
+    for path in paths:
+        db.db_exec(
+            "UPDATE repair_swaps SET state = 'gone' WHERE path = ? AND state = 'done'", (path,)
+        )
+
+
+def _source_of(file: Path) -> str:
+    from mutagen.mp4 import MP4
+
+    tags: Any = MP4(file).tags or {}
+    for key, value in tags.items():
+        if key.lower() == SOURCE_KEY and value:
+            return bytes(value[0]).decode("utf-8", "replace")
+    return ""
+
+
+def undo(path: str) -> dict:
+    """«Откатить замену»: звук, который был до последней замены, — обратно.
+
+    Теги и обложка — нынешние: их могли поправить после. Снятая версия тоже
+    остаётся в BACKUP_DIR. Заменяли дважды — второй откат вернёт первую."""
+    from . import library
+
+    with _LOCK:
+        swap = _last_swap(path)
+        if swap is None or not (BACKUP_DIR / swap["copy"]).is_file():
+            raise Refused("У этого трека нечего откатывать")
+        target = library.library_track(path)
+        stamp = _stamp(target)
+        # Нынешний файл — результат этой замены, а не новый на том же пути?
+        # Не совпало — отказ, но записи целы: отпечаток мог смениться и с
+        # новым ffmpeg. Снимает их только явное событие (замена по ссылке).
+        if _sound(target) != swap["sound"]:
+            raise Refused("С тех пор трек заменили другим — откатывать нечего")
+        DIR.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="clean-", dir=DIR))
+        try:
+            staged = work / "undo.m4a"
+            shutil.copy2(BACKUP_DIR / swap["copy"], staged)
+            _swap_in_place(path, staged, _source_of(staged), stamp, undoes=swap["id"])
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    logger.info("Починка: %s — замена откачена", path)
+    return {"path": path, "restored": True, "note": "Вернул прежнюю версию"}
+
+
 def keep(path: str) -> dict:
     """«Оставить как есть»: убрать из «Клипов», не трогая файл."""
     with _LOCK:
@@ -982,6 +1191,7 @@ def after_replacement(old_path: str, new_path: str) -> None:
     """Трек заменён «Заменить по ссылке» (в том числе из карточки): из
     «Клипов» он уходит сам. Ошибка здесь замену не отменяет."""
     try:
+        forget_swaps(old_path, new_path)
         with _LOCK:
             in_list = set(playlist_paths() or [])
             if old_path not in in_list and new_path not in in_list:

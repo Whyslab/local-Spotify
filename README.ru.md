@@ -403,7 +403,8 @@ git pull
 ```bash
 .venv/bin/pip install -r requirements-dev.txt   # pytest, ruff, playwright
 .venv/bin/python -m playwright install chromium  # один раз, для браузерных тестов
-.venv/bin/pytest -q
+.venv/bin/pytest -q                              # всё, ~15 мин
+.venv/bin/pytest -q -m "not browser and not sound"  # быстрый прогон, ~2 мин
 .venv/bin/ruff check . && .venv/bin/ruff format --check adder scripts tests desktop
 .venv/bin/mypy                                   # проверка типов, настройки в mypy.ini
 ```
