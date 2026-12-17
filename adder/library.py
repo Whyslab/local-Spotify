@@ -463,6 +463,14 @@ def delete_track(rel_path: str) -> dict:
     relative = target.relative_to(config.LIBRARY.resolve())
     with runtime.FILE_LOCK:
         destination = move_to_trash(target, relative)
+        # Старая версия, которую корзина не приняла при замене (.имя.replaced):
+        # без трека рядом уборка при запуске вернула бы её как живой трек.
+        hold = target.with_name(f".{target.name}.replaced")
+        if hold.exists():
+            try:
+                move_to_trash(hold, relative)
+            except OSError as exc:
+                logger.warning("Старая версия %s не ушла в корзину: %s", hold.name, exc)
 
         # Leave no empty artist/album folders behind. Under the same lock as
         # the move into the library, so a track being added for this artist
