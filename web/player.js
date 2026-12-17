@@ -383,12 +383,17 @@ function prefetchLaterStreams() {
     for (const path of laterStreams.keys()) {
         if (!ahead.some(t => t.path === path)) laterStreams.delete(path);
     }
-    const track = ahead.find(t => !laterStreams.has(t.path));
+    /* Нет ссылки — или та, что есть, уже не покроет трек (долгий трек, пауза).
+     * За той же — не чаще PREFETCH_RETRY_MS: сервер может давать короткие. */
+    const track = ahead.find(t => {
+        const have = laterStreams.get(t.path);
+        return !have || (!linkLasts(have, t) && Date.now() - have.asked > PREFETCH_RETRY_MS);
+    });
     if (!track) return;
     lastLaterAt = Date.now();
     prefetching = track.path;
     streamUrlFor(track.path)
-        .then(stream => { laterStreams.set(track.path, { path: track.path, ...stream }); })
+        .then(stream => { laterStreams.set(track.path, { path: track.path, asked: Date.now(), ...stream }); })
         .catch(() => { lastLaterAt = Date.now() + PREFETCH_RETRY_MS; })
         .finally(() => { if (prefetching === track.path) prefetching = null; });
 }

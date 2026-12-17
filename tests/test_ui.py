@@ -8929,3 +8929,124 @@ def test_links_for_two_more_tracks_wait_ready(page):
     assert got["order"] == ["b", "c", "d"], got
     assert got["b"] == "/u/b" and got["d"] == "/u/d"
     assert got["c"] is None  # просроченная ссылка не годится
+
+
+def test_links_of_removed_downloads_do_not_stay_ready(page, server):
+    """Скачанное удалили, а ссылка sig=offline на трек через один оставалась:
+    сервер её не принимает, и «дальше» проскакивало этот трек."""
+    for name in ("Aa", "Bb", "Cc", "Dd"):
+        _track(server["root"], f"{name}/Singles/{name}.opus", name, name, 30, gain=None)
+    library.invalidate_library_index()
+    open_library(page)
+    _controlled_by_worker(page)
+    page.evaluate(
+        """async () => {
+            const q = ['Aa', 'Bb', 'Cc', 'Dd'].map(n => ({
+                path: `${n}/Singles/${n}.opus`, title: n, artist: n, duration: 30 }));
+            await downloadTrack(q[2]); await downloadTrack(q[3]);
+            playQueue(q, 0, 'manual');
+        }"""
+    )
+    offline = "[...laterStreams.values()].filter(s => s.url.includes('sig=offline')).length"
+    page.wait_for_function(f"{offline} === 2", timeout=15000)
+    page.evaluate("removeDownloaded('Cc/Singles/Cc.opus')")
+    assert page.evaluate(f"[{offline}, laterStreams.has('Cc/Singles/Cc.opus')]")[0] == 1
+    page.evaluate("removeAllDownloads()")
+    assert page.evaluate(offline) == 0
+
+
+def test_a_later_link_is_taken_again_when_it_no_longer_lasts(page):
+    open_library(page)
+    asked = page.evaluate(
+        """async () => {
+            const asked = [];
+            let life = 10;  // первая ссылка на «c» и «d» — почти кончилась
+            streamUrlFor = async (path) => { asked.push(path);
+                return { url: '/u/' + path, gain: null, expires: Date.now() / 1000 + (path === 'b' ? 900 : life), ttl: 900 }; };
+            player.queue = ['a', 'b', 'c', 'd'].map(path => ({ path, title: path, duration: 100 }));
+            player.index = 0; player.order = [0, 1, 2, 3]; player.orderAt = 0;
+            nextStream = null; laterStreams.clear();
+            const spin = async () => { for (let i = 0; i < 12; i++) {
+                lastLaterAt = 0; prefetchNextStream(); await new Promise(r => setTimeout(r, 5)); } };
+            await spin();
+            const first = asked.filter(p => p === 'c').length;  // короткие — без очереди запросов
+            life = 900;
+            for (const s of laterStreams.values()) s.asked -= PREFETCH_RETRY_MS + 1;
+            await spin();
+            const out = [first, asked.filter(p => p === 'c').length, linkLasts(laterStreams.get('c'), player.queue[2])];
+            player.queue = []; player.index = -1; player.order = [];
+            return out;
+        }"""
+    )
+    assert asked == [1, 2, True]
+
+
+def test_home_waits_for_the_hand_and_keeps_the_shelf_where_it_was(page, server):
+    _controlled_by_worker(page)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("switchView('viewHome')")
+    page.evaluate(
+        f"""async () => {{
+            const d = await (await fetch('/api/home', {{ headers: headers() }})).json();
+            d.heard = Array.from({{ length: 14 }}, (_, i) => ({{ ...{LOUD}, title: 't' + i }}));
+            window.__d = d;
+            await (await caches.open('api-v1')).put('/api/home', new Response(JSON.stringify(d)));
+        }}"""
+    )
+    page.evaluate(HOME_FROM_COPY)
+    page.wait_for_function("window.__home.draws === 1", timeout=3000)
+    state = page.evaluate(
+        """async () => {
+            const shelf = [...document.querySelectorAll('#homeBody .o-shelf')].find(s => s.scrollWidth > s.clientWidth + 300);
+            const title = shelf.closest('.o-section').querySelector('h2').textContent;
+            shelf.scrollLeft = 240;
+            shelf.firstElementChild.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+            const d = structuredClone(window.__d); d.heard[0].title = 'new';
+            window.__home.ok(new Response(JSON.stringify(d)));
+            await new Promise(r => setTimeout(r, 1200));
+            const held = window.__home.draws, was = shelf.scrollLeft;  // полка сама встаёт по карточке
+            document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+            await new Promise(r => setTimeout(r, 1200));
+            const now = [...document.querySelectorAll('#homeBody .o-section')]
+                .find(s => s.querySelector('h2')?.textContent === title).querySelector('.o-shelf');
+            return { held, after: window.__home.draws, redrawn: now !== shelf, was, left: now.scrollLeft };
+        }"""
+    )
+    assert state["held"] == 1, "перерисовалось под пальцем"
+    assert state["after"] == 2 and state["redrawn"]
+    assert state["was"] > 100 and abs(state["left"] - state["was"]) < 3, state
+
+
+def test_an_incomplete_saved_page_is_completed_by_the_next_worker(page):
+    """Прежний worker мог оставить «/» без файла; та же страница из сети чинит её."""
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")
+    page.wait_for_timeout(300)
+    worker.evaluate(
+        """async () => {
+            const cache = await caches.open(SHELL);
+            for (const key of await cache.keys()) if (key.url.includes('/app.js?v=')) await cache.delete(key);
+            shellVerified = false;  // как у только что поднятого worker'а
+        }"""
+    )
+    assert page.evaluate(SAVED_PAGE)["missing"]
+    page.evaluate("fetch('/').then(r => r.text())")
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length && !s.missing.length)")
+
+
+def test_one_missing_file_does_not_leave_the_install_without_fonts(page):
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")
+    page.wait_for_timeout(300)
+    fonts = worker.evaluate(
+        """async () => {
+            await caches.delete(SHELL);
+            const real = self.fetch;
+            self.fetch = (r, o) => String(r.url || r).includes('/app.js') ? Promise.reject(new TypeError('x')) : real(r, o);
+            await precacheShell();
+            self.fetch = real;
+            const keys = (await (await caches.open(SHELL)).keys()).map(k => new URL(k.url).pathname);
+            return [keys.filter(k => k.endsWith('.woff2')).length, keys.includes('/')];
+        }"""
+    )
+    assert fonts == [4, False]

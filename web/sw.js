@@ -69,7 +69,9 @@ self.addEventListener("activate", (event) => event.waitUntil((async () => {
 async function precacheShell() {
     try {
         const page = await fetch("/", { cache: "no-store" });
-        if (page.ok) await savePage(page, true);
+        try {
+            if (page.ok) await savePage(page, true);
+        } catch (e) { /* какой-то файл не скачался — шрифты и иконки всё равно берём */ }
         const cache = await caches.open(SHELL);
         for (const asset of ALWAYS) {
             try {
@@ -100,32 +102,51 @@ const ALWAYS = ["/static/manifest.webmanifest", "/static/icon-180.png", "/static
  * медленное. check — при установке worker'а: файлы сверяются и тогда. */
 let savingPage = Promise.resolve();
 function savePage(page, check = false) {
-    const job = savingPage.then(() => savePageNow(page, check));
+    const job = savingPage.then(() => alone(() => savePageNow(page, check)));
     savingPage = job.catch(() => { /* следующему не мешает */ });
     return job;
 }
 
+/* Новый worker ставится, пока прежний ещё работает: при двух выкладках подряд
+ * уборка одного стирала файлы, которые только что положил другой. */
+function alone(save) {
+    return self.navigator.locks ? self.navigator.locks.request("shell-save", save) : save();
+}
+
+/* Замолчавший туннель на одном файле держал бы очередь сохранений. */
+const ASSET_TIMEOUT_MS = 20000;
+/* Страница той же версии сверяется с файлами раз за жизнь worker'а (одним
+ * списком ключей): неполную мог оставить прежний worker. */
+let shellVerified = false;
+
 async function savePageNow(page, check) {
     const html = await page.clone().text();
     const cache = await caches.open(SHELL);
+    let same = false;
     if (!check) {
         const known = await cache.match("/");
-        if (known && await known.text() === html) return;
+        same = Boolean(known) && await known.text() === html;
+        if (same && shellVerified) return;
     }
     const assets = new Set();
     for (const match of html.matchAll(/(?:src|href)="(\/static\/[^"]+[?&]v=[^"]+)"/g)) {
         // Заставку берёт сама система, когда ярлык кладут на экран «Домой».
         if (!match[1].includes("/startup-")) assets.add(match[1]);
     }
-    for (const asset of assets) {
-        if (await cache.match(asset)) continue;
-        const response = await fetch(asset);
+    const stored = new Set((await cache.keys()).map((key) => key.url));
+    const missing = [...assets].filter((asset) => !stored.has(new URL(asset, self.location.origin).href));
+    if (same && !missing.length) { shellVerified = true; return; }
+    for (const asset of missing) {
+        const response = await withTimeout(fetch(asset), ASSET_TIMEOUT_MS);
         /* Сервер обновили посреди загрузки: под этим отпечатком уже другое
          * содержимое. Страница устарела — остаётся прежняя. */
         if (!isConfirmedVersion(response)) return;
         await cache.put(asset, response);
     }
+    /* Прежние файлы убираются последними: на миг нужно место под обе версии.
+     * Не хватило — остаётся целая прежняя. */
     await cache.put("/", page);
+    shellVerified = true;
     const kept = new Set([...assets].map((asset) => new URL(asset, self.location.origin).href));
     const paths = new Set([...kept].map((href) => new URL(href).pathname));
     for (const key of await cache.keys()) {
@@ -216,9 +237,13 @@ async function serveStreamUrl(request, url) {
  * потому что к переходу «как диджей» грузятся сразу два. Перекачанный трек
  * узнаётся по отметке времени, которую ставит offline.js. */
 const BODIES_KEEP = 2;
+const BODIES_IDLE_MS = 60000;  // не просят — память не держим
+let bodiesTimer = 0;
 const bodies = new Map();   // путь → {tag, blob: Promise}
 
 function bodyOf(cached, path) {
+    clearTimeout(bodiesTimer);
+    bodiesTimer = setTimeout(() => bodies.clear(), BODIES_IDLE_MS);
     const tag = `${cached.headers.get("X-Stored-At") || ""}:${cached.headers.get("Content-Length") || ""}`;
     const known = bodies.get(path);
     const entry = known && known.tag === tag ? known : { tag, blob: cached.blob() };

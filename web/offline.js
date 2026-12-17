@@ -189,6 +189,8 @@ async function removeDownloaded(path) {
  * сервера с того же места. */
 function forgetOfflineLinks(path) {
     if (nextStream && (path === null || nextStream.path === path)) nextStream = null;
+    if (path === null) laterStreams.clear();
+    else laterStreams.delete(path);
     const current = player.queue[player.index];
     const src = player.audio.getAttribute("src") || "";
     if (current && (path === null || current.path === path) && src.includes("sig=offline")) {

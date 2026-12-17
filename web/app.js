@@ -1609,6 +1609,9 @@ async function loadHome(box, again = false) {
         }
         if (homeCache && JSON.stringify(data) === JSON.stringify(homeCache)) return;
         homeCache = data;
+        // Уже показанное меняем, когда его не трогают: нажатие попало бы мимо.
+        if (homeRendered) await homeLeftAlone();
+        if (homeRendered === homeCache) return;  // нарисовали, пока ждали
         if (again && activeView !== "viewHome") return;  // нарисуется при заходе
         renderHome(homeCache);
         homeRendered = homeCache;
@@ -1621,7 +1624,47 @@ async function loadHome(box, again = false) {
 /* Главная «Обложки» (настроения, «Похоже на любимое», недавние, альбомы,
  * артисты) — в views.js. */
 function renderHome(data) {
+    const box = document.getElementById("homeBody");
+    // Полки строятся заново — вернуть их туда, куда их долистали.
+    const key = (shelf, i) => {
+        const head = shelf.closest(".o-section")?.querySelector("h2");
+        return head ? head.textContent : "#" + i;
+    };
+    const places = new Map();
+    box?.querySelectorAll(".o-shelf").forEach((shelf, i) => {
+        if (shelf.scrollLeft > 0) places.set(key(shelf, i), shelf.scrollLeft);
+    });
     renderLabHome(data);
+    if (!places.size) return;
+    box.querySelectorAll(".o-shelf").forEach((shelf, i) => {
+        const left = places.get(key(shelf, i));
+        if (left) shelf.scrollLeft = left;
+    });
+}
+
+/* Палец на главной или она ещё едет. Ответ сети, пришедший в этот миг, менял
+ * карточки под рукой: нажатие терялось или попадало на соседнюю (рецензия
+ * 16.12.2026). Не дольше HOME_HANDS_MAX_MS: отпускания можно и не дождаться. */
+const HOME_HANDS_MS = 600;
+const HOME_HANDS_MAX_MS = 15000;
+let homeHeld = false;
+let homeTouchedAt = -Infinity;
+
+async function homeLeftAlone() {
+    const since = performance.now();
+    while (performance.now() - since < HOME_HANDS_MAX_MS
+        && (homeHeld || performance.now() - homeTouchedAt < HOME_HANDS_MS)) {
+        await new Promise((done) => setTimeout(done, 100));
+    }
+}
+
+for (const [type, held] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false], ["scroll", null]]) {
+    document.addEventListener(type, (event) => {
+        if (held === false) homeHeld = false;
+        else if (!(event.target instanceof Element) || !event.target.closest("#homeBody")) return;
+        else if (held) homeHeld = true;
+        homeTouchedAt = performance.now();
+    }, { capture: true, passive: true });
 }
 
 /* ---------------- Альбомы и синглы ----------------
