@@ -394,7 +394,11 @@ function prefetchLaterStreams() {
     lastLaterAt = Date.now();
     prefetching = track.path;
     streamUrlFor(track.path)
-        .then(stream => { laterStreams.set(track.path, { path: track.path, asked: Date.now(), ...stream }); })
+        .then(stream => {
+            // Скачанное удалили, пока ответ шёл: ссылку на копию сервер не примет.
+            if (String(stream.url).includes("sig=offline") && !offline.paths.has(track.path)) return;
+            laterStreams.set(track.path, { path: track.path, asked: Date.now(), ...stream });
+        })
         .catch(() => { lastLaterAt = Date.now() + PREFETCH_RETRY_MS; })
         .finally(() => { if (prefetching === track.path) prefetching = null; });
 }

@@ -1661,7 +1661,10 @@ async function homeLeftAlone() {
 for (const [type, held] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false], ["scroll", null]]) {
     document.addEventListener(type, (event) => {
         if (held === false) homeHeld = false;
-        else if (!(event.target instanceof Element) || !event.target.closest("#homeBody")) return;
+        /* Страница целиком едет без элемента под событием (document), на
+         * ноутбуке — её колонка. */
+        else if (!(event.target instanceof Element ? event.target.closest("#homeBody") || event.target.id === "views"
+            : activeView === "viewHome")) return;
         else if (held) homeHeld = true;
         homeTouchedAt = performance.now();
     }, { capture: true, passive: true });

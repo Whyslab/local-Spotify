@@ -9120,3 +9120,80 @@ def test_one_missing_file_does_not_leave_the_install_without_fonts(page):
         }"""
     )
     assert fonts == [4, False]
+
+
+def test_a_file_frozen_halfway_does_not_hold_the_saving(page):
+    """Файл отдал начало и замолчал: замок сохранения держался бы без срока, и
+    следующий worker не встал бы."""
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")
+    page.wait_for_timeout(300)
+    got = worker.evaluate(
+        """async () => {
+            const cache = await caches.open(SHELL);
+            for (const key of await cache.keys()) if (key.url.includes('/app.js?v=')) await cache.delete(key);
+            const page = await cache.match('/');
+            const realFetch = self.fetch, realTimeout = AbortSignal.timeout;
+            AbortSignal.timeout = () => realTimeout.call(AbortSignal, 300);
+            self.fetch = async (url, options = {}) => new Response(new ReadableStream({
+                start(stream) {
+                    stream.enqueue(new TextEncoder().encode('half'));
+                    options.signal?.addEventListener('abort', () => stream.error(options.signal.reason));
+                } }), { headers: { 'Cache-Control': 'immutable' } });
+            shellVerified = false;
+            const first = savePage(page.clone()).then(() => 'saved', () => 'failed');
+            const how = await Promise.race([first, sleep(3000).then(() => 'stuck')]);
+            self.fetch = realFetch; AbortSignal.timeout = realTimeout;
+            await savePage(page.clone()).catch(() => {});
+            const keys = (await cache.keys()).map(k => k.url);
+            return [how, keys.some(k => k.includes('/app.js?v='))];
+        }"""
+    )
+    assert got == ["failed", True]
+
+
+def test_without_its_new_file_the_page_takes_the_previous_one(page):
+    """Прежний sw.js мог сохранить новую «/» без скриптов: без сети — белый экран."""
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")
+    text = worker.evaluate(
+        """async () => {
+            const real = self.fetch;
+            self.fetch = () => Promise.reject(new TypeError('offline'));
+            const request = new Request('/static/app.js?v=новый');
+            const got = await cacheFirst({ waitUntil() {} }, request).then(r => r.text(), () => '');
+            const none = await cacheFirst({ waitUntil() {} }, new Request('/static/nope.js?v=1')).then(() => 'есть', () => 'нет');
+            self.fetch = real;
+            return [got.includes('switchView'), none];
+        }"""
+    )
+    assert text == [True, "нет"]
+
+
+def test_new_page_rules_reach_the_saved_copy(page):
+    worker = _controlled_by_worker(page)
+    page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")
+    page.wait_for_timeout(300)
+    rules = worker.evaluate(
+        """async () => {
+            const cache = await caches.open(SHELL);
+            const html = await (await cache.match('/')).text();
+            shellVerified = true;
+            await savePage(new Response(html, { headers: { 'Content-Security-Policy': "default-src 'none'" } }));
+            return (await cache.match('/')).headers.get('Content-Security-Policy');
+        }"""
+    )
+    assert rules == "default-src 'none'"
+
+
+def test_home_is_left_alone_while_the_page_itself_scrolls(page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("switchView('viewHome')")
+    left = page.evaluate(
+        """async () => {
+            homeHeld = false; homeTouchedAt = -Infinity;
+            document.dispatchEvent(new Event('scroll'));
+            return performance.now() - homeTouchedAt;
+        }"""
+    )
+    assert left < 1000

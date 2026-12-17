@@ -68,14 +68,14 @@ self.addEventListener("activate", (event) => event.waitUntil((async () => {
 
 async function precacheShell() {
     try {
-        const page = await fetch("/", { cache: "no-store" });
+        const page = await fetch("/", { cache: "no-store", signal: AbortSignal.timeout(ASSET_TIMEOUT_MS) });
         try {
             if (page.ok) await savePage(page, true);
         } catch (e) { /* какой-то файл не скачался — шрифты и иконки всё равно берём */ }
         const cache = await caches.open(SHELL);
         for (const asset of ALWAYS) {
             try {
-                const response = await fetch(asset, { cache: "no-store" });
+                const response = await fetch(asset, { cache: "no-store", signal: AbortSignal.timeout(ASSET_TIMEOUT_MS) });
                 if (response.ok) await cache.put(asset, response);
             } catch (e) { /* без этого файла — догрузится при следующем открытии */ }
         }
@@ -113,19 +113,24 @@ function alone(save) {
     return self.navigator.locks ? self.navigator.locks.request("shell-save", save) : save();
 }
 
-/* Замолчавший туннель на одном файле держал бы очередь сохранений. */
-const ASSET_TIMEOUT_MS = 20000;
+/* Замолчавший туннель на одном файле держал бы очередь сохранений — и замок,
+ * который ждёт установка следующего worker'а. Предел — на файл целиком, а не до
+ * заголовков: замолчать он может и на середине. */
+const ASSET_TIMEOUT_MS = 60000;
 /* Страница той же версии сверяется с файлами раз за жизнь worker'а (одним
  * списком ключей): неполную мог оставить прежний worker. */
 let shellVerified = false;
 
 async function savePageNow(page, check) {
-    const html = await page.clone().text();
+    const html = await withTimeout(page.clone().text(), ASSET_TIMEOUT_MS);
     const cache = await caches.open(SHELL);
     let same = false;
     if (!check) {
         const known = await cache.match("/");
-        same = Boolean(known) && await known.text() === html;
+        /* И правила страницы (CSP) те же: они приходят заголовком, и правка
+         * одних их иначе не дошла бы до копии. */
+        const rules = (r) => r.headers.get("Content-Security-Policy") || "";
+        same = Boolean(known) && rules(known) === rules(page) && await known.text() === html;
         if (same && shellVerified) return;
     }
     const assets = new Set();
@@ -137,7 +142,7 @@ async function savePageNow(page, check) {
     const missing = [...assets].filter((asset) => !stored.has(new URL(asset, self.location.origin).href));
     if (same && !missing.length) { shellVerified = true; return; }
     for (const asset of missing) {
-        const response = await withTimeout(fetch(asset), ASSET_TIMEOUT_MS);
+        const response = await fetch(asset, { signal: AbortSignal.timeout(ASSET_TIMEOUT_MS) });
         /* Сервер обновили посреди загрузки: под этим отпечатком уже другое
          * содержимое. Страница устарела — остаётся прежняя. */
         if (!isConfirmedVersion(response)) return;
@@ -457,7 +462,13 @@ async function cacheFirst(event, request) {
     }
     /* Ни копии, ни подтверждённой версии — сеть как есть, но не в хранилище. */
     note(request, started, "wait");
-    return raw;
+    return raw.catch(async (error) => {
+        /* Сети нет, а под этим отпечатком ничего: страницу сохранил без файлов
+         * прежний sw.js. Лучше тот же файл прошлой версии, чем белый экран. */
+        const older = await (await caches.open(SHELL)).match(request, { ignoreSearch: true });
+        if (older) return older;
+        throw error;
+    });
 }
 
 function isConfirmedVersion(response) {
