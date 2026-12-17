@@ -190,8 +190,9 @@ function reportPlay(finished) {
             if (r.ok) playAccepted();
             else if (r.status >= 500 || r.status === 429) queuePlay(body, r);
             /* Ранний пропуск сервер переставил — сверка сразу ставит трек на
-             * новое место; до неё его нет в маршруте (см. syncDeck). */
-            if (r.ok && body.skipped && body.deck && player.deck && player.deck.key === body.deck.key) syncDeck();
+             * новое место; до неё его нет в маршруте (см. syncDeck). Колода
+             * могла уже смениться: пропуск двигает трек во всех. */
+            if (r.ok && body.skipped && body.deck && player.deck) syncDeck();
         })
         .catch(() => queuePlay(body));
 }
@@ -1447,11 +1448,13 @@ function deckIndices(paths, skip) {
     return out;
 }
 
-/* Места в очереди, которым не место в маршруте впереди: сыгранное здесь и
- * пропущенное в начале, пока сервер не подтвердил, что переставил его. */
+/* Места в очереди, которым не место в маршруте впереди: сыгранное здесь,
+ * пропущенное в начале, пока сервер не подтвердил, что переставил его, и всё,
+ * что ещё в отложенных (offline.js): сервер о нём не знает, и место трека в
+ * его ответе — прежнее. */
 function deckHeldBack(deck) {
     const waiting = [...deck.skippedOnce].filter(p => !deck.moved.has(p));
-    return deckIndices([...deck.passed, ...waiting], new Set());
+    return deckIndices([...deck.passed, ...waiting, ...pendingDeckPaths(deck.key, deck.round)], new Set());
 }
 
 /* Маршрут дошёл до конца круга, а следующий круг уже выдан сервером. */
@@ -1491,9 +1494,6 @@ function takeDeckAnswer(deck, data) {
     deck.next = Array.isArray(data.next) && data.next.length ? data.next : null;
     /* Ранние пропуски, которые сервер уже переставил дальше по кругу. */
     deck.moved = new Set(Array.isArray(data.moved) ? data.moved : []);
-    /* Пропуск ещё в отложенных (offline.js) — сервер о нём не знает и ставит
-     * трек на старое место: держим его вне маршрута, пока не дойдёт. */
-    for (const p of pendingDeckSkips(deck.key, deck.round)) deck.skippedOnce.add(p);
     /* Похожее из фонотеки, подмешанное в ответ (adder/deck.py, library_mix). */
     deck.extra = Array.isArray(data.extra) ? data.extra.filter(e => e && typeof e.path === "string") : [];
     deck.left = Number.isInteger(data.left) ? data.left : null;
@@ -1525,7 +1525,7 @@ async function playFromDeck(list, source, say) {
     if (ticket !== player.smartTicket) return;  // пока ждали, включили другое
     const tracks = list.map(t => t.path);
     const have = new Set(tracks);
-    const waiting = new Set(data ? pendingDeckSkips(data.key, data.round) : []);
+    const waiting = new Set(data ? pendingDeckPaths(data.key, data.round) : []);
     const ready = data ? (data.order || []).filter(p => have.has(p)) : [];
     const first = ready.find(p => !waiting.has(p)) || ready[0];
     player.shuffle = "plain";
