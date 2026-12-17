@@ -152,7 +152,10 @@ def main() -> int:
             }
         )
     rng = random.Random(1)
-    edges = np.quantile([r["sound"] for r in rows], [0.25, 0.5, 0.75]) if rows else []
+    quarters = [0.25, 0.5, 0.75]
+    edges: np.ndarray = np.asarray(
+        np.quantile([r["sound"] for r in rows], quarters) if rows else []
+    )
 
     def bucket(value: float) -> int:
         return int(np.searchsorted(edges, value))
