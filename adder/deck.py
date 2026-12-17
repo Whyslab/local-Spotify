@@ -56,6 +56,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from typing import Any
 
 from . import db, djorder
@@ -259,6 +260,8 @@ WEIGHT_MAX = 3.0
 Weight = Callable[[str], float]
 # Похожее из фонотеки: принимает, чего не предлагать, отдаёт пути по порядку.
 Mix = Callable[[set[str]], list[str]]
+# Перечитать набор колоды и теги — какие они сейчас.
+Reread = Callable[[], tuple[list[str], Meta]]
 
 
 def _by_taste(order: list[str], weight: Weight, rng: random.Random) -> list[str]:
@@ -377,8 +380,8 @@ def _save(key: str, state: dict) -> None:
 
 def _settle[Plan, Answer](
     key: str,
-    plan: Callable[[dict | None], tuple[dict | None, bool, Plan]],
-    finish: Callable[[Plan], Answer],
+    plan: Callable[[dict | None], tuple[dict, bool, Plan]],
+    finish: Callable[[Plan, bool], Answer],
 ) -> Answer:
     """Посчитать колоду вне замка и записать, если её за это время не тронули.
 
@@ -387,23 +390,25 @@ def _settle[Plan, Answer](
     первая загрузка звучания — до секунд) и зовётся заново, если пришло
     прослушивание, пропуск или чужая выдача: иначе запись стёрла бы их.
     ``finish`` — под замком, сразу после записи: брони двух устройств
-    раздаются по очереди. Раньше весь расчёт шёл под замком, и прослушивания
+    раздаются по очереди. Второе, что он получает, — «колоды больше нет»: её
+    посреди расчёта переименовали или убрали. Ответ тогда годен, а запись и
+    бронь вернули бы её под старым именем. Раньше весь расчёт шёл под замком, и прослушивания
     со всех устройств ждали его (журнал 14.12.2026: выдача 5,4 с)."""
+    existed = False
     for left in range(TRIES, -1, -1):
         held: AbstractContextManager[Any] = nullcontext() if left else _LOCK
         with held:
             before = _stored(key)
+            existed = existed or before is not None
             state, changed, rest = plan(_parse(key, before))
             with _LOCK:
                 now = _stored(key)
-                # Колоду тем временем переименовали или убрали: ответ годен, а
-                # запись вернула бы её под старым именем.
-                gone = now is None and before is not None
+                gone = existed and now is None
                 if now != before and not gone:
                     continue
-                if changed and state is not None and not gone:
+                if changed and not gone:
                     _save(key, state)
-                return finish(rest)
+                return finish(rest, gone)
     raise AssertionError("unreachable: the last try holds the lock")
 
 
@@ -703,6 +708,18 @@ def _count_streak(state: dict, path: str, early_skip: bool) -> bool:
     return True
 
 
+@dataclass
+class _Planned:
+    """Посчитанная выдача: что решили вне замка и отдаём под ним."""
+
+    state: dict
+    meta: Meta
+    remaining: list[str]
+    extras: list[str]
+    steered: bool
+    closed: str  # запись о досрочном конце круга — в журнал, когда он правда кончился
+
+
 def take(
     key: str,
     members: list[str],
@@ -714,6 +731,8 @@ def take(
     weight: Weight | None = None,
     mix: Mix | None = None,
     cloud: Cloud | None = None,
+    reread: Reread | None = None,
+    anew: bool = False,
 ) -> dict[str, Any]:
     """Что играть дальше: несыгранное этого круга по порядку колоды.
 
@@ -722,10 +741,15 @@ def take(
     начало следующей колоды (``next``) — её номер ``round + 1``. ``mix`` —
     похожее из фонотеки: каждый ``MIX_EVERY``-й трек ответа (кроме ``only``),
     их теги — в ``extra``.
+
+    ``reread`` — перечитать набор и теги. Зовётся на каждом расчёте и после
+    чтения колоды: файл трека могли заменить (``rename_path``), а подборку
+    поправить, пока шёл прошлый, — по старому набору новый путь выпал бы
+    вместе с «сыграно», и трек прозвучал бы в круге ещё раз. ``anew`` —
+    сначала перемешать несыгранное заново (``reshuffle``).
     """
     now = time.time() if now is None else now
     rng = rng or random.Random()
-    members = list(dict.fromkeys(members))
     wanted = set(only) if only is not None else None
     mixed: dict[frozenset[str], list[str]] = {}
 
@@ -738,26 +762,28 @@ def take(
             mixed[asked] = mix(exclude)
         return mixed[asked]
 
-    def plan(state: dict | None) -> tuple[dict, bool, tuple[dict, list[str], list[str], bool]]:
+    def plan(state: dict | None) -> tuple[dict, bool, _Planned]:
+        have, tags = reread() if reread is not None else (members, meta)
+        own = list(dict.fromkeys(have))
+        closed = ""
         if state is None:
-            own = members
-            state = _fresh(1, own, meta, rng, (), now, weight)
+            state = _fresh(1, own, tags, rng, (), now, weight)
             changed = True
         else:
-            own = _members_for(key, state, members)
+            own = _members_for(key, state, own)
             changed = _sync(state, own, rng)
+            if anew:
+                state = _anew(state, own, tags, rng, now, weight, only is None)
+                changed = True
         if state["order"] and not _remaining(state):
-            state = _roll(state, own, meta, rng, now, weight)
+            state = _roll(state, own, tags, rng, now, weight)
             changed = True
         elif only is None and _only_dregs_left(state, weight):
-            logger.info(
-                "Deck %s: round %d closed early, %d left are mostly skipped",
-                key,
-                state["round"],
-                len(_remaining(state)),
-                extra={"task_id": "deck"},
+            closed = (
+                f"round {state['round']} closed early,"
+                f" {len(_remaining(state))} left are mostly skipped"
             )
-            state = _roll(state, own, meta, rng, now, weight)
+            state = _roll(state, own, tags, rng, now, weight)
             changed = True
         steered = False
         if cloud is not None and state.get("steer"):
@@ -767,22 +793,24 @@ def take(
             # грузить пространство) просьба ждёт следующей выдачи. Перемешивание
             # очереди (кнопка в плеере, ``only``) — тоже: так айфон и слушает
             # (журнал 14.12.2026), вперёд — только треки очереди.
-            steered = _steer(state, meta, cloud, wanted)
+            steered = _steer(state, tags, cloud, wanted)
             changed = True
         remaining = _remaining(state)
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next") is None and own:
             tail = (state["heard"] + remaining)[-junction_size(len(state["order"])) :]
-            state["next"] = build(own, meta, rng, tail, weight)
+            state["next"] = build(own, tags, rng, tail, weight)
             changed = True
         extras: list[str] = []
         if mix is not None and wanted is None and own:
             before = (len(state.get("extra", [])), state.get("mix_dry_at", 0))
-            extras = _extras(state, own, meta, mix_once)
+            extras = _extras(state, own, tags, mix_once)
             changed = changed or before != (len(state["extra"]), state.get("mix_dry_at", 0))
-        return state, changed, (state, remaining, extras, steered)
+        return state, changed, _Planned(state, tags, remaining, extras, steered, closed)
 
-    def finish(planned: tuple[dict, list[str], list[str], bool]) -> dict[str, Any]:
-        state, remaining, extras, steered = planned
+    def finish(planned: _Planned, gone: bool) -> dict[str, Any]:
+        state, remaining, extras = planned.state, planned.remaining, planned.extras
+        if planned.closed and not gone:
+            logger.info("Deck %s: %s", key, planned.closed, extra={"task_id": "deck"})
         busy = _leased_by_others(key, device, now)
         extras = [p for p in extras if p not in busy]
         order = [p for p in remaining if p not in busy and (wanted is None or p in wanted)]
@@ -800,7 +828,7 @@ def take(
         nxt: list[str] = []
         if len(remaining) < NEXT_WHEN_LEFT and state.get("next"):
             nxt = [p for p in state["next"] if wanted is None or p in wanted][:NEXT_SHOWN]
-        if device:
+        if device and not gone:
             # Подмешанное между ними — тоже: иначе оба устройства сыграли бы его.
             near = order[:LEASE_SIZE]
             _LEASES.setdefault(key, {})[device] = (
@@ -823,14 +851,37 @@ def take(
             "order": order,
             "next": nxt,
             "moved": moved,
-            "extra": [_entry(p, meta) for p in extras],
+            "extra": [_entry(p, planned.meta) for p in extras],
             "fresh_on_reshuffle": only is None and _fresh_on_reshuffle(state),
             "left": len(remaining),
             "total": len(state["order"]),
-            "steered": steered,
+            "steered": planned.steered,
         }
 
     return _settle(key, plan, finish)
+
+
+def _anew(
+    state: dict,
+    members: list[str],
+    meta: Meta,
+    rng: random.Random,
+    now: float,
+    weight: Weight | None,
+    whole: bool,
+) -> dict:
+    """Новый порядок несыгранного; ``whole`` — всей колоды, а не очереди."""
+    if whole and _fresh_on_reshuffle(state):
+        # Новый круг — собранный заранее, если он есть: его начало, может
+        # быть, уже играет другое устройство. Хвост старого (там и только что
+        # слышанное) в начало нового не попадает.
+        return _roll(state, members, meta, rng, now, weight)
+    heard = set(state["heard"])
+    done = [p for p in state["order"] if p in heard]
+    state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
+    # Следующую колоду не трогаем: другое устройство, может быть, уже играет её
+    # начало, и его прослушивания должны начать тот же круг.
+    return state
 
 
 def reshuffle(
@@ -843,38 +894,16 @@ def reshuffle(
     rng: random.Random | None = None,
     weight: Weight | None = None,
     mix: Mix | None = None,
+    reread: Reread | None = None,
 ) -> dict[str, Any]:
     """«Перемешать заново»: новый порядок несыгранной части круга. Сыгранное
     не возвращается до конца круга (решение владельца 19.11.2026). Несыгранного
     осталось мало (``FRESH_ON_RESHUFFLE``) — новый круг: иначе кнопка тасовала
-    бы одни и те же десятки треков (12.12.2026)."""
-    now = time.time() if now is None else now
-    rng = rng or random.Random()
-    members = list(dict.fromkeys(members))
+    бы одни и те же десятки треков (12.12.2026).
 
-    def plan(state: dict | None) -> tuple[dict | None, bool, None]:
-        if state is None:
-            return None, False, None
-        own = _members_for(key, state, members)
-        _sync(state, own, rng)
-        if only is None and _fresh_on_reshuffle(state):
-            # Новый круг — собранный заранее, если он есть: его начало,
-            # может быть, уже играет другое устройство. Хвост старого (там
-            # и только что слышанное) в начало нового не попадает.
-            state = _roll(state, own, meta, rng, now, weight)
-        else:
-            heard = set(state["heard"])
-            done = [p for p in state["order"] if p in heard]
-            state["order"] = done + build(_remaining(state), meta, rng, weight=weight)
-            # Следующую колоду не трогаем: другое устройство, может быть, уже
-            # играет её начало, и его прослушивания должны начать тот же круг.
-        return state, True, None
-
-    def finish(_: None) -> None:
-        _LEASES.get(key, {}).pop(device, None)
-
-    _settle(key, plan, finish)
-    return take(key, members, meta, device, only, now, rng, weight, mix)
+    Перестановка и выдача — одним расчётом: между двумя колоду успевали
+    переименовать, и вторая заводила её заново под старым именем."""
+    return take(key, members, meta, device, only, now, rng, weight, mix, reread=reread, anew=True)
 
 
 def _push_back(state: dict, path: str, rng: random.Random) -> None:
@@ -903,17 +932,30 @@ def _mark(state: dict, path: str, skipped: bool, played_seconds: float, rng: ran
     return True
 
 
+def _drop_mixed(state: dict, path: str) -> bool:
+    """Подмешанный из фонотеки прозвучал, пропущен или убран — в этом круге
+    больше не предлагается. Курсор колоды он не двигает."""
+    if path not in state.get("extra", ()) or path in state.get("extra_heard", ()):
+        return False
+    state.setdefault("extra_heard", []).append(path)
+    return True
+
+
 def removed(path: str, rng: random.Random | None = None) -> list[str]:
     """Трек убрали из очереди обычного перемешивания: во всех колодах, где он
     есть, — во вторую половину остатка круга, как ранний пропуск (штраф —
     adder/taste.py). Второй раз за круг — уже «сыгран»: убирают дважды —
-    значит, в этом круге он не нужен. Возвращает ключи поменявшихся колод."""
+    значит, в этом круге он не нужен. Подмешанный к подборке в её круге больше
+    не предлагается сразу. Возвращает ключи поменявшихся колод."""
     rng = rng or random.Random()
     changed: list[str] = []
     with _LOCK:
         for row in db.db_query("SELECT key FROM decks"):
             state = _load(row["key"])
-            if state is not None and _mark(state, path, True, 0.0, rng):
+            if state is None:
+                continue
+            mixed = _drop_mixed(state, path)
+            if _mark(state, path, True, 0.0, rng) or mixed:
                 _save(row["key"], state)
                 changed.append(row["key"])
     return changed
@@ -965,10 +1007,7 @@ def heard(
                 _save(key, state)
                 if key not in changed:
                     changed.append(key)
-            if path in state.get("extra", ()) and path not in state.get("extra_heard", ()):
-                # Подмешанный из фонотеки: прозвучал или пропущен — в этом круге
-                # больше не предлагается. Курсор колоды он не двигает.
-                state.setdefault("extra_heard", []).append(path)
+            if _drop_mixed(state, path):
                 _save(key, state)
                 changed.append(key)
             in_next = state.get("next") is not None and path in state["next"]
@@ -1008,14 +1047,14 @@ def forget_leases() -> None:
 def rename_path(old: str, new: str) -> None:
     """Трек заменили файлом с другим путём (library.carry_history): место в
     колодах и «сыграно» переходят к новому — иначе он прозвучал бы ещё раз в
-    том же круге."""
+    том же круге. Так же — среди подмешанных и убранных из подборки."""
     with _LOCK:
         for row in db.db_query("SELECT key FROM decks"):
             state = _load(row["key"])
             if state is None:
                 continue
             changed = False
-            for field in ("order", "heard", "moved", "next"):
+            for field in ("order", "heard", "moved", "next", "extra", "extra_heard", "gone"):
                 items = state.get(field)
                 if not items or old not in items:
                     continue
