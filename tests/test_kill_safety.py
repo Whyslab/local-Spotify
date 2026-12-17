@@ -342,3 +342,24 @@ def test_a_deleted_track_does_not_come_back_as_its_older_version(lib):
     assert not target.exists()
     kept = sorted(p.read_bytes() for p in runtime.TRASH_DIR.rglob("*.m4a"))
     assert kept == sorted([b"FIRST", b"OLD" * 100])
+
+
+def test_the_only_living_copy_returns_before_a_replacement(lib, monkeypatch):
+    """Трек остался только как .replaced: сбой замены не должен увезти его в корзину."""
+    target = lib / "Song.m4a"
+    (lib / ".Song.m4a.replaced").write_bytes(b"ONLY")
+    source = _new()
+    real = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EIO, "boom")
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    with pytest.raises(OSError):
+        ingest._take_its_place(source, target, 1)
+
+    assert target.read_bytes() == b"ONLY"
+    assert not list(runtime.TRASH_DIR.rglob("*.m4a"))

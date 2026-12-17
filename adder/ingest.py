@@ -2245,8 +2245,12 @@ def _take_its_place(temp_path: Path, target: Path, tid: int) -> None:
     if os.path.lexists(hold):
         # Прошлую старую версию корзина не приняла, и она ждёт здесь: второе
         # переименование стёрло бы её. Не берёт и сейчас — замены нет, всё цело.
+        # Самого трека при этом нет — в .replaced единственная живая копия: на место.
         try:
-            library.move_to_trash(hold, relative)
+            if os.path.lexists(target):
+                library.move_to_trash(hold, relative)
+            else:
+                os.replace(hold, target)
         except BaseException:
             _drop_copy(staged, temp_path)
             raise
