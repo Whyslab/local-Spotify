@@ -56,6 +56,7 @@ const player = {
     djMode: false,       // переход «как диджей» (mix.js); где не выйдет — затухание fadeSeconds
     mixAdopted: false,   // трек начался с середины (переход «как диджей») — без выхода из тишины
     trackGain: null,     // ReplayGain текущего трека в дБ, null — не измерен
+    boost: 0,            // подъём тихого места сейчас, дБ (см. boostAt)
     volumeAdjustable: false,
     /* «Без звука». У элемента в графе Web Audio (mix.js) свой muted всегда
      * снят — там звук глушит узел; у остальных muted повторяет это. */
@@ -554,6 +555,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
     if (generation !== player.generation) return false;
     // Only now: an older, slower call must not leave its gain on this track.
     player.trackGain = gain;
+    player.boost = boostAt(track.path, options.startAt || 0);
     try {
         /* Новый трек начинается с нуля: если есть переход — из тишины. Ставим
          * это до src: смену трека браузер отмечает timeupdate сам, но только
@@ -664,6 +666,7 @@ function watchLoad(generation, track, url, options) {
 /* Всё, что следует за сменой трека, — и после playAt, и после перехода «как
  * диджей», где следующий трек уже играет (mix.js). */
 function trackStarted() {
+    loadLevels();
     renderPlayer();
     movePlayingRow();
     renderQueuePanel();
@@ -2988,6 +2991,7 @@ onAudio("ended", () => {
 });
 onAudio("timeupdate", renderProgress);
 onAudio("timeupdate", fadeTick);
+onAudio("timeupdate", () => levelTick());
 onAudio("timeupdate", prefetchNextStream);
 onAudio("timeupdate", () => { if (!player.switching) highlightLyric(false); });
 onAudio("seeked", () => highlightLyric(true));
@@ -3724,7 +3728,7 @@ function openLyricsFinder() {
 
 function highlightLyric(force) {
     if (!lyrics.lines.length || !lyrics.box) return;
-    const at = player.audio.currentTime || 0;
+    const at = typeof mixHeardTime === "function" ? mixHeardTime(player.audio) : player.audio.currentTime || 0;
 
     let i = lyrics.index;
     /* Перемотали назад — начинаем счёт заново. */
@@ -6525,17 +6529,82 @@ const VOLUME_KEY = "playerVolume";
  * поправку. Только вниз — громкость <audio> выше 1 не бывает, а поднимать
  * тихие треки через Web Audio значит потерять фоновое воспроизведение (см.
  * выше). Треки громче опорного — почти всё с YouTube — выравниваются. */
-function gainFactor(gain = player.trackGain) {
+function gainFactor(gain = player.trackGain, boost = 0) {
     if (typeof gain !== "number") return 1;
-    return Math.min(1, Math.pow(10, gain / 20));
+    return Math.min(1, Math.pow(10, (gain + boost) / 20));
 }
 
-function applyVolume() {
+/* glide — вести к новой громкости плавно (подъём тихих мест), а не сразу. */
+function applyVolume(glide = false) {
     if (!player.volumeAdjustable) return;
-    const level = player.userVolume * gainFactor() * player.fadeLevel;
+    const level = player.userVolume * gainFactor(player.trackGain, player.boost) * player.fadeLevel;
     /* Элемент в графе Web Audio («как диджей», mix.js): громкость ведёт узел. */
-    if (typeof mixVolume === "function" && mixVolume(player.audio, level)) return;
+    if (typeof mixVolume === "function" && mixVolume(player.audio, level, glide)) return;
     player.audio.volume = level;
+}
+
+/* ---------------- Ровная громкость ----------------
+ *
+ * ReplayGain уравнивает треки целиком, а начала у них разные — от −31 до −17
+ * LUFS (замер 18.12.2026): листаешь, и один «тихий», другой «громкий». Служба
+ * посчитала для каждого трека, на какой секунде сколько дБ прибавить
+ * (adder/leveling.py): строка, знак на секунду, значение — посреди секунды.
+ * Громче, чем записано в файле, не бывает (gainFactor ≤ 1). Нет кривой — как
+ * раньше: только ReplayGain. */
+const LEVEL_KEY = "quietLift";
+const LEVELS_EVERY_MS = 60 * 60 * 1000;
+const LEVEL_LOOK = 0.25;   // с: громкость ставится чуть вперёд — timeupdate редкий
+const levels = { step: 0.5, curves: {}, at: 0, busy: false };
+
+function quietLiftEnabled() {
+    try { return localStorage.getItem(LEVEL_KEY) !== "0"; } catch (e) { return true; }
+}
+levels.on = quietLiftEnabled();
+
+function boostAt(path, t) {
+    const curve = levels.on && Object.hasOwn(levels.curves, path) ? levels.curves[path] : "";
+    if (typeof curve !== "string" || !curve || !(t >= 0)) return 0;
+    const value = (k) => (parseInt(curve[Math.max(0, k)] || "0", 36) || 0) * levels.step;
+    const x = t - 0.5;
+    const k = Math.floor(x);
+    return value(k) + (value(k + 1) - value(k)) * (x - k);
+}
+
+function levelTick() {
+    const track = player.queue[player.index];
+    if (!track || player.switching) return;
+    const at = typeof mixHeardTime === "function" ? mixHeardTime(player.audio) : player.audio.currentTime;
+    const boost = boostAt(track.path, at + LEVEL_LOOK);
+    if (Math.abs(boost - player.boost) < 0.05) return;
+    player.boost = boost;
+    applyVolume(true);
+}
+
+/* Кривые всей фонотеки — одним ответом, раз в час: сервер ответит 304, если
+ * ничего не изменилось; без сети отвечает копия service worker'а. */
+async function loadLevels() {
+    if (levels.busy || !player.volumeAdjustable || (levels.at && Date.now() - levels.at < LEVELS_EVERY_MS)) return;
+    levels.busy = true;
+    try {
+        const r = await fetchWithin("/api/levels", { headers: headers() }, 20000);
+        if (r.status === 404) levels.at = Date.now();  // служба старее страницы
+        if (!r.ok) return;
+        const data = await r.json();
+        if (!data || typeof data.curves !== "object" || !(data.step > 0)) return;
+        levels.step = data.step;
+        levels.curves = data.curves || {};
+        levels.at = Date.now();
+    } catch (e) {
+        /* нет сети — до следующего трека играет как раньше */
+    } finally {
+        levels.busy = false;
+    }
+}
+
+function setQuietLift(on) {
+    levels.on = on;
+    try { localStorage.setItem(LEVEL_KEY, on ? "1" : "0"); } catch (e) { /* приватное окно */ }
+    levelTick();
 }
 
 /* Пауза для кнопок и экрана. Пока звучит переход «как диджей», уходящий трек
@@ -6638,6 +6707,10 @@ function initVolume() {
 }
 
 initVolume();
+{
+    const box = document.getElementById("quietLiftSwitch");
+    if (box) box.checked = levels.on;
+}
 
 /* Высота панели плеера — в --player. Её ждут отступ под списком и очередь,
  * которая встаёт над панелью, а сама панель бывает в одну, две и три строки

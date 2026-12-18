@@ -33,6 +33,14 @@ BOUNDARIES_SCHEMA = """CREATE TABLE IF NOT EXISTS boundaries(
     data TEXT NOT NULL,
     analyzed_at TEXT DEFAULT (datetime('now','localtime')))"""
 
+# Кривая подъёма тихих мест (adder/leveling.py): stamp — отпечаток файла из
+# индекса фонотеки, curve — знак на секунду; «» — поднимать нечего.
+LEVELS_SCHEMA = """CREATE TABLE IF NOT EXISTS levels(
+    path TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    curve TEXT NOT NULL)"""
+
 logger = __import__("logging").getLogger(__name__)
 
 
@@ -292,6 +300,7 @@ def db_init():
     # таблицу и до первого расчёта.
     db_exec(SONIC_SCHEMA)
     db_exec(BOUNDARIES_SCHEMA)
+    db_exec(LEVELS_SCHEMA)
     # MAX(analyzed_at) — подпись «когда считали» (sonic, djorder, /api/...): без
     # индекса каждый вызов читал таблицу целиком, вместе с блобами эмбеддингов.
     db_exec("CREATE INDEX IF NOT EXISTS idx_sonic_analyzed_at ON sonic(analyzed_at)")

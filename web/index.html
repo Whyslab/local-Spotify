@@ -399,7 +399,7 @@
       <div class="card">
         <div class="card-head">
           <svg class="icon accent" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg>
-          <h2>Оформление</h2>
+          <h2>Вид и звук</h2>
         </div>
         <label class="switch-row">
           <span>
@@ -407,6 +407,13 @@
             <small>Акцент и фон плеера подстраиваются под обложку того, что играет. Выключено — чёрно-белая тема.</small>
           </span>
           <input id="coverTintSwitch" class="switch" type="checkbox" role="switch" onchange="setCoverTint(this.checked)">
+        </label>
+        <label class="switch-row">
+          <span>
+            <b>Ровная громкость</b>
+            <small>Тихие вступления и куски звучат громче, громкие — как есть. Выключено — только общее выравнивание треков.</small>
+          </span>
+          <input id="quietLiftSwitch" class="switch" type="checkbox" role="switch" onchange="setQuietLift(this.checked)">
         </label>
         <button class="ghost keys-open" type="button" onclick="showHotkeys()">Горячие клавиши <kbd>?</kbd></button>
       </div>

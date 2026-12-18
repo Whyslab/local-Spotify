@@ -56,6 +56,7 @@ from . import (
     handoff,
     ingest,
     journal,
+    leveling,
     library,
     library_health,
     listenbrainz,
@@ -180,6 +181,10 @@ async def lifespan(app: FastAPI):
 
     # «Артист целиком»: то, что ждало поиска на YouTube до перезапуска.
     discography.start(_queue_artist_track)
+
+    # Кривые подъёма тихих мест — для новых и заменённых треков, в фоне.
+    if not runtime.under_test():
+        leveling.start()
 
     # «Клипы» — очередь на починку: версии ищутся и сравниваются в фоне.
     repair.start()
@@ -2042,6 +2047,17 @@ def get_stream_url(path: str, authenticated: bool = Depends(verify_token)):
             duration = info.length if info else None
     # ReplayGain travels with the link: the player turns the track down by it.
     return {**signing.stream_url(path, duration), "gain": gain}
+
+
+@app.get("/api/levels")
+def levels(request: Request, authenticated: bool = Depends(verify_token)) -> Response:
+    """Кривые подъёма тихих мест всей фонотеки (leveling.py), одним ответом: плеер
+    держит их у себя, service worker — на случай без сети. Не изменились — 304."""
+    body, etag = leveling.payload()
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @app.get("/api/stream")

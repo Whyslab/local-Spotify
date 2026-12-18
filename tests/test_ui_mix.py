@@ -54,7 +54,7 @@ TRACKS = {
     # должен услышать его и записать в журнал.
     "e": "Echo/Singles/Five.opus",
 }
-LEAD, MIX, TAIL = 4.0, 4.0, 8.0
+LEAD, MIX, TAIL = 4.0, 4.0, 10.0  # LEAD и TAIL — как в render_transition.py
 EARLY_END = 6.0  # с от начала связки, когда кончается файл трека "d"
 
 
@@ -89,7 +89,7 @@ def _decode(path: Path, start: float, length: float) -> np.ndarray:
 
 
 def fake_render(job: dict) -> dict:
-    """Связка с теми же краями, что у настоящей: 4 с A, наложение 4 с, 8 с B."""
+    """Связка с теми же краями, что у настоящей: 4 с A, наложение 4 с, 10 с B."""
     a, b = Path(job["a"]), Path(job["b"])
     duration = float(
         json.loads(
@@ -378,10 +378,8 @@ def test_webkit_timing_is_made_up_for(server, browser):
         last = page.evaluate("mix.last")
         assert last["docked"] is True and abs(last["delta"]) <= 0.0005, last
         assert last["lag"] == pytest.approx(1.0, abs=0.06)
-        # Подогнан, а не перемотан в точку: мелкий сдвиг связкой или, когда
-        # перемотка Chromium сама ушла мимо на кусок буфера (21 мс), — скоростью
-        # B. Та в 0,5 мс иногда попадает сразу, без доводки связкой (CI 13.12.2026).
-        assert last["nudges"] >= 1 or any(0.5 < abs(ms) <= 12 for ms, _ in last["trace"]), last
+        # Первая перемотка легла мимо — значит, стык подгоняли, а не угадали.
+        assert abs(last["trace"][0][0]) > 0.5 and len(last["trace"]) >= 2, last
         wait_event(page, events, "mix")
         assert errors == []
     finally:
@@ -605,24 +603,93 @@ IPHONE_SEEK = """
 """
 
 
-def test_seeks_that_keep_missing_are_made_up_by_the_speed_of_b(server, browser):
+def test_seeks_that_keep_missing_are_made_up_by_holding_b_back(server, browser):
     """Стык на айфоне не вставал (46 мс): каждая новая перемотка B ложилась
-    снова мимо. После первой перемотки B подгоняется скоростью — без звука."""
+    снова мимо. Теперь B ставится чуть вперёд и придерживается узлом задержки —
+    точно, сколько бы перемотка ни промахнулась."""
     context, page, errors, _, events = _open(server, browser, IPHONE_SEEK)
     try:
         start_and_reach_the_bridge(page)
         wait(page, "player.index === 1 && mix.last", timeout=40)
         last = page.evaluate("mix.last")
         assert last["docked"] is True and abs(last["delta"]) <= 0.0005, str(last)
-        # Подгонка скоростью — когда после перемотки B снова мимо больше 12 мс;
-        # первый замер бывает уже ближе (запуск B сам сдвигает его), тогда
-        # хватает доводки связкой.
-        assert last["nudges"] >= 1 or abs(last["trace"][0][0]) <= 12, str(last)
-        # Скорость B вернулась: дальше он играет как обычно.
+        # Отстал больше 12 мс или лёг вперёд — только придержкой.
+        assert last["behind"] > 0 or -12 <= last["trace"][0][0] <= 0, str(last)
         assert page.evaluate("player.audio.playbackRate") == 1
-        assert page.evaluate("player.audio.preservesPitch") is True
         wait_event(page, events, "mix")
         assert errors == []
+    finally:
+        context.close()
+
+
+IPHONE_PIPE = """
+    // Айфон 17.12.2026 (iOS 27): после перемотки в граф ещё 0,65–0,8 с идёт
+    // прежний звук, новый приходит с этим опозданием — каждый раз чуть другим.
+    // Новая перемотка сбрасывает ждущую. Смена скорости сбивает звук, поэтому
+    // любая скорость, кроме 1, здесь — ошибка.
+    const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    const LATE = [0.72, 0.80, 0.65, 0.78, 0.68, 0.75];
+    window.__seeks = 0;
+    window.__rates = [];
+    const waiting = new WeakMap();
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+        get() { return real.get.call(this); },
+        set(v) {
+            clearTimeout(waiting.get(this));
+            if (this.paused || this.readyState < 3) { real.set.call(this, v); return; }
+            const late = LATE[window.__seeks++ % LATE.length];
+            waiting.set(this, setTimeout(() => real.set.call(this, v), late * 1000));
+        },
+        configurable: true,
+    });
+    const rate = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate');
+    Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', {
+        get() { return rate.get.call(this); },
+        set(v) { if (v !== 1) window.__rates.push(v); rate.set.call(this, v); },
+        configurable: true,
+    });
+"""
+
+
+def test_sound_that_arrives_late_after_a_seek_still_docks(server, browser):
+    """Журнал 17.12.2026: на айфоне встал один стык из шести, остальные мимо на
+    0,08–1,5 с. Плеер мерил звук, который играл ещё до перемотки, «исправлял»
+    его и мотал снова — до конца связки."""
+    context, page, errors, _, events = _open(server, browser, IPHONE_PIPE)
+    try:
+        start_and_reach_the_bridge(page)
+        wait(page, "player.index === 1 && mix.last", timeout=40)
+        first = page.evaluate("mix.last")
+        assert first["docked"] is True and abs(first["delta"]) <= 0.0005, str(first)
+        assert first["seeks"] <= 2, str(first)
+        assert 0.6 <= first["late"] <= 0.9, str(first)
+
+        # Опоздание теперь известно: второй стык встаёт без поправок перемоткой.
+        wait(page, "mix.prep && mix.prep.status === 'ready' && mix.prep.to.startsWith('Charlie')")
+        plan = page.evaluate("mix.prep.plan")
+        page.evaluate(f"player.audio.currentTime = {plan['a_from'] - 1.0}")
+        wait(page, "player.index === 2", timeout=40)
+        second = page.evaluate("mix.last")
+        assert second["docked"] is True and abs(second["delta"]) <= 0.0005, str(second)
+        assert second["seeks"] == 0 and second["behind"] > 0, str(second)
+        assert page.evaluate("window.__rates") == []
+        wait_event(page, events, "mix")
+        assert not any(e["event"] == "mix-fail" for e in events), events
+        assert errors == []
+
+        # Пауза придержку не трогает (звук, что ещё в узле, не пропадает), слова
+        # идут по звуку, а не по currentTime; перемотка — снимает.
+        held = page.evaluate("mix.nodes.get(player.audio).behind")
+        assert held > 0
+        page.evaluate("player.audio.pause()")
+        page.wait_for_timeout(300)
+        assert page.evaluate("mix.nodes.get(player.audio).behind") == held
+        gap = page.evaluate("player.audio.currentTime - mixHeardTime(player.audio)")
+        assert gap == pytest.approx(held, abs=1e-6)
+        page.evaluate("player.audio.play()")
+        page.evaluate("player.audio.currentTime = 30")
+        wait(page, "mix.nodes.get(player.audio).behind === 0", timeout=5)
+        wait(page, "mix.nodes.get(player.audio).delay.delayTime.value === 0", timeout=5)
     finally:
         context.close()
 
@@ -649,8 +716,7 @@ IPHONE_SEEK_BEHIND = """
 def test_a_seek_that_lands_a_third_of_a_second_behind_still_docks(server, browser):
     """Подгонка скоростью 4 % на 0,3 с — 7,5 с, столько у связки не было, и
     переход сдавался на второй секунде B («mix-fail … стык −300 мс»). Теперь
-    скорость — под оставшееся время, а не успеть — ещё одна перемотка с
-    поправкой на промах."""
+    B, который впереди, придерживает узел задержки — сразу и точно."""
     context, page, errors, _, events = _open(server, browser, IPHONE_SEEK_BEHIND)
     try:
         start_and_reach_the_bridge(page)
@@ -663,6 +729,181 @@ def test_a_seek_that_lands_a_third_of_a_second_behind_still_docks(server, browse
         assert errors == []
     finally:
         context.close()
+
+
+def test_the_sound_from_before_a_seek_is_not_taken_for_the_new_one(server, browser):
+    """Вторая перемотка доходит вдвое дольше первой: в замер попадает звук,
+    который играл до неё, — с тем же промахом. Это не новый промах: ждать, а не
+    мотать снова."""
+    late = "const LATE = [0.65, 1.6, 0.65, 1.6];"
+    init = IPHONE_PIPE.replace("const LATE = [0.72, 0.80, 0.65, 0.78, 0.68, 0.75];", late)
+    assert late in init
+    # Две первые перемотки в счёте — свои: к связке (A) и первая у B.
+    init = init.replace("window.__seeks = 0;", "window.__seeks = 3;")
+    context, page, errors, _, _ = _open(server, browser, init)
+    try:
+        start_and_reach_the_bridge(page)
+        wait(page, "player.index === 1 && mix.last", timeout=40)
+        last = page.evaluate("mix.last")
+        assert last["docked"] is True and abs(last["delta"]) <= 0.0005, str(last)
+        assert last["seeks"] <= 2 and last["stale"] >= 1, str(last)
+        assert errors == []
+    finally:
+        context.close()
+
+
+# ---------------- Ровная громкость (18.12.2026) ----------------
+
+QUIET_LIFT = """() => {
+    // У шума из теста поправки нет — дать: поднимать можно только в её пределах.
+    const real = streamUrlFor;
+    streamUrlFor = async (...a) => ({ ...(await real(...a)), gain: -9 });
+    levels.at = Date.now();
+    levels.curves = CURVES;
+}"""
+
+
+def _lift(page, curves):
+    page.evaluate(
+        QUIET_LIFT.replace("CURVES", json.dumps({TRACKS[k]: v for k, v in curves.items()}))
+    )
+
+
+def _power(page, seconds=1.0):
+    """Средний уровень на выходе за последние секунды, дБ."""
+    return page.evaluate(
+        """(s) => {
+            const c = meter.chunks[meter.chunks.length - 1];
+            const end = (c.frame + c.win * c.p.length) / mix.ctx.sampleRate;
+            const w = meterWindows(end - s, end);
+            return 10 * Math.log10(w.p.reduce((x, y) => x + y, 0) / w.p.length);
+        }""",
+        seconds,
+    )
+
+
+def test_a_quiet_place_is_lifted_and_the_switch_turns_it_off(opened):
+    page, _, _ = opened
+    _lift(page, {"a": "c" * 70})
+    page.evaluate(START_DJ)
+    wait(page, "player.audio.currentTime > 5 && meter.chunks.length > 8")
+    assert page.evaluate("player.boost") == 6
+    lifted = _power(page)
+    page.evaluate("setQuietLift(false)")
+    page.wait_for_timeout(1900)
+    plain = _power(page)
+    assert lifted - plain == pytest.approx(6, abs=0.6)
+    page.evaluate("setQuietLift(true)")
+    page.wait_for_timeout(1900)
+    assert _power(page) - plain == pytest.approx(6, abs=0.6)
+
+
+def test_the_lift_goes_through_the_transition_without_a_step(opened):
+    """A поднят на 6 дБ, B — нет: связка ведёт громкость от одного к другому, и
+    ни на одной из двух замен скачка нет."""
+    page, _, events = opened
+    _lift(page, {"a": "c" * 70, "b": "c" * 10})
+    page.evaluate(START_DJ)
+    wait(page, "mix.prep && mix.prep.status === 'ready'")
+    # Служба сводит связку уже с поправкой треков, подмена в стенде — без неё.
+    page.evaluate(
+        """() => { for (let c = 0; c < mix.prep.buffer.numberOfChannels; c++) {
+            const data = mix.prep.buffer.getChannelData(c);
+            for (let i = 0; i < data.length; i++) data[i] *= Math.pow(10, -9 / 20);
+        } mix.prep.peaks = peaksOf(mix.prep.buffer); }"""
+    )
+    page.evaluate("player.audio.currentTime = mix.prep.plan.a_from - 1.0")
+    wait(page, "mix.run && mix.run.phase === 'bridge'", timeout=15)
+    swap = page.evaluate("mix.run.swapA")
+    wait(page, f"mix.ctx.currentTime > {swap} + 1.2")
+    around = page.evaluate(
+        """([a, b, c, d]) => [[a, b], [c, d]].map(([x, y]) => {
+            const w = meterWindows(x, y);
+            return 10 * Math.log10(w.p.reduce((s, v) => s + v, 0) / w.p.length);
+        })""",
+        [swap - 0.14, swap, swap + 0.03, swap + 0.5],
+    )
+    assert around[0] == pytest.approx(around[1], abs=1.0)
+    wait(page, "player.index === 1", timeout=20)
+    wait(page, "mix.history.length && mix.history[0].heard", timeout=15)
+    heard = page.evaluate("mix.history[0].heard")
+    assert abs(heard["step"]) < 1.0 and "swap-step" not in heard["flags"], heard
+
+
+def test_the_end_of_a_held_back_track_is_not_cut(opened):
+    """У трека после перехода звук придержан. Следующий стык обычный: конец
+    музыки ещё в узле, и новый источник его не выбрасывает."""
+    page, _, _ = opened
+    page.evaluate(START_DJ)
+    wait(page, "player.audio.currentTime > 0.2 && mix.nodes.get(player.audio)")
+    page.evaluate("player.audio.currentTime = player.audio.duration - 2")
+    page.wait_for_timeout(700)
+    page.evaluate("() => { mix.prep = null; mixTick = () => {}; mixHoldBack(player.audio, 0.4); }")
+    wait(page, "player.index === 1 && player.audio.currentTime > 0.3", timeout=15)
+    assert page.evaluate("mix.nodes.get(player.audio).behind") == pytest.approx(0.4)
+    # Перемотал человек — время снова совпадает со звуком.
+    page.evaluate("player.audio.currentTime = 5")
+    wait(page, "mix.nodes.get(player.audio).behind === 0", timeout=5)
+
+
+def test_the_bridge_starts_on_time_on_a_slow_machine(opened):
+    """Счёт огибающей занял 300 мс — связка всё равно идёт в такт с A. Раньше он
+    стоял между выбором срока и пуском, и связка на сервере отставала на 189 мс."""
+    page, _, _ = opened
+    page.evaluate(
+        """() => { const real = bridgeEnvelope; bridgeEnvelope = (prep) => {
+            const t = performance.now(); while (performance.now() - t < 300) {}
+            return real(prep);
+        }; }"""
+    )
+    start_and_reach_the_bridge(page)
+    wait(page, "mix.run && mix.run.phase === 'bridge' && !mix.run.bridgeHeld", timeout=15)
+    late = page.evaluate(
+        """async () => {
+            const run = mix.run;
+            const tap = new AudioWorkletNode(mix.ctx, "mix-tap");
+            run.bridgeGain.connect(tap);
+            tap.connect(mix.silent);
+            const rec = await record(tap, 0.5);
+            const found = locate(rec.data, run.prep.ref);
+            return [found.score, rec.frame - found.at - run.zero * mix.ctx.sampleRate];
+        }"""
+    )
+    assert late[0] > 0.9 and abs(late[1]) < 48, late  # меньше 1 мс
+
+
+def test_a_bridge_that_missed_its_moment_is_not_played(opened):
+    """Срок пуска прошёл — перехода нет: A доигрывает, дальше обычный стык."""
+    page, _, events = opened
+    page.evaluate(
+        """() => { const real = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...a) {
+            const t = performance.now(); while (performance.now() - t < 200) {}
+            return real.apply(this, a);
+        }; }"""
+    )
+    start_and_reach_the_bridge(page)
+    wait_event(page, events, "mix-fail")
+    assert any("опоздали" in e.get("detail", "") for e in events), events
+    assert page.evaluate("player.index === 0 && !player.audio.paused")
+    assert page.evaluate("mix.nodes.get(player.audio).gain.gain.value") > 0.1
+
+
+def test_the_level_a_track_played_at_is_written_down(opened):
+    page, _, _ = opened
+    _lift(page, {"a": "c" * 70})
+    page.evaluate(
+        """() => { window.__levels = []; const real = journal;
+            journal = (what, ...rest) => { if (what === 'sound:level') __levels.push(rest); real(what, ...rest); }; }"""
+    )
+    page.evaluate(START_DJ)
+    wait(page, "meter.level && meter.level.n > 4400", timeout=45)
+    page.evaluate("nextTrack()")
+    wait(page, "window.__levels.length === 1")
+    detail, path = page.evaluate("window.__levels[0]")
+    assert path == TRACKS["a"]
+    assert detail["gain"] == -9 and detail["boost"] == 6 and detail["s"] >= 20
+    assert detail["offline"] is False and -40 < detail["db"] < -5
 
 
 # ---------------- Айфон в кармане (журнал 12.12.2026) ----------------

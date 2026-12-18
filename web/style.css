@@ -2344,6 +2344,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     gap: 16px;
     cursor: pointer;
 }
+.switch-row + .switch-row { margin-top: 14px; }
 .switch-row b { display: block; font-weight: 500; font-size: 16px; }
 .switch-row small { display: block; margin-top: 2px; color: var(--text-3); font-size: 13px; line-height: 1.35; }
 .switch {

@@ -11,8 +11,9 @@
  *   3. Связка запускается на этих часах точно в такт с A и за 30 мс сменяет
  *      его (A продолжает играть без звука — по нему идёт полоска времени).
  *   4. Ближе к концу связки элемент колоды с треком B пускается без звука,
- *      плеер слушает его и подводит под конец связки (перемоткой и скоростью),
- *      пока расхождение не станет меньше половины миллисекунды.
+ *      плеер слушает его и подводит под конец связки: перемоткой — чуть вперёд,
+ *      а точно — узлом задержки (DelayNode), пока расхождение не станет меньше
+ *      половины миллисекунды.
  *   5. Связка за 30 мс уступает элементу B, и он становится текущим треком.
  *
  * Почему по звуку, а не по currentTime: в окне (WebKitGTK) currentTime
@@ -33,20 +34,21 @@ const MIX_SWAP = 0.03;       // с: длина замены одного на д
 const MIX_MATCH = 0.8;       // нижняя граница сходства услышанного с образцом
 const MIX_REFUSAL_MS = 400;  // столько ждать отказа play() у B до замены
 const MIX_DOCK_TOLERANCE = 0.0005;  // с: B «встал», если расходится меньше
-const MIX_SEEK_ABOVE = 0.012;  // с: дальше — перемотать B, ближе — подогнать связку
+const MIX_SLEW_BELOW = 0.012;  // с: B отстал не больше — подождёт связка (скоростью)
 const MIX_SLEW = 0.005;        // доля скорости связки при подгонке
-/* Перемотка на айфоне ложится мимо на десятки миллисекунд (журнал 22.11: стык
- * не встал, 46 и 934 мс) — повторная перемотка снова мимо. Тогда B, пока он
- * без звука, догоняет или ждёт связку скоростью: её рывков не слышно. */
-const MIX_NUDGE_MAX = 0.4;     // с: ближе — после первой перемотки подгонять скоростью B
-const MIX_NUDGE_RATE = 0.04;   // доля скорости B при такой подгонке
-/* Журнал 23–24.11.2026: 6 стыков из 133 не встали — после второй перемотки B
- * мимо на 0,3 с, а 0,3 с при 4 % — это 7,5 с подгонки, больше, чем оставалось.
- * Переход сдавался сразу. Теперь скорость — под оставшееся время (B без звука,
- * её не слышно), не быстрее MIX_NUDGE_RATE_MAX; не успеть и так — ещё одна
- * перемотка с поправкой на промах, но не больше MIX_SEEKS_MAX. */
-const MIX_NUDGE_RATE_MAX = 0.15;
-const MIX_SEEKS_MAX = 4;
+const MIX_SEEKS_MAX = 5;       // поправок перемоткой за один стык
+/* Айфон после перемотки ещё 0,65–0,8 с отдаёт в граф прежний звук, а новый
+ * приходит с этим же опозданием, каждый раз чуть другим (±0,1 с). Плеер ждал
+ * 0,3 с, мерил старый звук, «исправлял» и мотал снова: 17.12.2026 встал один
+ * стык из шести, остальные мимо на 0,08–1,5 с (ноутбук — 497 из 498). Скорость
+ * элемента там тоже не помощник: каждая её смена сбивает звук ещё на полсекунды.
+ * Поэтому: (1) опоздание меряется и запоминается (mix.late); (2) после
+ * перемотки плеер ждёт новый звук и старый не принимает за него; (3) B ставится
+ * заведомо вперёд и придерживается узлом задержки — это точно до отсчёта. */
+const MIX_AHEAD = 0.2;         // с: настолько вперёд ставить B после промаха
+const MIX_DELAY_MAX = 1.4;     // с: столько узел задержки может придержать
+const MIX_SETTLE = 0.3;        // с: ждать после перемотки сверх опоздания
+const MIX_STALE = 1.2;         // с: сверх опоздания — столько терпеть прежний звук
 
 /* Audio Session API (Safari 16.4+): страница играет музыку. С типом «auto»
  * iOS прерывает Web Audio, когда гаснет экран, — а элемент в графе звучит
@@ -60,7 +62,8 @@ const mix = {
     ctx: null,
     ready: null,       // Promise<boolean>: слух (mix-tap.js) загружен
     silent: null,      // общий узел-заглушка, через который слух тянет звук
-    nodes: new WeakMap(),  // <audio> → {source, gain, tap, held}
+    nodes: new WeakMap(),  // <audio> → {source, delay, gain, tap, held}
+    late: 0,           // с: на сколько звук в графе опаздывает за перемоткой (см. MIX_AHEAD)
     prep: null,        // связка для текущей пары: {from, to, status, plan, buffer, ref}
     run: null,         // идущий переход
     last: null,        // как прошёл последний (для журнала и тестов)
@@ -175,9 +178,29 @@ function mixAttach(el) {
     try {
         const source = ctx.createMediaElementSource(el);
         const gain = ctx.createGain();
-        source.connect(gain).connect(ctx.destination);
+        const delay = ctx.createDelay(MIX_DELAY_MAX + 0.1);
+        delay.delayTime.value = 0;
+        source.connect(delay).connect(gain).connect(ctx.destination);
         meterHook(gain);
-        mix.nodes.set(el, { source, gain, tap: null, held: false });
+        mix.nodes.set(el, { source, delay, held: false, gain, tap: null, behind: 0, tail: 0 });
+        /* Придержка нужна, только пока трек играет подряд: перемотка и новый
+         * источник её снимают. Пауза — нет: звук, который ещё в узле, пропал бы
+         * (и в конце трека: «pause» приходит перед «ended»). B, который сейчас
+         * ставят, ведёт mixDock. */
+        el.addEventListener("ended", () => {
+            const n = mix.nodes.get(el);
+            n.tail = mix.ctx.currentTime + n.behind;
+        });
+        for (const name of ["seeking", "emptied"]) {
+            el.addEventListener(name, () => {
+                if (mix.run && mix.run.b === el) return;
+                /* Доиграл сам, дальше — следующий трек (или он же сначала): в узле
+                 * ещё конец музыки. Придержка остаётся, и он дозвучит. Ждать его
+                 * до пуска нельзя: в кармане айфон потом не даст играть. */
+                if (!mix.run && el === player.audio && mix.ctx.currentTime < mix.nodes.get(el).tail) return;
+                mixHoldBack(el, 0);
+            });
+        }
         el.volume = 1;
         el.muted = false;
         return true;
@@ -207,19 +230,39 @@ function mixEnable() {
     if (mixAttach(player.audio)) applyVolume();
 }
 
+/* Где трек на слух: придержанный звучит позже, чем говорит currentTime. */
+function mixHeardTime(el) {
+    const n = mix.nodes.get(el);
+    return Math.max(0, (el.currentTime || 0) - (n ? n.behind : 0));
+}
+
+/* Придержать звук элемента на seconds (целое число отсчётов: дробное узел
+ * сгладил бы и приглушил верх). */
+function mixHoldBack(el, seconds) {
+    const n = mix.nodes.get(el);
+    if (!n || n.behind === seconds) return;
+    n.behind = seconds;
+    n.delay.delayTime.cancelScheduledValues(0);
+    n.delay.delayTime.setValueAtTime(seconds, mix.ctx.currentTime);
+}
+
 function bridgeLevel() {
     return player.muted ? 0 : player.userVolume;
 }
 
 /* Громкость подключённого элемента — его узлом (см. начало файла). Пока идёт
  * замена, узлы ведёт переход (held). */
-function mixVolume(el, level) {
+function mixVolume(el, level, glide = false) {
     const n = mix.nodes.get(el);
     if (!n) return false;
     el.volume = 1;
     el.muted = false;
     const now = mix.ctx.currentTime;
-    if (!n.held) n.gain.gain.setValueAtTime(player.muted ? 0 : level, now);
+    if (!n.held) {
+        const to = player.muted ? 0 : level;
+        if (glide) n.gain.gain.setTargetAtTime(to, now, 0.1);
+        else n.gain.gain.setValueAtTime(to, now);
+    }
     const run = mix.run;
     if (run && run.bridgeGain && !run.bridgeHeld) run.bridgeGain.gain.setValueAtTime(bridgeLevel(), now);
     return true;
@@ -327,6 +370,7 @@ async function mixAsk(prep) {
         prep.plan = answer.plan;
         prep.buffer = buffer;
         prep.ref = monoOf(buffer);
+        prep.peaks = peaksOf(buffer);
         prep.status = "ready";
     } catch (e) {
         if (mix.prep !== prep) return;
@@ -390,7 +434,7 @@ async function mixTap(n) {
     if (n.tap) return n.tap;
     if (!(await mix.ready)) throw new MixError("нет слуха (AudioWorklet)");
     const tap = new AudioWorkletNode(mix.ctx, "mix-tap");
-    n.source.connect(tap);
+    n.delay.connect(tap);  // после придержки: слушать то, что услышит человек
     tap.connect(mix.silent);
     n.tap = tap;
     return tap;
@@ -516,9 +560,61 @@ function check(run) {
     if (mix.run !== run || run.cancelled) throw new MixError("отменён");
 }
 
-/* Уровень элемента с таким усилением трека — по кнопкам плеера. */
-function levelOf(gain) {
-    return player.muted ? 0 : player.userVolume * gainFactor(gain);
+/* Уровень элемента с таким усилением трека и подъёмом — по кнопкам плеера. */
+function levelOf(gain, boost) {
+    return player.muted ? 0 : player.userVolume * gainFactor(gain, boost);
+}
+
+/* Подъём тихих мест (player.js, boostAt) внутри связки. Служба сводит её без
+ * него: чистый A и чистый B здесь поднимаются так же, как их поднял бы сам
+ * плеер, — иначе на обеих заменах был бы скачок, — а наложение ведёт от
+ * одного к другому. Сумма двух треков бывает выше каждого, поэтому подъём не
+ * выше того, что ещё не перегрузит (чистым краям этот предел не мешает). */
+const MIX_LEVEL_STEP = 0.25;  // с: шаг огибающей
+
+function bridgeBoost(prep, t) {
+    const { plan, from, to } = prep;
+    const inA = (x) => boostAt(from, plan.a_from + x);
+    const inB = (x) => boostAt(to, plan.b_from + x - plan.b_solo_at);
+    if (t <= plan.lead) return inA(t);
+    if (t >= plan.b_solo_at) return inB(t);
+    const part = (t - plan.lead) / (plan.b_solo_at - plan.lead);
+    return inA(plan.lead) * (1 - part) + inB(plan.b_solo_at) * part;
+}
+
+/* Пик связки по шагам огибающей. Считается один раз, когда связка пришла: это
+ * десятки миллисекунд, а перед самым её пуском — опоздать с ним. */
+function peaksOf(buffer) {
+    const step = Math.round(MIX_LEVEL_STEP * buffer.sampleRate);
+    const peaks = new Float32Array(Math.ceil(buffer.length / step));
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+        const data = buffer.getChannelData(c);
+        for (let k = 0; k < peaks.length; k++) {
+            const end = Math.min(data.length, (k + 1) * step);
+            let peak = peaks[k];
+            for (let i = k * step; i < end; i++) {
+                const v = data[i] < 0 ? -data[i] : data[i];
+                if (v > peak) peak = v;
+            }
+            peaks[k] = peak;
+        }
+    }
+    return peaks;
+}
+
+function bridgeEnvelope(prep) {
+    const { plan, peaks } = prep;
+    const points = [];
+    for (let t = 0; t <= plan.length; t += MIX_LEVEL_STEP) {
+        let boost = bridgeBoost(prep, t);
+        if (boost > 0) {
+            const k = Math.round(t / MIX_LEVEL_STEP);
+            const peak = Math.max(peaks[k - 1] || 0, peaks[k] || 0);
+            if (peak > 0) boost = Math.max(0, Math.min(boost, -20 * Math.log10(peak)));
+        }
+        points.push([t, Math.pow(10, boost / 20)]);
+    }
+    return points;
 }
 
 /* ---------------- Переход ---------------- */
@@ -575,19 +671,33 @@ async function mixStart(prep) {
         check(run);
 
         // 2. Связка — в такт с A, сначала без звука; потом замена.
-        const when = ctx.currentTime + 0.12;
-        const swap = when + 0.05;
-        if (swap - run.zero > plan.lead - 0.3) throw new MixError("не успели до начала перехода");
+        // Всё, что считается, — до выбора срока: опоздавший start() играет связку
+        // с нужного места, но позже, и на замене слышна запинка (18.12.2026: 189 мс).
+        const envelope = bridgeEnvelope(prep);
         const src = ctx.createBufferSource();
         src.buffer = prep.buffer;
         const gain = ctx.createGain();
         gain.gain.value = 0;
-        src.connect(gain).connect(ctx.destination);
+        const lift = ctx.createGain();
+        src.connect(lift).connect(gain).connect(ctx.destination);
+        await new Promise(r => setTimeout(r, 0));  // часы контекста внутри одной задачи стоят
+        check(run);
+        const chosen = performance.now();
+        const when = ctx.currentTime + 0.12;
+        const swap = when + 0.05;
+        if (swap - run.zero > plan.lead - 0.3) throw new MixError("не успели до начала перехода");
+        const now = envelope.findIndex(([t]) => run.zero + t > ctx.currentTime);
+        lift.gain.setValueAtTime(envelope[Math.max(0, now - 1)][1], ctx.currentTime);
+        for (const [t, level] of envelope.slice(Math.max(0, now))) {
+            lift.gain.linearRampToValueAtTime(level, run.zero + t);
+        }
         meterHook(gain);
-        src.start(when, when - run.zero);
-        run.src = src;
         run.bridgeGain = gain;
         run.bridgeHeld = true;
+        src.start(when, when - run.zero);
+        run.src = src;
+        // Не успели к сроку — связка идёт мимо такта. A ещё звучит сам: обычный стык.
+        if (performance.now() - chosen > 90) throw new MixError("опоздали пустить связку");
         run.swapA = swap;
         // Сторож по настенным часам: если B завис (поток, play(), часы контекста),
         // связка кончится в тишину — через секунду после её конца переход
@@ -596,8 +706,9 @@ async function mixStart(prep) {
             if (mix.run === run) mixCancel(new MixError("переход завис"));
         }, Math.max(1, run.zero + plan.length + 1 - ctx.currentTime) * 1000);
         nA.held = true;
-        nA.gain.gain.cancelScheduledValues(0);
-        nA.gain.gain.setValueAtTime(levelOf(player.trackGain), swap);
+        // Не с нуля: снятые прошлые события сбросили бы громкость A до замены.
+        nA.gain.gain.cancelScheduledValues(ctx.currentTime);
+        nA.gain.gain.setValueAtTime(levelOf(player.trackGain, bridgeBoost(prep, swap - run.zero)), swap);
         nA.gain.gain.linearRampToValueAtTime(0, swap + MIX_SWAP);
         gain.gain.setValueAtTime(0, swap);
         gain.gain.linearRampToValueAtTime(bridgeLevel(), swap + MIX_SWAP);
@@ -663,11 +774,19 @@ async function mixDock(run) {
     // Поставить B заранее — на время, где связка уже чистый B (с поправкой на запуск).
     await ctxWait(run.zero + plan.b_solo_at - 1.0);
     check(run);
-    // Где B должен быть сейчас по часам; lead — поправка на запуск и перемотку,
-    // её уточняет каждый замер. Опоздание звука у A (run.lag) сюда не входит:
-    // после перемотки WebKit отдаёт звук сразу, отстаёт только currentTime.
-    let lead = 0;
-    const seekB = () => { b.currentTime = Math.max(0, plan.b_from + (ctx.currentTime - run.zero - plan.b_solo_at) + lead); };
+    /* Где B должен быть сейчас по часам; lead — поправка на опоздание звука после
+     * перемотки. Известна по прошлым стыкам — B сразу ложится чуть вперёд, и
+     * хватает придержки; нет — её покажет первый замер. Опоздание звука у A
+     * (run.lag) сюда не входит: это про currentTime, а не про перемотку. */
+    let lead = mix.late > MIX_SLEW_BELOW ? mix.late + MIX_AHEAD : 0;
+    let seeks = 0;
+    let soughtAt = 0;
+    let before = null;   // что намерили до последней перемотки: столько же — звук ещё прежний
+    const seekB = () => {
+        mixHoldBack(b, 0);
+        soughtAt = ctx.currentTime;
+        b.currentTime = Math.max(0, plan.b_from + (soughtAt - run.zero - plan.b_solo_at) + lead);
+    };
     seekB();
     await run.playing;
     if (b.paused) await b.play();  // короткий B успел кончиться, или его остановила система
@@ -679,8 +798,14 @@ async function mixDock(run) {
     const regionStart = Math.round((plan.b_solo_at + 0.03) * sr);  // первые 30 мс — шов
     // Сколько ещё можно стыковать: под конец связки нужна замена (до 0,35 с) с запасом.
     const left = () => run.zero + plan.length - 0.5 - ctx.currentTime;
+    /* Мог ли ещё не дойти звук после последней перемотки. Пока не узнан ни разу —
+     * дольше: отставший B сначала доигрывает то, что в связке ещё под A. */
+    const arriving = () => ctx.currentTime - soughtAt < mix.late + MIX_STALE
+        || (delta === null && ctx.currentTime < run.zero + plan.b_solo_at + MIX_STALE + 0.5);
     let delta = null;
-    let seeks = 0;
+    run.trace = [];      // замеры: [мс, сходство]
+    run.misses = 0;      // не узнали: звука ещё нет или он пополам со старым
+    run.stale = 0;       // слышен ещё звук до перемотки
     // Запись 0,5 с и поиск по ней (на медленном ноутбуке — до 0,3 с).
     while (left() > 0.8) {
         const rec = await record(tap, 0.5);
@@ -691,61 +816,39 @@ async function mixDock(run) {
         const hi = Math.min(prep.ref.length, expected + rec.data.length + Math.round(1.5 * sr));
         const found = locate(rec.data, prep.ref.subarray(lo, hi));
         if (found.score < MIX_MATCH) {
-            // Не узнали — B мог ещё не выйти на место: подтянуть грубо и снова.
+            /* Не узнали. Сразу после перемотки звук ещё в пути — слушать дальше, а
+             * не мотать снова: каждая перемотка начинала ожидание сначала, и на
+             * айфоне плеер кружил так до конца связки (17.12.2026). */
+            run.misses += 1;
+            if (arriving()) continue;
             if (left() < 0.9) break;
+            before = null;
             seekB();
-            await ctxWait(ctx.currentTime + 0.3);
+            await ctxWait(ctx.currentTime + mix.late + MIX_SETTLE);
+            check(run);
             continue;
         }
-        delta = lo + found.at - expected;  // > 0: B впереди связки, отсчёты
-        (run.trace = run.trace || []).push([+(delta / sr * 1000).toFixed(2), +found.score.toFixed(3)]);
+        const heard = lo + found.at - expected;  // > 0: B впереди связки, отсчёты
+        if (before !== null && Math.abs(heard - before) < sr * 0.005 && arriving()) {
+            run.stale += 1;
+            continue;
+        }
+        before = null;
+        delta = heard;
+        run.trace.push([+(delta / sr * 1000).toFixed(2), +found.score.toFixed(3)]);
         if (Math.abs(delta) <= sr * MIX_DOCK_TOLERANCE) break;
-        const shift = delta / sr;  // > 0: B впереди — связке догонять
-        if (Math.abs(shift) > MIX_SEEK_ABOVE && (seeks === 0 || Math.abs(shift) > MIX_NUDGE_MAX)) {
-            // Крупно — перемоткой B (звука у B пока нет, её не слышно). Мимо она
-            // бывает и после: в Chromium на кусок буфера (21 мс), в WebKit до ±15 мс,
-            // на айфоне — на десятки.
-            if (left() < 0.9) break;
-            lead -= shift;
-            seeks += 1;
-            seekB();
-            await ctxWait(ctx.currentTime + 0.3);
-        } else if (Math.abs(shift) > MIX_SEEK_ABOVE) {
-            // Перемотка уже была и снова мимо — подогнать скоростью самого B.
-            // Высоту не держать: B без звука, а простая смена скорости точнее.
-            // Не больше трёх раз: в WebKit смена скорости сама может перемотать
-            // мимо, и подгонка ходила бы по кругу до конца связки.
-            // Не дольше секунды и трети оставшегося: после подгонки нужен ещё
-            // замер и мелкая доводка связкой (до 2 с), а под нагрузкой замер сам
-            // идёт полсекунды. 4 % на 85 мс — это 2,1 с, и доводке не хватало.
-            const room = left() - 0.9;
-            const rate = Math.min(MIX_NUDGE_RATE_MAX,
-                Math.max(MIX_NUDGE_RATE, Math.abs(shift) / Math.max(0.1, Math.min(1.0, room / 3))));
-            const span = Math.abs(shift) / rate;
-            if (span > room || (run.nudges || 0) >= 3) {
-                // Скоростью не успеть — ещё раз перемоткой, с поправкой на промах.
-                if (seeks >= MIX_SEEKS_MAX || left() < 0.9) break;
-                lead -= shift;
-                seeks += 1;
-                seekB();
-                await ctxWait(ctx.currentTime + 0.3);
-                check(run);
-                continue;
-            }
-            b.preservesPitch = false;
-            b.playbackRate = shift > 0 ? 1 - rate : 1 + rate;
-            try {
-                await ctxWait(ctx.currentTime + span);
-            } finally {
-                b.playbackRate = 1;
-                b.preservesPitch = true;
-            }
-            run.nudges = (run.nudges || 0) + 1;
-            await ctxWait(ctx.currentTime + 0.3);
-        } else {
-            // Мелко — подогнать связку: её скорость Web Audio держит до отсчёта, а у
-            // элемента — нет (Chromium меняет её рывками, с задержкой в полсекунды).
-            // Не быстрее MIX_SLEW: 0,5 % — меньше девяти центов, на слух незаметно.
+        const shift = delta / sr;
+        const behind = nB.behind + shift;  // столько надо придержать, чтобы встать
+        if (nB.behind === 0) mix.late = Math.max(0, Math.min(MIX_DELAY_MAX, lead - shift));
+        if (behind >= 0 && behind <= MIX_DELAY_MAX) {
+            /* B впереди — придержать. Звук для этого уже прошёл через узел;
+             * подождать столько же, чтобы в замер не попал звук до перемотки. */
+            mixHoldBack(b, Math.round(behind * sr) / sr);
+            await ctxWait(ctx.currentTime + Math.max(0.05, behind));
+        } else if (Math.abs(shift) <= MIX_SLEW_BELOW) {
+            // B чуть отстал, придерживать нечего — подогнать связку: её скорость Web
+            // Audio держит до отсчёта. Не быстрее MIX_SLEW: 0,5 % — меньше девяти
+            // центов, на слух незаметно.
             const span = Math.max(0.3, Math.abs(shift) / MIX_SLEW);
             if (span + 0.05 > left()) break;
             const t0 = ctx.currentTime + 0.02;
@@ -753,6 +856,14 @@ async function mixDock(run) {
             run.src.playbackRate.setValueAtTime(1, t0 + span);
             await ctxWait(t0 + span + 0.02);
             run.zero -= shift;  // связка ушла вперёд на shift
+        } else {
+            // Отстал — перемоткой, с запасом вперёд: дальше хватит придержки.
+            if (seeks >= MIX_SEEKS_MAX || left() < mix.late + MIX_SETTLE + 1.4) break;
+            lead = mix.late + MIX_AHEAD;
+            seeks += 1;
+            before = delta;
+            seekB();
+            await ctxWait(ctx.currentTime + mix.late + MIX_SETTLE);
         }
         check(run);
     }
@@ -768,14 +879,16 @@ async function mixDock(run) {
     run.swapB = at;
     run.swapLength = swapLength;
     run.bridgeHeld = true;
-    run.bridgeGain.gain.cancelScheduledValues(0);
+    run.bridgeGain.gain.cancelScheduledValues(ctx.currentTime);
     run.bridgeGain.gain.setValueAtTime(bridgeLevel(), at);
     run.bridgeGain.gain.linearRampToValueAtTime(0, at + swapLength);
     nB.gain.gain.setValueAtTime(0, at);
-    nB.gain.gain.linearRampToValueAtTime(levelOf(stream.gain), at + swapLength);
+    const boostB = bridgeBoost(prep, at + swapLength - run.zero);
+    nB.gain.gain.linearRampToValueAtTime(levelOf(stream.gain, boostB), at + swapLength);
     await ctxWait(at + swapLength + 0.01);
     check(run);
     run.seeks = seeks;
+    run.behind = nB.behind;
     mixAdopt(run, docked, delta === null ? null : delta / sr);
 }
 
@@ -794,7 +907,10 @@ function mixAdopt(run, docked, delta) {
         else renderPlayer();
         return;
     }
-    if (typeof journal === "function") journal("mix:adopt", { docked, delta, case: prep.plan.case }, prep.to);
+    if (typeof journal === "function") journal("mix:adopt", { docked, delta, case: prep.plan.case,
+        late_ms: Math.round(mix.late * 1000), held_ms: Math.round((run.behind || 0) * 1000), seeks: run.seeks || 0,
+        misses: run.misses || 0, stale: run.stale || 0, trace: (run.trace || []).map(([ms]) => ms),
+        hidden: document.hidden }, prep.to);
     swapDeck(b);
     a.pause();
     a.removeAttribute("src");
@@ -805,6 +921,7 @@ function mixAdopt(run, docked, delta) {
     player.started = true;
     player.playingMode = player.queue[next] && player.queue[next].queued ? "manual" : player.queueMode;
     player.trackGain = stream.gain;
+    player.boost = boostAt(prep.to, mixHeardTime(b));
     player.fadeLevel = 1;
     player.mixAdopted = true;
     applyVolume();
@@ -815,12 +932,13 @@ function mixAdopt(run, docked, delta) {
     const ms = delta === null ? "?" : (delta * 1000).toFixed(2);
     mix.last = {
         case: prep.plan.case, docked, delta, lag: run.lag, trace: run.trace || [],
-        nudges: run.nudges || 0, seeks: run.seeks || 0,
+        seeks: run.seeks || 0, behind: run.behind || 0, late: mix.late, misses: run.misses || 0, stale: run.stale || 0,
     };
     /* Не встал — в журнал и как шёл: замеры (мс), перемотки, подгонки. Без
      * этого шесть неудач 23.11 пришлось разгадывать по одной цифре. */
     const how = docked ? "" : `; замеры ${(run.trace || []).slice(-5).map(([m]) => m).join(" ")};`
-        + ` перемоток ${run.seeks || 0}, подгонок ${run.nudges || 0}`;
+        + ` перемоток ${run.seeks || 0}, опоздание ${Math.round(mix.late * 1000)} мс,`
+        + ` не узнано ${run.misses || 0}, прежний звук ${run.stale || 0}`;
     playerEvent(docked ? "mix" : "mix-fail", `${prep.plan.case}, стык ${ms} мс${how}`);
     /* Что прозвучало — через несколько секунд, когда B отыграет один. */
     const rec = {
@@ -963,6 +1081,10 @@ onAudio("error", () => { if (mix.run) mixCancel(new MixError("ошибка ух�
  *                       тишина, перегруз; рядом — оценка службы (plan.quality);
  *   sound:silence     — тишина посреди играющего трека;
  *   sound:clip        — перегруз (пик у предела) за трек;
+ *   sound:level       — каким трек прозвучал: средний уровень за всё время игры,
+ *                       его поправка и подъём, со скачанной ли копии. Один и тот
+ *                       же трек на разных устройствах должен давать одно число:
+ *                       жалоба «один тихий, другой громкий» проверяется по нему;
  *   sound:bad         — человек отметил «звучит плохо» (меню «⋯», клавиша B):
  *                       последний переход или трек и громкость за 30 с;
  *   mix:skipped-after — «дальше» вскоре после перехода.
@@ -990,7 +1112,9 @@ const HEARD_CLICK = 12;         // дБ: верх на замене громче
 const HEARD_SILENCE = 0.25;     // с: тишина в переходе
 const MARK_RECENT_MS = 60000;   // «плохо» в течение минуты после перехода — о нём
 
-const meter = { node: null, waiting: [], chunks: [], silent: null, clip: null };
+const LEVEL_MIN = 20;           // с: играл меньше — уровень трека ещё ни о чём не говорит
+
+const meter = { node: null, waiting: [], chunks: [], silent: null, clip: null, level: null };
 
 /* Подключить звучащий узел к измерителю (сбоку: на звук это не влияет). */
 function meterHook(node) {
@@ -1225,6 +1349,7 @@ function meterWatch(chunk, sr) {
         if (clip.n >= CLIP_WINDOWS && typeof journal === "function") journal("sound:clip", { windows: clip.n, first_at: clip.at }, clip.path);
         meter.clip = null;
     }
+    levelCollect(playing ? track : null, chunk, sr);
     if (!playing) { meter.silent = null; return; }
     const t = a.currentTime;
     const edge = t < 2 || (Number.isFinite(a.duration) && a.duration - t < 2);
@@ -1256,6 +1381,28 @@ function meterWatch(chunk, sr) {
         }
         meter.silent = null;
     }
+}
+
+/* Средний уровень того, что прозвучало, — по треку (замер уже делён на
+ * ползунок). Пишется, когда трек сменился. Вход и выход затуханием не в счёт. */
+function levelCollect(track, chunk, sr) {
+    const was = meter.level;
+    if (was && was.generation !== player.generation) {
+        meter.level = null;
+        const seconds = was.n * was.win / sr;
+        if (seconds >= LEVEL_MIN && was.sum > 0 && typeof journal === "function") {
+            journal("sound:level", { db: meterRound(10 * Math.log10(was.sum / was.n)), gain: was.gain,
+                boost: meterRound(was.boost / was.chunks), s: Math.round(seconds), offline: was.offline }, was.path);
+        }
+    }
+    if (!track || player.fadeLevel < 1) return;
+    const now = meter.level || (meter.level = { generation: player.generation, path: track.path, win: chunk.win,
+        gain: player.trackGain, sum: 0, n: 0, boost: 0, chunks: 0,
+        offline: (player.audio.currentSrc || "").includes("sig=offline") });
+    for (let j = 0; j < chunk.p.length; j++) now.sum += chunk.p[j];
+    now.n += chunk.p.length;
+    now.boost += player.boost;
+    now.chunks += 1;
 }
 
 /* Пауза или перемотка, пока переход ещё меряется: громкость после этого — уже

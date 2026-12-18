@@ -40,7 +40,7 @@ It is not built to be a public SaaS or to work around YouTube's restrictions —
 * **Automatic metadata cleanup** — `Song (Official Video) [4K]` becomes a clean `Artist / Song`, while genuine variants like `(Live)` or `(Remix)` are preserved in the tags.
 * **Fades** — track changes can fade out and in over 3 or 6 seconds, or blend beat to beat «как диджей» (on an iPhone only where the page can set volume, iOS 26). The sleep timer was removed on 2026-11-15.
 * **DJ transitions** (laptop; iPhone where the page sets the volume) — with «Как диджей» chosen, the service mixes the end of one track into the start of the next, like a DJ: matched tempo where the tempos are close, the outgoing track fading over the incoming one's intro, or a quick cut when the singing starts at once. The mix is made ahead of time on the server (`scripts/render_transition.py`, needs the analysis packages) and the player switches to it and back sample for sample. Album neighbours, tracks from outside the library and short tracks keep the plain fade.
-* **Even loudness (ReplayGain)** — every track is measured with ffmpeg (EBU R 128) and tagged; the player applies ReplayGain so everything plays at the same level, and on an iPhone the gain is also written into the Opus stream header.
+* **Even loudness (ReplayGain)** — every track is measured with ffmpeg (EBU R 128) and tagged; the player applies ReplayGain so everything plays at the same level, and on an iPhone the gain is also written into the Opus stream header. Quiet passages — mostly intros — are additionally lifted by up to 6 dB while they play («Ровная громкость», a switch under «Настройки»): the server measures each track second by second once, the files stay untouched, and the loud parts sound exactly as before.
 * **Real album data** — album, track number, release date and every credited artist come from Deezer, and from MusicBrainz (with the Cover Art Archive) when Deezer does not know the track; only when both miss is a track filed as its own single.
 * **HD cover art** — iTunes Search API with a fallback to the YouTube thumbnail; a separate script (`fix_covers.py`) backfills missing artwork afterwards via iTunes → Deezer, and replaces a cover that is not a real JPEG or PNG (or re-encodes it when nothing is found).
 * **Content-based deduplication** — each track is hashed (SHA-256) and compared against what is already in the library, rather than matched on filename.
@@ -253,6 +253,7 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `POST` | `/api/tasks/retry-failed` | Queue every failed task again (also a button in the panel) |
 | `GET` | `/api/duplicates` | Tracks stored with a "looks like one you have" warning, each beside its twin |
 | `POST` | `/api/duplicates/resolve` | `{"task", "keep": "new"\|"existing"\|"both"}`: the other copy goes to `trash/`, playlists follow |
+| `GET` | `/api/levels` | How much to lift the quiet places of each track, second by second (`ETag`/304) |
 | `GET` | `/api/library/health` | Tracks without cover, album or ReplayGain, unreadable files, and the state of a running fix |
 | `POST` | `/api/library/health/fix` | `{"what": "covers"\|"loudness"}`: find missing covers or measure missing loudness in the background |
 | `GET` | `/` | Web interface |
@@ -465,7 +466,7 @@ local-Spotify/
 │   ├── duplicates.py, censor.py, censor_words.py                        # Duplicate copies; censored vs clean recordings
 │   ├── covers.py, thumbs.py, webcovers.py                               # Playlist covers, thumbnails, Deezer images
 │   ├── artist_photos.py, fix_covers.py                                  # Artist photos; offline backfill of missing covers
-│   ├── loudness.py, opusgain.py, analysis.py                            # ReplayGain, Opus gain, scheduled audio analysis
+│   ├── loudness.py, leveling.py, opusgain.py, analysis.py               # ReplayGain, lifting quiet places, Opus gain, scheduled audio analysis
 │   ├── playlists.py, shelves.py, moods.py                               # Playlists (.m3u), home-page shelves, mood mixes
 │   ├── weekly.py, releases.py, discography.py, stats.py                 # Weekly mix, new releases, whole discographies, listening stats
 │   ├── shuffle.py, deck.py, djorder.py, sonic.py, taste.py              # Shuffles: deck, DJ order, sound-based, track scoring
