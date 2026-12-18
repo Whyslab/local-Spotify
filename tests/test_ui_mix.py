@@ -841,7 +841,8 @@ def test_the_end_of_a_held_back_track_is_not_cut(opened):
     page.evaluate("() => { mix.prep = null; mixTick = () => {}; mixHoldBack(player.audio, 0.4); }")
     wait(page, "player.index === 1 && player.audio.currentTime > 0.3", timeout=15)
     assert page.evaluate("mix.nodes.get(player.audio).behind") == pytest.approx(0.4)
-    # Перемотал человек — время снова совпадает со звуком.
+    # Перемотал человек, когда хвост уже дозвучал, — время снова совпадает со звуком.
+    wait(page, "mix.ctx.currentTime > mix.nodes.get(player.audio).tail")
     page.evaluate("player.audio.currentTime = 5")
     wait(page, "mix.nodes.get(player.audio).behind === 0", timeout=5)
 
