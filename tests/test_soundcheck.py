@@ -69,6 +69,15 @@ def _junk(path: Path) -> Path:
     return path
 
 
+def _recoded(once: Path, path: Path) -> Path:
+    """Как служба до 24.09.2026: Opus с YouTube — в AAC."""
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(once), "-c:a", "aac", "-b:a", "400k", str(path)],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
 @pytest.fixture(scope="module")
 def sounds(tmp_path_factory):
     """Одна песня в разных видах."""
@@ -87,6 +96,7 @@ def sounds(tmp_path_factory):
         "cut": _write(_lowpass(whole, 15500), root / "cut.m4a"),
         "mono": _write(np.repeat(whole.mean(1, keepdims=True), 2, axis=1), root / "mono.m4a"),
         "double": _write(whole, root / "double.m4a", "-c:a", "aac", "-b:a", "400k"),
+        "twice": _recoded(_write(whole, root / "once.m4a"), root / "twice.m4a"),
         "muted": _write(muted, root / "muted.m4a"),
         "bright": _write(bright, root / "bright.m4a"),
         "painted": _write(painted, root / "painted.m4a"),
@@ -436,6 +446,14 @@ def test_a_rich_aac_of_ones_own_is_not_a_fault(track):
     track("double", source="")
     _steps()
     assert _state() == "ok"
+
+
+def test_our_own_old_recoding_is_known_without_a_link(track):
+    """До сентября 2026 ссылку в файл не писали: пережатое выдаёт стена Opus."""
+    track("twice", source="")
+    track.offers[GOOD] = "whole"
+    _steps()
+    assert track.asked == [GOOD] and _state() == "replaced"
 
 
 def test_the_twice_compressed_is_taken_again_from_its_own_video(track):

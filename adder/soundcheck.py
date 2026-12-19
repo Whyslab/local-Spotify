@@ -49,13 +49,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+VERSION = 2
 RATE = 48000
 FRAME = 4096
 CUT_DB = 30.0  # перепад 14,3–15,2 → 16,5–17,5 кГц; обычно 6, у 95 % меньше 21
 DULL_DB = -60.0  # 14,3–15,2 кГц против 1–8 кГц: верха нет совсем, перепад мерить не на чем
 MONO_DB = -42.0  # разница каналов против их суммы
 DOUBLE_KBPS = 270  # AAC с YouTube — до 130 (с Premium 256); больше — пережато из Opus
+# Opus кончается стеной на 20 кГц; AAC такого битрейта из настоящего мастера идёт
+# до 22. Замер 19.12.2026: у 24 файлов из 26, пережатых службой до 24.09, — от 36 до 64.
+WALL_DB = 20.0
 LONGEST = 15 * 60  # с: длиннее — сборник, его так не проверить
 
 SAME_CORR = 0.97
@@ -187,6 +190,8 @@ def measure(path: Path) -> dict:
         "air": (16500, 17500),
         "near": (12000, 15000),
         "far": (16200, 19500),
+        "under": (19200, 19900),
+        "over": (20600, 21500),
     }
     found: dict[str, list] = {name: [] for name in names}
     samples, middle, sides = 0, 0.0, 0.0
@@ -212,6 +217,7 @@ def measure(path: Path) -> dict:
     loud = power["all"] >= np.percentile(power["all"], 50)
     result["edge"] = round(float(np.median(level("high", loud) - level("air", loud))), 1)
     result["top"] = round(float(np.median(level("high", loud) - level("body", loud))), 1)
+    result["wall"] = round(float(np.median(level("under", loud) - level("over", loud))), 1)
     tiny = 1e-14 * samples
     result["side"] = round(10 * float(np.log10((sides + tiny) / (middle + tiny))), 1)
     busy = power["body"] > np.percentile(power["body"], 40)
@@ -476,8 +482,11 @@ def _check(row: dict) -> dict:
         return _row(path) or {}
     from_youtube = bool(repair._video_id(row.get("source") or ""))
     bad = problems(found)
-    if not from_youtube and "double" in bad:
-        bad.remove("double")  # свой AAC 320 — не пережатый Opus
+    # Без ссылки в файле — свой или скачан службой до 24.09.2026 (её не
+    # писали) и пережат ею же: такой выдаёт стена Opus.
+    twice = "double" in bad and found["wall"] >= WALL_DB
+    if not from_youtube and "double" in bad and not twice:
+        bad.remove("double")
     fields = {
         **base,
         "problems": json.dumps(bad),
@@ -506,7 +515,7 @@ def _check(row: dict) -> dict:
     elif not bad:
         state = "ok"
     else:
-        if not from_youtube or not path.lower().endswith(".m4a"):
+        if not (from_youtube or twice) or not path.lower().endswith(".m4a"):
             state = "own"
         else:
             wanted = was == "swapping" or (row.get("added") or 0) >= _since()
