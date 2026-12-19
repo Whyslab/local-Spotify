@@ -2377,6 +2377,26 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .switch:checked { background: #30d158; box-shadow: none; }
 .switch:checked::after { transform: translateX(20px); }
 .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Список в строке настроек. Окошко выбора — родное (колесо на айфоне), своя
+   только кнопка; 16 px — меньше айфон при нажатии увеличивает страницу. */
+.switch-row select {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: none;
+    width: auto;
+    min-height: 44px;
+    padding: 0 34px 0 14px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--fill-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aaa' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 12px center / 14px no-repeat;
+    color: var(--text);
+    font: inherit;
+    font-size: 16px;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.switch-row select option { background: #1c1c1e; color: #fff; }
+.switch-row select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Поля внутри карточки — светлее самой карточки: одинакового цвета поле
    сливалось с ней, и было непонятно, куда вводить ссылку или название. */
@@ -3618,6 +3638,14 @@ kbd {
 .service-duplicates .ghost { flex: none; }
 #uncensoredCard { margin-top: 12px; }
 #uncensoredCard .repair-card { margin: 0; }
+.sound-checks { margin-top: 12px; }
+.sound-checks h3 { margin: 16px 0 4px; font-size: 14px; font-weight: 600; }
+.sound-checks ul { margin: 0; padding: 0; list-style: none; }
+.sound-checks li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; content-visibility: auto; contain-intrinsic-size: auto 56px; }
+.sound-checks li + li { border-top: 1px solid var(--line, rgba(255, 255, 255, 0.12)); }
+.sound-checks li > div { min-width: 0; overflow-wrap: anywhere; }
+.sound-checks small { display: block; color: var(--text-3); font-size: 13px; }
+.sound-checks .ghost { flex: none; min-height: 44px; }
 
 /* ================= Шапка в цвет своей обложки и тонкая шапка (17.12.2026) ================= */
 

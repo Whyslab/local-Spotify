@@ -478,7 +478,7 @@ function switchView(id) {
     for (const section of document.querySelectorAll(".view")) {
         section.hidden = section.id !== id;
     }
-    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); }
+    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks(); }
     /* Поиск по всей фонотеке — при входе в раздел, а не на каждом опросе. */
     if (id === "viewAdd") libraryDuplicates();
     /* Вкладки и пункты левой панели подсвечивает views.js (syncNav): у

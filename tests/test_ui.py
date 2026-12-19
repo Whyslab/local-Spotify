@@ -304,7 +304,11 @@ def test_replaygain_turns_a_loud_track_down_but_not_the_slider(page):
     page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0")
     assert page.evaluate("player.audio.error") is None
 
-    volume = page.evaluate("player.audio.volume")
+    # Through the audio graph (headphone correction, eq.js) its gain node does it.
+    volume = page.evaluate(
+        "mix.nodes.has(player.audio) ? mix.nodes.get(player.audio).gain.gain.value"
+        " : player.audio.volume"
+    )
     slider = page.evaluate("document.getElementById('playerVolumeRange').value")
 
     assert volume == pytest.approx(10 ** (-6 / 20), abs=0.01)  # -6 dB
@@ -2614,6 +2618,63 @@ def test_whole_library_download_and_resume(page):
     assert set(page.evaluate("[...offline.paths]")) == ALL_PATHS
     assert len(streams) == 1 and "Quiet.m4a" in streams[0]
     page.evaluate("removeAllDownloads()")
+
+
+def test_sound_check_says_what_is_bad_and_returns_the_old_version(page):
+    """Список «Проверка звука»: счёт строкой, подробности по кнопке, откат —
+    тем же путём, что у замены в «⋯»."""
+    posted = []
+    state = {
+        "checked": 2,
+        "total": 3,
+        "bad": [
+            {"path": "Evil/Singles/evil.m4a", "title": XSS_TITLE, "artist": "Evil",
+             "state": "none", "problems": ["срезан верх", "сжат дважды"], "next_at": 1800000000},
+            {"path": LOUD_PATH, "title": "Loud", "artist": "Loud Band",
+             "state": "old", "problems": ["моно вместо стерео"], "next_at": 0},
+        ],
+        "fixed": [
+            {"path": QUIET_PATH, "title": "Quiet", "artist": "Quiet", "state": "replaced",
+             "was": ["срезан верх"], "at": 1},
+        ],
+    }  # fmt: skip
+
+    def sound(route):
+        url = route.request.url
+        if route.request.method == "POST":
+            posted.append((url.split("/api/")[1], route.request.post_data_json["path"]))
+            if url.endswith("/undo"):
+                state["fixed"] = []
+            else:
+                state["bad"][1]["state"] = "search"
+        body = {"queued": 1} if route.request.method == "POST" else state
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/sound**", sound)
+    page.route("**/api/repairs/undo", sound)
+    page.evaluate("switchView('viewService')")
+    line = page.locator("#serviceSound")
+    page.wait_for_function("!document.getElementById('serviceSound').hidden")
+    assert line.locator("span").text_content() == (
+        "Звук испорчен у источника: 2 трека. Заменено той же записью получше: 1. Проверено 2 из 3."
+    )
+    line.get_by_role("button", name="Показать").click()
+    rows = [t.strip() for t in page.locator("#soundChecks li").all_text_contents()]
+    assert rows[0].startswith("Quiet — Quietбыло: срезан верх")
+    assert XSS_TITLE in rows[1] and "срезан верх, сжат дважды · лучше не нашлось" in rows[1]
+    assert "15 января" in rows[1] and "замену ещё не искал" in rows[2]
+    assert page.evaluate("window.pwned") is None
+    page.get_by_role("button", name="Поискать замену").click()
+    page.wait_for_function(
+        "document.getElementById('soundChecks').textContent.includes('ищу ту же запись')"
+    )
+    page.locator("#soundChecks").get_by_role("button", name="Вернуть").click()
+    page.wait_for_function(
+        "!document.getElementById('soundChecks').textContent.includes('Заменено')"
+    )
+    assert posted == [("sound/search", ""), ("repairs/undo", QUIET_PATH)]
+    line.get_by_role("button", name="Свернуть").click()
+    assert page.locator("#soundChecks").is_hidden()
 
 
 def test_blind_comparison_card_plays_both_sides_and_records_a_choice(page):

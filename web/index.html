@@ -415,6 +415,17 @@
           </span>
           <input id="quietLiftSwitch" class="switch" type="checkbox" role="switch" onchange="setQuietLift(this.checked)">
         </label>
+        <label id="headphoneEqRow" class="switch-row" hidden>
+          <span>
+            <b>Поправка под наушники</b>
+            <small>Выравнивает звук именно этих наушников. Слушаешь через динамики или другие — выключи. У каждого устройства выбор свой.</small>
+          </span>
+          <select id="headphoneEq" onchange="setHeadphoneEq(this.value)">
+            <option value="off">Выключена</option>
+            <option value="g435">G435</option>
+            <option value="airpods5">AirPods 5</option>
+          </select>
+        </label>
         <button class="ghost keys-open" type="button" onclick="showHotkeys()">Горячие клавиши <kbd>?</kbd></button>
       </div>
 
@@ -474,6 +485,12 @@
           <button class="ghost" type="button" aria-expanded="false" aria-controls="uncensoredCard" onclick="toggleUncensored()">Послушать</button>
         </div>
         <div id="uncensoredCard" hidden></div>
+        <!-- Проверка звука: что испорчено и что служба заменила сама (web/repair.js). -->
+        <div id="serviceSound" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" aria-expanded="false" aria-controls="soundChecks" onclick="toggleSoundChecks()">Показать</button>
+        </div>
+        <div id="soundChecks" class="sound-checks" hidden></div>
         <div id="serviceDuplicates" class="service-duplicates" hidden>
           <span></span>
           <button class="ghost" type="button" onclick="openLibraryDuplicates()">Посмотреть</button>
@@ -788,6 +805,7 @@
 <script src="/static/journal.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/player.js"></script>
+<script src="/static/eq.js"></script>
 <script src="/static/mix.js"></script>
 <script src="/static/offline.js"></script>
 <script src="/static/look.js"></script>

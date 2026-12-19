@@ -62,6 +62,7 @@ const mix = {
     ctx: null,
     ready: null,       // Promise<boolean>: слух (mix-tap.js) загружен
     silent: null,      // общий узел-заглушка, через который слух тянет звук
+    out: null,         // общий выход: всё звучащее идёт сюда, дальше — поправка под наушники (eq.js)
     nodes: new WeakMap(),  // <audio> → {source, delay, gain, tap, held}
     late: 0,           // с: на сколько звук в графе опаздывает за перемоткой (см. MIX_AHEAD)
     prep: null,        // связка для текущей пары: {from, to, status, plan, buffer, ref}
@@ -79,10 +80,17 @@ function mixEnabled() {
         && typeof AudioContext === "function" && typeof AudioWorkletNode === "function");
 }
 
+/* Граф нужен переходам «как диджей» и поправке под наушники (eq.js). */
+function graphEnabled() {
+    const correction = typeof eqActive === "function" && eqActive();
+    return Boolean((player.djMode || correction) && player.volumeAdjustable
+        && typeof AudioContext === "function" && typeof AudioWorkletNode === "function");
+}
+
 /* Контекст создаётся только из действий человека (кнопка, включение трека):
  * без этого браузер его не запустит. */
 function mixContext() {
-    if (!mixEnabled()) return null;
+    if (!graphEnabled()) return null;
     if (!mix.ctx) {
         try {
             mix.ctx = new AudioContext({ latencyHint: "playback" });
@@ -96,6 +104,9 @@ function mixContext() {
         mix.silent = mix.ctx.createGain();
         mix.silent.gain.value = 0;
         mix.silent.connect(mix.ctx.destination);
+        mix.out = mix.ctx.createGain();
+        if (typeof eqApply === "function") eqApply(mix.ctx, mix.out);
+        else mix.out.connect(mix.ctx.destination);
         mix.ctx.addEventListener("statechange", mixStateChanged);
         mix.ready.then((ok) => { if (ok) meterStart(); });
     }
@@ -114,15 +125,20 @@ const MIX_CUT_RESUME_MS = 15 * 60 * 1000;  // дольше — не включа
 
 function mixStateChanged() {
     const state = mix.ctx.state;
-    if (state === "running") { mixAfterCut(); return; }
+    if (state === "running") { mixLateAttach(); mixAfterCut(); return; }
     if (state === "closed" || !mix.nodes.has(player.audio) || audioPaused()) return;
     mix.ctx.resume().catch(() => {});
+    mixWatchCut("звук Web Audio остановлен: " + state);
+}
+
+/* Контекст стоит, а элемент играет — в тишину. Ждём MIX_CUT_GRACE_MS. */
+function mixWatchCut(why) {
     const el = player.audio;
     /* Второй сигнал того же обрыва (interrupted → suspended) точку не
      * сдвигает: звук пропал при первом (рецензия 13.12.2026). */
     const prev = mix.cut;
-    if (prev && prev.el === el && prev.generation === player.generation) return;
-    playerEvent("mix-fail", "звук Web Audio остановлен: " + state);
+    if (prev && !prev.held && prev.el === el && prev.generation === player.generation) return;
+    if (why) playerEvent("mix-fail", why);
     const cut = { el, at: el.currentTime, generation: player.generation, when: Date.now(),
         held: false, pausing: false };
     mix.cut = cut;
@@ -146,6 +162,7 @@ function mixStateChanged() {
         el.pause();
         if (Number.isFinite(cut.at)) el.currentTime = cut.at;
         cut.held = true;
+        if (cut.forgotten) mix.cut = null;
         renderPlayer();
     }, MIX_CUT_GRACE_MS);
 }
@@ -165,7 +182,10 @@ function mixAfterCut() {
 /* Человек сам взялся за плеер (или за страницу), музыку забрало другое
  * устройство — его решение главнее: прерванное само не включать. */
 function mixForgetCut() {
-    mix.cut = null;
+    /* Сторож ещё ждёт, поднимется ли звук: пусть ждёт — иначе одно касание
+     * страницы, и трек идёт в тишину. Не нужно только включать само. */
+    if (mix.cut && !mix.cut.held) mix.cut.forgotten = true;
+    else mix.cut = null;
 }
 for (const name of ["pointerdown", "keydown"]) document.addEventListener(name, mixForgetCut, true);
 
@@ -180,7 +200,7 @@ function mixAttach(el) {
         const gain = ctx.createGain();
         const delay = ctx.createDelay(MIX_DELAY_MAX + 0.1);
         delay.delayTime.value = 0;
-        source.connect(delay).connect(gain).connect(ctx.destination);
+        source.connect(delay).connect(gain).connect(mix.out);
         meterHook(gain);
         mix.nodes.set(el, { source, delay, held: false, gain, tap: null, behind: 0, tail: 0 });
         /* Придержка нужна, только пока трек играет подряд: перемотка и новый
@@ -223,6 +243,28 @@ function mixOpenSpare() {
     spare.load();
 }
 document.addEventListener("click", mixOpenSpare, true);
+
+/* Первый трек после открытия страницы: контекст ещё просыпался, и элемент
+ * заиграл мимо графа — без поправки под наушники. Проснулся — подключить. */
+function mixLateAttach() {
+    if (!graphEnabled() || mix.nodes.has(player.audio) || player.audio.paused) return;
+    mixAttachPlaying();
+}
+
+/* Сменили поправку под наушники (eq.js). Выключили, а граф уже есть, — он
+ * остаётся: подключённый элемент иначе не звучит. */
+function mixEqChanged() {
+    if (mix.ctx) eqApply(mix.ctx, mix.out);
+    if (eqActive() && !player.audio.paused) mixAttachPlaying();
+}
+
+/* Подключить то, что уже звучит: из тишины вверх, а не скачком. */
+function mixAttachPlaying() {
+    const known = mix.nodes.has(player.audio);
+    if (!mixAttach(player.audio)) return;
+    if (!known) mix.nodes.get(player.audio).gain.gain.setValueAtTime(0, mix.ctx.currentTime);
+    applyVolume(!known);
+}
 
 /* Включили «как диджей» кнопкой: подключить то, что играет сейчас. */
 function mixEnable() {
@@ -679,7 +721,7 @@ async function mixStart(prep) {
         const gain = ctx.createGain();
         gain.gain.value = 0;
         const lift = ctx.createGain();
-        src.connect(lift).connect(gain).connect(ctx.destination);
+        src.connect(lift).connect(gain).connect(mix.out);
         await new Promise(r => setTimeout(r, 0));  // часы контекста внутри одной задачи стоят
         check(run);
         const chosen = performance.now();
@@ -1055,6 +1097,8 @@ onAudio("pause", () => {
     else if (cut) mix.cut = null;
 });
 onAudio("seeking", () => {
+    // Перемотали, пока звука нет: встать — туда, куда перемотали.
+    if (mix.cut && !mix.cut.held && mix.cut.el === player.audio) mix.cut.at = player.audio.currentTime;
     mixTouchLast();
     mix.seekedIn = player.generation;  // перемотал сам — «окно прошло» не отказ
     const run = mix.run;
@@ -1064,9 +1108,14 @@ onAudio("seeking", () => {
     mixCancel(null, false);
     if (resume) player.audio.play().catch(() => renderPlayer());
 });
-// Подключённый элемент звучит только через контекст: включили — поднять его.
+/* Подключённый элемент звучит только через контекст: включили — поднять его.
+ * Прервали звук на паузе (звонок, другое приложение), «играть» нажали на экране
+ * блокировки, а контекст не поднялся — трек шёл бы в тишину до конца: сторож
+ * тот же, что у обрыва посреди трека. */
 onAudio("play", () => {
-    if (mix.ctx && mix.ctx.state !== "running" && mix.nodes.has(player.audio)) mix.ctx.resume().catch(() => {});
+    if (!mix.ctx || mix.ctx.state === "running" || !mix.nodes.has(player.audio)) return;
+    mix.ctx.resume().catch(() => {});
+    mixWatchCut("");
 });
 onAudio("error", () => { if (mix.run) mixCancel(new MixError("ошибка уходящего трека")); });
 
@@ -1075,7 +1124,8 @@ onAudio("error", () => { if (mix.run) mixCancel(new MixError("ошибка ух�
  * Механику перехода журнал видел и раньше (встал ли стык, на сколько мс), а
  * как он прозвучал — нет: «стык 0,3 мс» и «каша, провал» вполне совместимы.
  * Измеритель (sound-meter в mix-tap.js) слушает сумму всего, что звучит, —
- * то же, что уходит в динамик, — и плеер пишет в журнал:
+ * то же, что уходит в динамик, но до поправки под наушники (eq.js: числа
+ * тогда одни и те же с поправкой и без), — и плеер пишет в журнал:
  *   mix:heard         — каждый переход: провал и всплеск громкости, скачок
  *                       на замене связки треком B, щелчки на обеих заменах,
  *                       тишина, перегруз; рядом — оценка службы (plan.quality);
@@ -1089,7 +1139,7 @@ onAudio("error", () => { if (mix.run) mixCancel(new MixError("ошибка ух�
  *                       последний переход или трек и громкость за 30 с;
  *   mix:skipped-after — «дальше» вскоре после перехода.
  * Читать: scripts/sound_report.py. Только там, где есть граф Web Audio
- * (включён «как диджей»): без него плеер звук не трогает и не слышит.
+ * (включены «как диджей» или поправка): без него плеер звук не трогает и не слышит.
  * Громкость здесь — дБ полной шкалы без взвешивания K (служба меряет LUFS),
  * поэтому сравниваются разности — провал, скачок, — а не сами уровни.
  * Измеритель стоит после ползунка, поэтому замеры делятся на его уровень:
@@ -1392,7 +1442,8 @@ function levelCollect(track, chunk, sr) {
         const seconds = was.n * was.win / sr;
         if (seconds >= LEVEL_MIN && was.sum > 0 && typeof journal === "function") {
             journal("sound:level", { db: meterRound(10 * Math.log10(was.sum / was.n)), gain: was.gain,
-                boost: meterRound(was.boost / was.chunks), s: Math.round(seconds), offline: was.offline }, was.path);
+                boost: meterRound(was.boost / was.chunks), s: Math.round(seconds), offline: was.offline,
+                eq: typeof eq === "object" ? eq.choice : "off" }, was.path);
         }
     }
     if (!track || player.fadeLevel < 1) return;

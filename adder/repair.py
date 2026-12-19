@@ -65,6 +65,7 @@ VERSIONS = ".версии"  # в BACKUP_DIR: снятые звуки трека,
 KIND_NAMES = {"studio": "студийная", "clip": "официальный клип", "upload": "чужая загрузка"}
 
 _LOCK = threading.RLock()
+_DOWNLOAD_LOCK = threading.Lock()  # «Клипы» и проверка звука качают по одному
 _downloads: deque[float] = deque()
 _last_download = 0.0
 _thread: threading.Thread | None = None
@@ -246,7 +247,19 @@ def _wait_for_turn() -> None:
     raise runtime.ShutdownRequested()
 
 
+def note_ban() -> None:
+    """YouTube ограничил: служба ждёт минуту, фоновые поиски — час."""
+    global _banned_until
+    runtime.pause_youtube(config.RATE_LIMIT_BACKOFF)
+    _banned_until = time.monotonic() + RETRY_SECONDS
+
+
 def _download(found, into: Path) -> Path:
+    with _DOWNLOAD_LOCK:
+        return _download_one(found, into)
+
+
+def _download_one(found, into: Path) -> Path:
     global _last_download
     from . import ingest
 
@@ -565,9 +578,7 @@ def examine(path: str) -> dict:
             from . import ingest
 
             if ingest.classify_exception(exc) == "rate_limited":
-                global _banned_until
-                runtime.pause_youtube(config.RATE_LIMIT_BACKOFF)
-                _banned_until = time.monotonic() + RETRY_SECONDS
+                note_ban()
                 raise Retry("YouTube ограничил скачивания") from exc
             failed.append({**info, "error": str(exc)[-200:]})
             continue
@@ -952,12 +963,13 @@ def _close_swap(swap: int) -> None:
         db.db_exec("UPDATE repair_swaps SET state = 'done' WHERE id = ?", (swap,))
 
 
-def finish_swaps() -> None:
-    """При запуске: обмены, прерванные остановкой службы, — довести или забыть,
-    брошенные рабочие папки — убрать."""
+def finish_swap(path: str) -> None:
+    """Прерванный обмен этого трека — довести или забыть."""
     from . import library
 
-    for row in db.db_query("SELECT * FROM repair_swaps WHERE state = 'begun' ORDER BY id"):
+    for row in db.db_query(
+        "SELECT * FROM repair_swaps WHERE state = 'begun' AND path = ? ORDER BY id", (path,)
+    ):
         try:
             target = library.library_track(row["path"])
         except Exception:  # noqa: BLE001 — путь уже не в фонотеке
@@ -975,6 +987,13 @@ def finish_swaps() -> None:
             _close_swap(row["id"])
         else:
             db.db_exec("DELETE FROM repair_swaps WHERE id = ?", (row["id"],))
+
+
+def finish_swaps() -> None:
+    """При запуске: обмены, прерванные остановкой службы, — довести или забыть,
+    брошенные рабочие папки — убрать."""
+    for row in db.db_query("SELECT path FROM repair_swaps WHERE state = 'begun' ORDER BY id"):
+        finish_swap(row["path"])
     for stale in DIR.glob("clean-*"):
         shutil.rmtree(stale, ignore_errors=True)
 

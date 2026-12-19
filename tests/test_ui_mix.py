@@ -942,6 +942,43 @@ def test_sound_cut_off_by_the_system_waits_where_it_stopped(opened):
     assert page.evaluate("player.audio.currentTime") < cut + 3
 
 
+def test_play_into_a_context_that_does_not_wake_stops_instead_of_going_silent(opened):
+    """Звук прервали на паузе, «играть» нажали на экране блокировки, а resume()
+    не вышел: сигнала statechange нет, и трек шёл в тишину до конца."""
+    page, _, events = opened
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    page.evaluate(
+        """async () => {
+            player.audio.pause();
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            await mix.ctx.suspend();
+            mix.ctx.resume = () => Promise.resolve();
+            window.__from = player.audio.currentTime;
+            await player.audio.play();
+        }"""
+    )
+    wait(page, "player.audio.paused", timeout=6)
+    assert page.evaluate("player.audio.currentTime - window.__from") < 0.3
+    # Касание страницы сторожа не снимает, а перемотка сдвигает точку.
+    page.evaluate(
+        """async () => {
+            await player.audio.play();
+            document.dispatchEvent(new PointerEvent('pointerdown'));
+            player.audio.currentTime = 7;
+        }"""
+    )
+    wait(page, "player.audio.paused", timeout=6)
+    assert abs(page.evaluate("player.audio.currentTime") - 7) < 0.2
+    assert page.evaluate("mix.cut") is None  # само уже не включится
+    page.evaluate("player.audio.play()")
+    page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+    wait(page, "!player.audio.paused && mix.ctx.state === 'running'", timeout=6)
+
+
 def test_a_short_cut_off_that_comes_back_does_not_pause(opened):
     page, _, _ = opened
     page.evaluate(START_DJ)
@@ -1026,10 +1063,19 @@ def test_a_second_signal_of_the_same_cut_off_keeps_the_spot(opened):
         }"""
     )
     page.wait_for_timeout(500)
-    # Тишина шла дальше (элемент играет), и пришёл второй сигнал.
-    page.evaluate("player.audio.currentTime += 5; mix.ctx.dispatchEvent(new Event('statechange'))")
+    # Тишина шла дальше (у айфона элемент играет; Chromium стоит, поэтому — так),
+    # и пришёл второй сигнал.
+    page.evaluate(
+        """() => {
+            const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+            Object.defineProperty(player.audio, 'currentTime', { configurable: true,
+                get() { return real.get.call(this) + 5; }, set(v) { window.__put = v; } });
+            mix.ctx.dispatchEvent(new Event('statechange'));
+        }"""
+    )
     wait(page, "player.audio.paused", timeout=6)
-    assert abs(page.evaluate("player.audio.currentTime - window.__cutAt")) < 0.6
+    assert abs(page.evaluate("window.__put - window.__cutAt")) < 0.6
+    page.evaluate("delete player.audio.currentTime")
     page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
 
 
@@ -1320,6 +1366,259 @@ def test_a_click_prepares_the_spare_element_for_ios(server, browser):
         page.locator("#playerMore").click()  # второе нажатие — уже готов
         assert len([x for x in page.evaluate("window.__loads") if x["spare"]]) == 1
         assert page.evaluate("!player.audio.paused")
+        assert errors == []
+    finally:
+        context.close()
+
+
+# ---------------- Поправка под наушники (19.12.2026) ----------------
+
+IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15"
+
+
+def _expected_db(profile: dict, freqs) -> np.ndarray:
+    """Кривая профиля по формулам Audio EQ Cookbook — без браузера."""
+    w = 2 * np.pi * np.asarray(freqs) / SR
+    z = np.exp(-1j * w)
+    total = np.zeros(len(w))
+    for kind, freq, gain, *q in profile["filters"]:
+        a = 10 ** (gain / 40)
+        w0 = 2 * np.pi * freq / SR
+        c, alpha = np.cos(w0), np.sin(w0) / (2 * (q[0] if q else np.sqrt(0.5)))
+        if kind == "peaking":
+            b = (1 + alpha * a, -2 * c, 1 - alpha * a)
+            d = (1 + alpha / a, -2 * c, 1 - alpha / a)
+        else:
+            s = 1 if kind == "lowshelf" else -1
+            r = 2 * np.sqrt(a) * alpha
+            b = (
+                a * ((a + 1) - s * (a - 1) * c + r),
+                s * 2 * a * ((a - 1) - s * (a + 1) * c),
+                a * ((a + 1) - s * (a - 1) * c - r),
+            )
+            d = (
+                (a + 1) + s * (a - 1) * c + r,
+                s * -2 * ((a - 1) + s * (a + 1) * c),
+                (a + 1) + s * (a - 1) * c - r,
+            )
+        top = b[0] + b[1] * z + b[2] * z**2
+        low = d[0] + d[1] * z + d[2] * z**2
+        total += 20 * np.log10(np.abs(top / low))
+    return total
+
+
+EQ_RENDER = """async ({ choice, samples }) => {
+    const ctx = new OfflineAudioContext(1, samples.length, 48000);
+    const buffer = ctx.createBuffer(1, samples.length, 48000);
+    buffer.getChannelData(0).set(samples);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(eqBranch(ctx, choice).gain);
+    src.start();
+    return Array.from((await ctx.startRendering()).getChannelData(0));
+}"""
+
+
+def _through_eq(page, choice, samples) -> np.ndarray:
+    return np.array(
+        page.evaluate(EQ_RENDER, {"choice": choice, "samples": [float(x) for x in samples]})
+    )
+
+
+@pytest.mark.parametrize("choice", ["g435", "airpods5"])
+def test_the_headphone_curve_is_the_one_measured(opened, choice):
+    """Звук на выходе ветки = кривая профиля, посчитанная отдельно от браузера."""
+    page, _, _ = opened
+    impulse = np.zeros(32768)
+    impulse[0] = 0.5
+    out = np.abs(np.fft.rfft(_through_eq(page, choice, impulse))) / 0.5
+    freqs = np.geomspace(25, 18000, 60)
+    heard = 20 * np.log10(np.interp(freqs, np.arange(len(out)) * SR / 32768, out))
+    expected = _expected_db(page.evaluate(f"EQ_PROFILES['{choice}']"), freqs)
+    assert np.ptp(expected) > 2  # кривая не ровная: сравнивать есть что
+    assert np.max(np.abs(heard - expected)) < 0.15
+
+
+def test_the_headphone_curve_never_clips_and_leaves_quiet_sound_alone(opened):
+    page, _, _ = opened
+    t = np.arange(24000) / SR
+    tone = np.sin(2 * np.pi * 3996 * t)  # ровно в отсчёте спектра: иначе растекается
+    # Подъём G435 на 4 кГц с полной шкалы ушёл бы за предел — пик прижат.
+    raised = 10 ** (_expected_db(page.evaluate("EQ_PROFILES.g435"), [3996])[0] / 20)
+    assert 1.6 * raised > 0.9
+    loud = _through_eq(page, "g435", 1.6 * tone)[4800:]
+    assert 0.9 < np.max(np.abs(loud)) <= 1.0
+    # Ниже порога — чистая синусоида: искажений нет.
+    quiet = _through_eq(page, "g435", 0.5 * tone)[4800 : 4800 + 12000]
+    spectrum = np.abs(np.fft.rfft(quiet * np.hanning(12000)))
+    main = int(np.argmax(spectrum))
+    spectrum[main - 4 : main + 5] = 0
+    assert np.max(spectrum) < 12000 / 4 * 1e-4
+
+
+def test_flicking_through_the_choices_never_jumps_up(opened):
+    """Список листают стрелками: третья ветка приходит, пока вторая ещё нарастает."""
+    page, _, _ = opened
+    peak = page.evaluate(
+        """async () => {
+            for (const name of ["a", "b", "c"]) EQ_PROFILES[name] = { filters: [] };
+            const ctx = new OfflineAudioContext(1, 24000, 48000);
+            const src = ctx.createConstantSource();
+            src.offset.value = 0.5;
+            const out = ctx.createGain();
+            src.connect(out);
+            src.start();
+            const was = { ...eq };
+            eq.branch = null;
+            eq.since = 0;
+            eq.choice = "a";
+            eqApply(ctx, out);
+            for (const [at, name] of [[0.1, "b"], [0.11, "c"]]) {
+                ctx.suspend(at).then(() => { eq.choice = name; eqApply(ctx, out); ctx.resume(); });
+            }
+            const done = await ctx.startRendering();
+            Object.assign(eq, was);
+            const x = Array.from(done.getChannelData(0));
+            return [Math.max(...x), Math.min(...x.slice(480)), x[23000]];
+        }"""
+    )
+    # Вверх — никогда; вниз в этом месте можно на пару дБ, на сотые доли секунды.
+    assert peak[0] < 0.505 and peak[1] > 0.38 and abs(peak[2] - 0.5) < 1e-3, peak
+
+
+def test_silence_stays_on_an_element_outside_the_graph(opened):
+    """«Без звука» в графе держит узел, а свежий элемент мог в граф не попасть."""
+    page, _, _ = opened
+    assert page.evaluate(
+        """() => {
+            player.muted = true;
+            const el = freshDeck(player.audio);
+            el.muted = false;
+            applyVolume();
+            return [mix.nodes.has(el), player.audio === el, el.muted];
+        }"""
+    ) == [False, True, True]
+
+
+def test_headphones_are_chosen_per_device_and_remembered(opened):
+    page, _, _ = opened
+    assert page.evaluate("eqDefault('X11; Linux x86_64 Firefox')") == "g435"
+    assert page.evaluate(f"eqDefault('{IPHONE_UA}')") == "airpods5"
+    assert page.evaluate("eqDefault('Linux; Android 16')") == "off"
+    page.evaluate("setHeadphoneEq('off')")
+    assert page.evaluate("[localStorage.getItem('headphoneEq'), eqChoice()]") == ["off", "off"]
+    page.evaluate("localStorage.setItem('headphoneEq', 'toString')")  # мусор — как не выбрано
+    assert page.evaluate("eqChoice()") == page.evaluate("eqDefault()")
+
+
+def test_headphones_work_without_the_dj_mode_and_switch_on_the_fly(server, browser):
+    context, page, errors, _, _ = _open(server, browser)
+    try:
+        assert page.evaluate("player.djMode") is False
+        assert page.evaluate("document.getElementById('headphoneEqRow').hidden") is False
+        assert page.evaluate("document.getElementById('headphoneEq').value") == "g435"
+        page.evaluate(START_DJ.replace("setFade('dj')", "setFade(0)"))
+        assert page.evaluate("player.djMode") is False
+        wait(page, "mix.nodes.has(player.audio) && player.audio.currentTime > 1")
+        # Что слышно: спектр после ветки. Розовый шум одинаков, меняется кривая.
+        page.evaluate(
+            """() => { window.__ear = mix.ctx.createAnalyser(); __ear.fftSize = 32768;
+                __ear.smoothingTimeConstant = 0; }"""
+        )
+        at_3k = """async () => {
+            const last = eq.branch.nodes[eq.branch.nodes.length - 1];
+            last.connect(__ear);
+            // Один спектр шума гуляет на децибел: складываем десять.
+            const d = new Float32Array(__ear.frequencyBinCount);
+            const k = 32768 / mix.ctx.sampleRate;
+            const sum = (a, b) => d.slice(Math.round(a * k), Math.round(b * k))
+                .reduce((x, y) => x + Math.pow(10, y / 10), 0) / (b - a);
+            let high = 0, low = 0;
+            for (let i = 0; i < 10; i++) {
+                await new Promise(r => setTimeout(r, 700));
+                __ear.getFloatFrequencyData(d);
+                high += sum(2700, 3300);
+                low += sum(900, 1200);
+            }
+            last.disconnect(__ear);
+            return 10 * Math.log10(high / low);
+        }"""
+        on = page.evaluate(at_3k)
+        page.evaluate("setHeadphoneEq('off')")
+        page.wait_for_timeout(400)
+        off = page.evaluate(at_3k)
+        curves = page.evaluate("EQ_PROFILES")
+
+        def difference(choice):  # насколько кривая меняет 3 кГц против 1 кГц
+            power = [
+                np.mean(10 ** (_expected_db(curves[choice], np.linspace(*band, 50)) / 10))
+                for band in ((2700, 3300), (900, 1200))
+            ]
+            return 10 * np.log10(power[0] / power[1])
+
+        assert difference("g435") < -2 and difference("airpods5") > 1
+        assert on - off == pytest.approx(difference("g435"), abs=0.8)
+        page.evaluate("setHeadphoneEq('airpods5')")
+        page.wait_for_timeout(400)
+        assert page.evaluate(at_3k) - off == pytest.approx(difference("airpods5"), abs=0.8)
+        assert page.evaluate("!player.audio.paused && mix.run === null")
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_no_headphones_and_no_dj_means_no_audio_graph(server, browser):
+    context, page, errors, _, _ = _open(
+        server, browser, "localStorage.setItem('headphoneEq', 'off');"
+    )
+    try:
+        page.evaluate(START_DJ.replace("setFade('dj')", "setFade(0)"))
+        wait(page, "!player.audio.paused && player.audio.currentTime > 0.5")
+        assert page.evaluate("mix.ctx") is None
+        assert errors == []
+    finally:
+        context.close()
+
+
+SLOW_CONTEXT = """
+    // Контекст просыпается не сразу: так бывает с первым треком на странице.
+    const state = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'state');
+    window.__asleep = true;
+    Object.defineProperty(BaseAudioContext.prototype, 'state', {
+        get() { return window.__asleep ? 'suspended' : state.get.call(this); }, configurable: true,
+    });
+"""
+
+
+def test_a_track_started_before_the_graph_woke_up_still_gets_the_curve(server, browser):
+    context, page, errors, _, _ = _open(server, browser, SLOW_CONTEXT)
+    try:
+        page.evaluate(START_DJ.replace("setFade('dj')", "setFade(0)"))
+        wait(page, "mix.ctx && !player.audio.paused && player.audio.currentTime > 0.5")
+        assert page.evaluate("mix.nodes.has(player.audio)") is False
+        page.evaluate(
+            "() => { __asleep = false; mix.ctx.dispatchEvent(new Event('statechange')); }"
+        )
+        assert page.evaluate("mix.nodes.has(player.audio) && !player.audio.paused") is True
+        at = page.evaluate("player.audio.currentTime")
+        wait(page, f"player.audio.currentTime > {at} + 0.5")
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_restored_queue_gets_the_curve_when_play_is_pressed(server, browser):
+    """После перезапуска трек стоит на паузе: граф подключает «играть»."""
+    context, page, errors, _, _ = _open(server, browser)
+    try:
+        page.evaluate("setHeadphoneEq('off')")
+        page.evaluate(START_DJ.replace("setFade('dj')", "setFade(0)"))
+        wait(page, "!player.audio.paused && player.audio.currentTime > 0.3")
+        page.evaluate("togglePlay()")
+        page.evaluate("setHeadphoneEq('g435')")  # на паузе граф ещё не нужен
+        assert page.evaluate("mix.ctx") is None
+        page.evaluate("togglePlay()")
+        wait(page, "mix.nodes.has(player.audio) && !player.audio.paused", timeout=5)
         assert errors == []
     finally:
         context.close()

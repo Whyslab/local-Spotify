@@ -477,6 +477,9 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
      * что его перескочило. */
     renderPlayer();
     movePlayingRow();
+    /* Граф звука просыпается не сразу: будим, пока идёт ссылка, — тогда трек
+     * с первой ноты звучит через него (поправка под наушники, eq.js). */
+    if (!options.paused && typeof mixContext === "function") mixContext();
     /* Прежний трек замолкает сразу, а не когда придёт ссылка на новый: иначе
      * при медленном ответе он играл под новым названием. Громкостью, не
      * паузой — пауза на айфоне с погашенным экраном отнимает право на play()
@@ -565,7 +568,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         player.fadeLevel = player.fadeSeconds > 0 && !midway ? 0 : 1;
         player.mixAdopted = midway;  // начало уже прозвучало — выход из тишины не нужен
         /* «Как диджей»: элемент — в граф Web Audio до того, как зазвучит. */
-        if (typeof mixAttach === "function" && mixEnabled()) mixAttach(player.audio);
+        if (typeof mixAttach === "function" && graphEnabled()) mixAttach(player.audio);
         applyVolume();
         player.audio.src = url;
         player.switching = false;
@@ -631,7 +634,7 @@ function watchLoad(generation, track, url, options) {
     };
     const fresh = () => {
         const next = freshDeck(el);
-        if (typeof mixAttach === "function" && mixEnabled()) mixAttach(next);
+        if (typeof mixAttach === "function" && graphEnabled()) mixAttach(next);
         applyVolume();
         next.src = retryUrl;
         if (options.startAt > 0) next.currentTime = options.startAt;
@@ -2925,6 +2928,7 @@ function togglePlay() {
         return;
     }
     if (player.audio.paused) {
+        if (typeof mixAttach === "function" && graphEnabled()) mixAttach(player.audio);
         /* play() отказывает вслух — трек не грузится, браузер не разрешил. Без
          * catch это была немая ошибка в консоли и кнопка, которая «не жмётся». */
         player.audio.play().catch(e => {
@@ -6541,6 +6545,7 @@ function applyVolume(glide = false) {
     /* Элемент в графе Web Audio («как диджей», mix.js): громкость ведёт узел. */
     if (typeof mixVolume === "function" && mixVolume(player.audio, level, glide)) return;
     player.audio.volume = level;
+    player.audio.muted = player.muted;  // свежий элемент (freshDeck) мог прийти из графа, где muted снят
 }
 
 /* ---------------- Ровная громкость ----------------

@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -77,6 +78,7 @@ from . import (
     signing,
     similar,
     sonic,
+    soundcheck,
     sources,
     stats,
     taste,
@@ -188,6 +190,9 @@ async def lifespan(app: FastAPI):
 
     # «Клипы» — очередь на починку: версии ищутся и сравниваются в фоне.
     repair.start()
+
+    # Каждый новый файл меряется; плохому ищется та же запись получше.
+    soundcheck.start()
 
     # Прогреть главную: первое открытие после перезапуска ждало сборки индекса
     # фонотеки и полок (~6 с на ThinkPad). В фоне — запуск службы не ждёт.
@@ -1570,6 +1575,26 @@ def repairs_undoable(authenticated: bool = Depends(verify_token)):
 @app.post("/api/repairs/undo")
 def repairs_undo(req: RepairRequest, authenticated: bool = Depends(verify_token)):
     return _repair_call(lambda: repair.undo(req.path))
+
+
+@app.get("/api/sound")
+def sound_listing(authenticated: bool = Depends(verify_token)):
+    """Проверка звука: у каких треков он испорчен и что заменено само."""
+    return soundcheck.listing()
+
+
+@app.post("/api/sound/search")
+def sound_search(authenticated: bool = Depends(verify_token)):
+    """Искать замену и трекам, которые были здесь до проверки."""
+    return soundcheck.search_old()
+
+
+@app.post("/api/sound/try")
+def sound_try(req: RepairRequest, authenticated: bool = Depends(verify_token)):
+    """Проверить названный ролик первым: заменит, только если запись та же."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", req.video_id):
+        raise HTTPException(status_code=400, detail="Нужен номер ролика YouTube")
+    return _repair_call(lambda: soundcheck.suggest(req.path, req.video_id))
 
 
 @app.get("/api/uncensored")
@@ -3904,6 +3929,7 @@ def index():
         "journal.js",
         "app.js",
         "player.js",
+        "eq.js",
         "mix.js",
         "offline.js",
         "look.js",

@@ -13,7 +13,11 @@ What the numbers mean:
 * above 16 kHz, music sits some 15-45 dB under the 1-16 kHz band (measured on
   30 tracks of this library, 2026-10-09). A lossy encode cut at 16 kHz --
   YouTube's AAC stream, or an upload made from one -- leaves 60 dB and more
-  less: ``cut16``.
+  less: ``cut16``. A soft cut hides in that average, so the drop itself is
+  measured too: ``edge_db``, 14.3-15.2 kHz against 16.5-17.5 kHz in the louder
+  half of the frames. Music reads about 6 dB, 95 % of it under 21; EDGE_DB and
+  more is also ``cut16``. The service checks every new file the same way
+  (adder/soundcheck.py).
 * ``clipped``: CLIP_SAMPLES or more samples in flat tops -- FLAT_RUN or more
   equal samples in a row at the channel's own peak (within PEAK_TOLERANCE;
   counted where such a run starts, so a run of n samples counts n - 7), so
@@ -67,6 +71,8 @@ SR = 48000
 SEGMENTS = (0.2, 0.5, 0.8)
 SEGMENT_SECONDS = 10.0
 CUT_DB = -60.0  # above 16 kHz, relative to 1-16 kHz
+EDGE_DB = 30.0  # the drop over the edge, as soundcheck.CUT_DB
+EDGE_FRAME = 4096
 FLAT_RUN = 8  # equal samples in a row
 PEAK_TOLERANCE = 2 / 32768  # two 16-bit steps under the channel's peak
 CLIP_FLOOR = 0.5  # a quiet track's loudest run is not clipping
@@ -105,11 +111,13 @@ def _decode(path: Path, start: float, seconds: float) -> np.ndarray:
     return np.frombuffer(raw, dtype=np.float32)
 
 
-def spectrum(path: Path, duration: float) -> tuple[float | None, float | None]:
-    """Power in 16.5-19 and 19.5-21 kHz, dB against the 1-16 kHz band."""
+def spectrum(path: Path, duration: float) -> tuple[float | None, float | None, float | None]:
+    """Power in 16.5-19 and 19.5-21 kHz, dB against the 1-16 kHz band; and the
+    drop between 14.3-15.2 and 16.5-17.5 kHz in the louder frames."""
     from scipy.signal import welch
 
     spectra = []
+    frames = []
     freqs = np.zeros(0)
     for at in SEGMENTS:
         start = max(0.0, duration * at - SEGMENT_SECONDS / 2)
@@ -117,8 +125,10 @@ def spectrum(path: Path, duration: float) -> tuple[float | None, float | None]:
         if len(x) >= 8192:
             freqs, power = welch(x, SR, nperseg=8192)
             spectra.append(power)
+            n = len(x) // EDGE_FRAME
+            frames.append(x[: n * EDGE_FRAME].reshape(n, EDGE_FRAME))
     if not spectra:
-        return None, None
+        return None, None, None
     power = np.mean(spectra, axis=0)
 
     def band(lo: float, hi: float) -> float:
@@ -126,12 +136,21 @@ def spectrum(path: Path, duration: float) -> tuple[float | None, float | None]:
 
     ref = band(1000, 16000)
     if ref <= 0:
-        return None, None  # silence: nothing to say
+        return None, None, None  # silence: nothing to say
 
     def db(value: float) -> float:
         return round(10 * float(np.log10(value / ref + 1e-20)), 1)
 
-    return db(band(16500, 19000)), db(band(19500, 21000))
+    each = np.abs(np.fft.rfft(np.concatenate(frames) * np.hanning(EDGE_FRAME))) ** 2
+    total = each.sum(1)
+    loud = each[total >= np.percentile(total, 50)]
+
+    def level(lo: float, hi: float) -> np.ndarray:
+        step = SR / EDGE_FRAME
+        return 10 * np.log10(loud[:, int(lo / step) : int(hi / step)].mean(1) + 1e-16)
+
+    edge = round(float(np.median(level(14300, 15200) - level(16500, 17500))), 1)
+    return db(band(16500, 19000)), db(band(19500, 21000)), edge
 
 
 def peaks(path: Path, channels: int) -> dict:
@@ -192,7 +211,7 @@ def check(path: Path, root: Path) -> dict:
     row: dict = {"path": str(path.relative_to(root))}
     try:
         row.update(probe(path))
-        row["above16_db"], row["above19_db"] = spectrum(path, row["duration"])
+        row["above16_db"], row["above19_db"], row["edge_db"] = spectrum(path, row["duration"])
         row.update(peaks(path, row["channels"]))
     except subprocess.CalledProcessError as exc:
         stderr = exc.stderr or ""
@@ -206,7 +225,7 @@ def check(path: Path, root: Path) -> dict:
         row["flags"], row["advice"] = ["unreadable"], ""
         return row
     flags = []
-    if row["above16_db"] is not None and row["above16_db"] < CUT_DB:
+    if row["above16_db"] is not None and (row["above16_db"] < CUT_DB or row["edge_db"] >= EDGE_DB):
         flags.append("cut16")
     if row["clipped_samples"] >= CLIP_SAMPLES:
         flags.append("clipped")
@@ -282,7 +301,8 @@ def main(argv: list[str] | None = None) -> int:
     for r in sorted(flagged, key=lambda r: (r["advice"], r["path"])):
         print(
             f"  {','.join(r['flags']):22} {r.get('codec', '?'):5} {r.get('bitrate') or '?':>4}k "
-            f">16k {r.get('above16_db')} dB, flat tops {r.get('clipped_samples')}  "
+            f">16k {r.get('above16_db')} dB, edge {r.get('edge_db')} dB, "
+            f"flat tops {r.get('clipped_samples')}  "
             f"[{r['advice'] or '-'}]  {r['path']}"
         )
     return 0

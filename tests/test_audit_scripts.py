@@ -94,6 +94,20 @@ def test_quality_audit_flags_16khz_cutoff_and_clipping(tmp_path):
     ]
 
 
+def test_quality_audit_hears_a_soft_cut(tmp_path):
+    """Верх срезан на 35 дБ, а не до нуля: средняя полоса этого не видит."""
+    import pytest
+
+    pytest.importorskip("scipy")
+    qa = _load("quality_audit")
+    soft = "firequalizer=gain='if(gt(f,15800),-35,0)'"
+    _ffmpeg("-f", "lavfi", "-i", "anoisesrc=d=40:c=pink:r=48000:a=0.3:seed=3", "-af", soft,
+            "-ac", "2", "-c:a", "libopus", "-b:a", "160k", "-f", "mp4", str(tmp_path / "soft.m4a"))  # fmt: skip
+    row = qa.check(tmp_path / "soft.m4a", tmp_path)
+    assert row["above16_db"] > qa.CUT_DB and row["edge_db"] >= qa.EDGE_DB
+    assert "cut16" in row["flags"] and row["advice"] == "other source"
+
+
 def test_quality_audit_clipping_numbers_and_odd_files(tmp_path):
     """Рецензия 09.10: чистый басовый синус у предела в 16 битах — не обрезка;
     обрезанный и потом приглушённый мастер — обрезка; обрезка в одном канале

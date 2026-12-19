@@ -342,6 +342,25 @@ def db_init():
         mark TEXT NOT NULL,
         decision TEXT NOT NULL,
         at REAL NOT NULL)""")
+    # Проверка звука (adder/soundcheck.py): изъяны файла и поиск замены.
+    db_exec("""CREATE TABLE IF NOT EXISTS sound_checks(
+        path TEXT PRIMARY KEY,
+        stamp TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT '',
+        problems TEXT NOT NULL DEFAULT '[]',
+        numbers TEXT NOT NULL DEFAULT '{}',
+        tried TEXT NOT NULL DEFAULT '[]',
+        hint TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '[]',
+        was TEXT NOT NULL DEFAULT '[]',
+        was_numbers TEXT NOT NULL DEFAULT '{}',
+        error TEXT NOT NULL DEFAULT '',
+        next_at REAL NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        unread_until REAL NOT NULL DEFAULT 0,
+        replaced_at REAL,
+        updated_at REAL NOT NULL DEFAULT 0)""")
     # Колоды обычного перемешивания (adder/deck.py): ключ — «library» или
     # «playlist:<имя>», state — JSON с перестановкой, сыгранным и номером круга.
     db_exec("""CREATE TABLE IF NOT EXISTS decks(

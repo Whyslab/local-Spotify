@@ -370,3 +370,109 @@ async function decideUncensored(what, item, card, note) {
         });
     }
 }
+
+/* ---------------- Проверка звука ----------------
+ * Служба меряет каждый новый файл и плохому ищет ту же запись получше
+ * (adder/soundcheck.py). Здесь — что осталось плохим и что она заменила. */
+
+let soundChecks = { checked: 0, total: 0, bad: [], fixed: [] };
+
+async function loadSoundChecks() {
+    if (!document.getElementById("serviceSound")) return;
+    try {
+        const r = await fetch("/api/sound", { headers: headers(), cache: "no-store" });
+        if (!r.ok) return;
+        soundChecks = await r.json();
+    } catch (e) { return; /* без сети — что было, то и показано */ }
+    drawSoundChecks();
+}
+
+function toggleSoundChecks() {
+    const box = document.getElementById("soundChecks");
+    box.hidden = !box.hidden;
+    drawSoundChecks();
+}
+
+function soundCheckNext(item) {
+    if (item.state === "own") return "файл не с YouTube — замену не ищу";
+    if (item.state === "kept") return "прежняя версия возвращена тобой";
+    if (item.state === "old") return "замену ещё не искал";
+    if (item.state === "search") return "ищу ту же запись получше";
+    if (item.state === "replaced") return "заменён, лучше не нашлось";
+    const day = new Date(item.next_at * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+    return "лучше не нашлось, поищу снова " + day;
+}
+
+function soundCheckRow(item, about, button) {
+    const li = document.createElement("li");
+    const text = document.createElement("div");
+    text.textContent = item.artist ? item.artist + " — " + item.title : item.title;
+    const small = document.createElement("small");
+    small.textContent = about;
+    text.appendChild(small);
+    li.appendChild(text);
+    if (button) li.appendChild(button);
+    return li;
+}
+
+function soundUndoButton(item) {
+    const b = repairButton("Вернуть", "ghost", () => undoSoundCheck(item));
+    b.setAttribute("aria-label", "Вернуть прежний звук: " + item.title);
+    return b;
+}
+
+function soundCheckList(title, rows) {
+    const head = document.createElement("h3");
+    head.textContent = title;
+    const list = document.createElement("ul");
+    list.append(...rows);
+    return [head, list];
+}
+
+function drawSoundChecks() {
+    const { checked, total, bad, fixed } = soundChecks;
+    const line = document.getElementById("serviceSound");
+    const box = document.getElementById("soundChecks");
+    const toggle = line.querySelector("button");
+    const some = bad.length + fixed.length > 0;
+    line.hidden = !checked;
+    const parts = [bad.length
+        ? `Звук испорчен у источника: ${plural(bad.length, "трек", "трека", "треков")}.`
+        : "Звук проверен: плохих треков нет."];
+    if (fixed.length) parts.push(`Заменено той же записью получше: ${fixed.length}.`);
+    if (checked < total) parts.push(`Проверено ${checked} из ${total}.`);
+    line.querySelector("span").textContent = parts.join(" ");
+    if (!some) box.hidden = true;
+    toggle.hidden = !some;
+    toggle.textContent = box.hidden ? "Показать" : "Свернуть";
+    toggle.setAttribute("aria-expanded", String(!box.hidden));
+    if (box.hidden) { box.replaceChildren(); return; }
+    const content = [];
+    if (fixed.length) {
+        content.push(...soundCheckList("Заменено", fixed.map(item => soundCheckRow(item, "было: " + item.was.join(", "),
+            soundUndoButton(item)))));
+    }
+    if (bad.length) {
+        const [head, list] = soundCheckList("Звук испорчен",
+            bad.map(item => soundCheckRow(item, item.problems.join(", ") + " · " + soundCheckNext(item))));
+        content.push(head);
+        if (bad.some(item => item.state === "old")) {
+            content.push(repairButton("Поискать замену", "ghost", searchOldSound));
+        }
+        content.push(list);
+    }
+    box.replaceChildren(...content);
+}
+
+async function searchOldSound() {
+    try {
+        const { queued } = await postDecision("/api/sound/search", "");
+        setPlayerNote(`Ищу замену: ${plural(queued, "трек", "трека", "треков")}. Это идёт в фоне, по одному.`);
+    } catch (e) { setPlayerNote(humanError(e)); }
+    await loadSoundChecks();
+}
+
+async function undoSoundCheck(item) {
+    await undoReplacement(item.path, item.title);
+    await loadSoundChecks();
+}
