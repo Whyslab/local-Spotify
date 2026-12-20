@@ -2198,6 +2198,48 @@ def _replace_of(tid: int) -> str | None:
     return (rows[0]["replace_of"] if rows else None) or None
 
 
+# Что замена берёт у старого файла. Ссылка на источник, ReplayGain и звук —
+# свои, от новой версии.
+_KEPT_ATOMS = (
+    "\xa9nam",
+    "\xa9ART",
+    "aART",
+    "\xa9alb",
+    "trkn",
+    "disk",
+    "\xa9day",
+    "\xa9gen",
+    "covr",
+)
+
+
+def _keep_old_names(old_rel: str, new: Path) -> Path | None:
+    """Переписать в ``new`` теги старого трека; вернуть, куда класть новый файл.
+
+    Только MP4 → MP4: у других контейнеров теги другие, и замена идёт по-старому,
+    со своими именами. Старого файла нет — тоже по-старому.
+    """
+    try:
+        old = library.library_track(old_rel)
+    except HTTPException:
+        return None
+    if not old.is_file() or old.suffix.lower() != ".m4a" or new.suffix.lower() != ".m4a":
+        return None
+    try:
+        before = MP4(old)
+        after = MP4(new)
+        if not (before.tags or {}).get("\xa9nam"):
+            return None
+        for atom in _KEPT_ATOMS:
+            if atom in before.tags:
+                after[atom] = before.tags[atom]
+        after.save()
+    except Exception as exc:  # noqa: BLE001 — не вышло: замена со своими именами
+        logger.warning("Теги старого трека не перенесены: %s", exc)
+        return None
+    return old
+
+
 def _names_the_same_file(rel_path: str, target: Path) -> bool:
     """Whether ``target`` is the very file ``rel_path`` names (and it exists)."""
     try:
@@ -2482,6 +2524,15 @@ def ingest_temp_file(
     except Exception as exc:
         logger.warning("ReplayGain not written: %s", exc, extra={"task_id": tid})
 
+    # Замена по ссылке: имя, исполнитель, альбом и обложка — от старого трека,
+    # и путь тот же. Имя с YouTube («SAVE DAT ( песни 2024)», «2033 (English
+    # Subtitles)») теряло текст песни: каталог по нему не находит (ревью 20.12).
+    replace_of = _replace_of(tid)
+    kept = _keep_old_names(replace_of, temp_path) if replace_of else None
+    if kept is not None:
+        base_target = kept
+        target_dir = kept.parent  # пустую папку канала не создавать
+
     if not verify_tags_written(temp_path, names.meta_title):
         raise RuntimeError("Metadata write failed verification")
 
@@ -2492,7 +2543,6 @@ def ingest_temp_file(
     # Outside the lock: the library index may read every file's tags, and a
     # race here costs at most a missed warning, never a wrong file.
     similar = find_similar_library_track(info.artists, names.meta_title, audio_duration(temp_path))
-    replace_of = _replace_of(tid)
     # «Похоже на уже имеющийся» про трек, который эта задача и заменяет, —
     # не предупреждение, а суть замены.
     if similar is not None and similar == replace_of:

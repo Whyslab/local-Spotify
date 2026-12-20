@@ -707,6 +707,11 @@ def test_bad_edits_are_refused(app, monkeypatch, body, status):
 
 
 def _replace(app, monkeypatch, replace_of):
+    """Замена, которая ложится на НОВЫЙ путь. С 20.12 замена MP4 → MP4 берёт
+    имена старого трека и встаёт на его путь (test_replace_link); новый путь —
+    когда имена не перенести (другой контейнер), и всё, что здесь проверяется,
+    нужно именно ему."""
+    monkeypatch.setattr(ingest, "_keep_old_names", lambda old, new: None)
     url = "https://www.youtube.com/watch?v=def456"
     youtube(app, monkeypatch, {"title": "A - New", "uploader": "x"})
     tid = db.db_exec(

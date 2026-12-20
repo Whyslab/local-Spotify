@@ -399,3 +399,47 @@ def test_a_chapter_for_a_track_with_two_artists_keeps_both(app, monkeypatch):
     names = ingest._chapter_names(tid, {"title": "02. Song"}, "Chan", "Chan - Topic", "Video")
     assert names == ("A", "Song", "A, B", "Song")
     assert enrich.split_artists(names[2]) == ["A", "B"]
+
+
+def test_a_link_with_a_messy_title_keeps_the_old_name_path_and_cover(client, monkeypatch):
+    """Ревью 20.12: «SAVE DAT ( песни 2024)», «2033 (English Subtitles)» — имя с
+    YouTube вставало вместо прежнего, и текст песни больше не находился.
+    Замена по ссылке берёт имя, исполнителя и альбом старого трека и ложится
+    на его путь; звук и ссылка — свои."""
+    from mutagen.mp4 import MP4
+
+    old = config.LIBRARY / OLD
+    tags = MP4(old)
+    tags["covr"] = [b"\xff\xd8\xffcover"]
+    tags.save()
+    album_video(monkeypatch, seconds=30)
+    monkeypatch.setattr(
+        ingest,
+        "yt_meta",
+        lambda url: {
+            "id": "abcdefghijk",
+            "title": "Cristoforo Colombo (English Subtitles) [Official Video]",
+            "uploader": "Some Channel",
+            "duration": 30,
+        },
+    )
+    r = client.post(
+        "/api/replace",
+        json={"path": OLD, "url": "https://www.youtube.com/watch?v=abcdefghijk", "choice": "link"},
+    )
+    assert r.status_code == 200, r.text
+    tid = r.json()["task"]
+    url = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))[0]["url"]
+    runtime.PROCESSING_URLS.discard(url)
+    adder_queue.process(tid, url)
+    task = db.db_query("SELECT * FROM tasks WHERE id = ?", (tid,))[0]
+    assert task["status"] == "done", task["error"]
+    assert task["result_path"] == OLD
+    after = MP4(old)
+    assert after["\xa9nam"] == ["Cristoforo Colombo"]
+    assert after["\xa9ART"] == ["FRIENDLY THUG 52 NGG"]
+    assert after["\xa9alb"] == ["Cristoforo Colombo"]
+    assert bytes(after["covr"][0]) == b"\xff\xd8\xffcover"
+    library.invalidate_library_index()
+    assert "abcdefghijk" in (library.row_for(OLD) or {}).get("source", "")
+    assert not (config.LIBRARY / "Some Channel").exists()
