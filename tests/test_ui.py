@@ -9677,3 +9677,20 @@ def test_listen_comes_back_when_the_last_uncensored_decision_is_undone(page):
             "uncensoredItems = []; document.getElementById('uncensoredCard').hidden = true;"
             " drawUncensored(); switchView('viewHome')"
         )
+
+
+def test_settings_say_when_a_list_did_not_load_and_retry(page):
+    """Ревью 20.12, п. 17: без связи списки в «Настройках» молча оставались
+    пустыми. Теперь — одна строка «не загрузилось» и «Повторить»."""
+    page.route("**/api/sound", lambda route: route.abort())
+    note = page.locator("#serviceOffline")
+    try:
+        page.evaluate('switchView("viewService")')
+        note.wait_for(state="visible", timeout=5000)
+        assert "не загрузилась" in note.inner_text()
+        page.unroute("**/api/sound")
+        note.get_by_role("button", name="Повторить").click()
+        note.wait_for(state="hidden", timeout=5000)
+    finally:
+        page.unroute("**/api/sound")
+        page.evaluate('switchView("viewHome")')

@@ -3635,6 +3635,9 @@ kbd {
 /* Настройки → «Фонотека»: одинаковые песни. */
 .service-duplicates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-2); }
 .service-duplicates[hidden] { display: none; }
+.service-offline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 12px 16px; border-radius: 14px; background: rgba(255, 69, 58, 0.14); color: var(--text); }
+.service-offline[hidden] { display: none; }
+.service-offline .ghost { flex: none; min-height: 44px; }
 .service-duplicates .ghost { flex: none; }
 #uncensoredCard { margin-top: 12px; }
 #uncensoredCard .repair-card { margin: 0; }

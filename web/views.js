@@ -1365,8 +1365,9 @@ async function loadServiceDuplicates() {
     if (homeCache) { showServiceDuplicates(homeCache.duplicates); return; }
     try {
         const r = await fetch("/api/duplicates/library", { headers: headers() });
-        if (r.ok) showServiceDuplicates((await r.json()).length);
-    } catch (e) { /* без сети — строки просто нет */ }
+        if (!r.ok) { serviceLoadFailed(); return; }
+        showServiceDuplicates((await r.json()).length);
+    } catch (e) { serviceLoadFailed(); /* без сети — строки просто нет */ }
 }
 
 function openLibraryDuplicates() {

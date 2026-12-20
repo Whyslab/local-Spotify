@@ -478,7 +478,7 @@ function switchView(id) {
     for (const section of document.querySelectorAll(".view")) {
         section.hidden = section.id !== id;
     }
-    if (id === "viewService") { libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks(); }
+    if (id === "viewService") loadServiceLists();
     /* Поиск по всей фонотеке — при входе в раздел, а не на каждом опросе. */
     if (id === "viewAdd") libraryDuplicates();
     /* Вкладки и пункты левой панели подсвечивает views.js (syncNav): у
@@ -1078,6 +1078,19 @@ const LIBRARY_PROBLEMS = [
 
 let libraryHealthRunning = false;
 
+/* Настройки: списки грузятся порознь, и без связи каждый молча оставался
+ * пустым (ревью 20.12, п. 17). Сбой любого — одна строка с «Повторить». */
+function loadServiceLists() {
+    const note = document.getElementById("serviceOffline");
+    if (note) note.hidden = true;
+    libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks();
+}
+
+function serviceLoadFailed() {
+    const note = document.getElementById("serviceOffline");
+    if (note) note.hidden = false;
+}
+
 async function libraryHealth() {
     const box = document.getElementById("libraryHealth");
     const jobNote = document.getElementById("libraryHealthJob");
@@ -1085,7 +1098,7 @@ async function libraryHealth() {
     if (!box || !view || view.hidden) return;
     try {
         const r = await fetch("/api/library/health", { headers: headers() });
-        if (!r.ok) return;
+        if (!r.ok) { serviceLoadFailed(); return; }
         const data = await r.json();
         const job = data.job || {};
         libraryHealthRunning = Boolean(job.running);
@@ -1214,13 +1227,13 @@ async function blindScore() {
     const box = document.getElementById("blindScore");
     try {
         const r = await fetch("/api/shuffle/blind/results", { headers: headers() });
-        if (!r.ok) return;
+        if (!r.ok) { serviceLoadFailed(); return; }
         const data = await r.json();
         box.textContent = data.decided
             ? `Сравнений: ${data.decided}, новую выбрали ${data.smart_chosen}`
                 + (data.decided >= 10 ? (data.passes ? " — новая лучше." : " — пока не лучше.") : ".")
             : "Сравнений пока не было.";
-    } catch (e) { /* без сети счёт подождёт */ }
+    } catch (e) { serviceLoadFailed(); /* без сети счёт подождёт */ }
 }
 
 async function startBlind() {
@@ -3724,8 +3737,9 @@ async function loadShelfPlaylists() {
     if (!box) return;
     try {
         const r = await fetch("/api/settings", { headers: headers() });
-        if (r.ok) box.checked = Boolean((await r.json()).shelf_playlists);
-    } catch (e) { /* без сети — как было */ }
+        if (!r.ok) { serviceLoadFailed(); return; }
+        box.checked = Boolean((await r.json()).shelf_playlists);
+    } catch (e) { serviceLoadFailed(); /* без сети — как было */ }
 }
 
 async function setShelfPlaylists(on) {
