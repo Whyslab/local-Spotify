@@ -9658,20 +9658,21 @@ def test_listen_comes_back_when_the_last_uncensored_decision_is_undone(page):
     """Ревью 20.12, п. 16: разобрал последний трек, нажал «Отменить» — трек
     вернулся в список, а кнопки «Послушать» не было до перезагрузки."""
     item = {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "тише: 0:26", "clips": 2}
+    # Настройки сами спрашивают список: служба уже вернула трек после «Отменить».
+    _json_route(page, "**/api/uncensored", {"items": [item]})
     try:
         page.evaluate("switchView('viewService')")
+        page.wait_for_function("uncensoredItems.length === 1")
         page.evaluate(
-            f"uncensoredItems = [{json.dumps(item)}];"
-            " document.getElementById('uncensoredCard').hidden = false; drawUncensored();"
+            "document.getElementById('uncensoredCard').hidden = false; drawUncensored();"
             " uncensoredItems = []; drawUncensored();"  # последний разобран
             f" uncensoredItems = [{json.dumps(item)}]; drawUncensored();"  # «Отменить»
         )
         toggle = page.locator("#serviceUncensored button")
-        # content-visibility: auto — раздел отрисуется, когда до него дойдут.
-        page.locator("#serviceUncensored").scroll_into_view_if_needed()
         toggle.wait_for(state="visible", timeout=3000)
         assert toggle.inner_text() == "Послушать"
     finally:
+        page.unroute("**/api/uncensored")
         page.evaluate(
             "uncensoredItems = []; document.getElementById('uncensoredCard').hidden = true;"
             " drawUncensored(); switchView('viewHome')"
