@@ -1612,6 +1612,12 @@ def uncensored_listen(
     return FileResponse(file, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
+@app.post("/api/uncensored/replace-all")
+def uncensored_replace_all(authenticated: bool = Depends(verify_token)):
+    """Все «готовые» — по одному в фоне; ход виден в /api/uncensored (``all``)."""
+    return _repair_call(uncensored.replace_all)
+
+
 @app.post("/api/uncensored/{what}")
 def uncensored_decide(
     what: Literal["replace", "keep", "again"],
@@ -2607,6 +2613,8 @@ def _home_payload(prefetch: bool) -> dict:
         "duplicates": duplicates.open_count(rows),
         # «Клипы» — очередь на починку (adder/repair.py).
         "repairs": repair.counts(),
+        # Заглушённые треки с чистой копией (adder/uncensored.py, ревью 20.12, п. 1).
+        "uncensored": uncensored.counts(),
         "albums": [
             {
                 "artist": who,

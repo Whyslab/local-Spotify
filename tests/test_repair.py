@@ -906,6 +906,72 @@ def test_uncensored_copy_that_does_not_play_changes_nothing(audited):
     assert _waiting() == [TRACK] and not list(repair.DIR.glob("*"))
 
 
+def _second_track(lib, name: str, group: str) -> str:
+    """Ещё один трек фонотеки и его строка сверки в группе ``group``."""
+    path = f"Другой/Singles/{name}.m4a"
+    target = config.LIBRARY / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(lib, target)
+    library.invalidate_library_index()
+    state_file = uncensored.DATA / "state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    st = target.stat()
+    state[path] = {**state[TRACK], "group": group, "stamp": [st.st_mtime_ns, st.st_size, 1, 1]}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    return path
+
+
+def test_uncensored_also_lists_what_needs_an_ear_after_the_ready_ones(audited):
+    """Ревью 20.12, п. 9: 75 «послушать самому» и 4 перемонтированных никуда
+    не попадали. Теперь — в том же списке, после готовых, со своей пометкой."""
+    listen = _second_track(audited, "А сначала по алфавиту", "listen")
+    edit = _second_track(audited, "Перемонтирован", "censored-edit")
+    _second_track(audited, "Совсем другой", "other-mix")
+    items = uncensored.listing()["items"]
+    assert [(i["path"], i["kind"]) for i in items] == [
+        (TRACK, "ready"),
+        (edit, "edit"),
+        (listen, "listen"),
+    ]
+    assert uncensored.counts()["ready"] == 1 and uncensored.counts()["other"] == 2
+
+
+def _wait_all():
+    for _ in range(600):
+        status = uncensored.all_status()
+        if not status["running"]:
+            return status
+        time.sleep(0.05)
+    raise AssertionError("«Заменить все» не закончилось")
+
+
+def test_replace_all_takes_only_the_ready_ones_and_each_can_be_undone(audited):
+    """Ревью 20.12, п. 1, решение владельца: только по кнопке, но можно все
+    разом. «Послушать» и перемонтированные кнопка не трогает."""
+    listen = _second_track(audited, "Послушать", "listen")
+    listen_before = (config.LIBRARY / listen).read_bytes()
+    original = audited.read_bytes()
+    assert uncensored.replace_all()["total"] == 1
+    status = _wait_all()
+    assert status["done"] == 1 and status["failed"] == [] and status["finished"]
+    assert audited.read_bytes() != original
+    assert (config.LIBRARY / listen).read_bytes() == listen_before
+    assert [i["path"] for i in uncensored.listing()["items"]] == [listen]
+    assert repair.undoable() == [TRACK]
+    with pytest.raises(repair.Refused, match="нет"):
+        uncensored.replace_all()  # готовых больше нет
+
+
+def test_replace_all_reports_a_track_that_failed_and_goes_on(audited):
+    (uncensored.DATA / "keep" / "777.mp3").write_bytes(b"not audio")
+    original = audited.read_bytes()
+    uncensored.replace_all()
+    status = _wait_all()
+    assert status["done"] == 1
+    assert status["failed"] == [{"path": TRACK, "why": "Чистая копия не читается — трек не тронут"}]
+    assert audited.read_bytes() == original
+
+
 def test_undo_and_uncensored_need_the_key(audited):
     client = TestClient(app_module.app)
     for method, url in (
@@ -915,6 +981,7 @@ def test_undo_and_uncensored_need_the_key(audited):
         ("post", "/api/repairs/undo"),
         ("post", "/api/uncensored/replace"),
         ("post", "/api/uncensored/keep"),
+        ("post", "/api/uncensored/replace-all"),
     ):
         answer = client.request(method, url, json={"path": TRACK} if method == "post" else None)
         assert answer.status_code == 401, url

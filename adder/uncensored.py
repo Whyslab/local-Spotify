@@ -17,6 +17,7 @@ import logging
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -27,6 +28,17 @@ logger = logging.getLogger(__name__)
 DATA = Path.home() / ".local" / "share" / "local-Spotify" / "fcensor-audit"
 BITRATE = "256k"  # как scripts/fcensor_audit.py: копии — MP3, путь трека — .m4a
 _cache: tuple[tuple[int, int], dict] | None = None
+
+# Группы сверки, которые показываются в списке (ревью 20.12, п. 9): «готово» —
+# слово заглушено, а копия сверена; «перемонтирован» — то же, но запись сдвинута;
+# «послушать» — сверка не уверена, решает ухо. Порядок — как здесь.
+KINDS = {"censored": "ready", "censored-edit": "edit", "listen": "listen"}
+_ORDER = {kind: n for n, kind in enumerate(KINDS.values())}
+
+# «Заменить все» (ревью 20.12, п. 1): только «готово», по одному, в фоне.
+# Решение владельца 20.12: файлы меняются только по кнопке, но можно все разом.
+_all_lock = threading.Lock()
+_all: dict = {"running": False, "done": 0, "total": 0, "failed": [], "finished": None}
 
 
 def _state() -> dict:
@@ -56,7 +68,7 @@ def _waiting() -> dict[str, dict]:
     }
     found = {}
     for path, entry in sorted(_state().items(), key=lambda kv: kv[0].lower()):
-        if not isinstance(entry, dict) or entry.get("group") != "censored":
+        if not isinstance(entry, dict) or entry.get("group") not in KINDS:
             continue
         stamp, clips = entry.get("stamp"), entry.get("clips")
         if not (isinstance(stamp, list) and isinstance(clips, list) and clips):
@@ -71,8 +83,8 @@ def _waiting() -> dict[str, dict]:
             continue
         if (path, mark) in decided or not _copy(entry).is_file():
             continue
-        found[path] = {**entry, "mark": mark}
-    return found
+        found[path] = {**entry, "mark": mark, "kind": KINDS[entry["group"]]}
+    return dict(sorted(found.items(), key=lambda kv: _ORDER[kv[1]["kind"]]))
 
 
 def _copy(entry: dict) -> Path:
@@ -96,10 +108,61 @@ def listing() -> dict:
                 "theirs": entry.get("their_title") or "",
                 "why": entry.get("why") or "",
                 "clips": len(entry["clips"]),
+                "kind": entry["kind"],
             }
             for path, entry in _waiting().items()
-        ]
+        ],
+        "all": all_status(),
     }
+
+
+def counts() -> dict:
+    """Для главной: сколько готово к замене и сколько ждёт уха."""
+    waiting = _waiting().values()
+    ready = sum(1 for e in waiting if e["kind"] == "ready")
+    return {"ready": ready, "other": len(waiting) - ready, "all": all_status()}
+
+
+def all_status() -> dict:
+    with _all_lock:
+        return {**_all, "failed": list(_all["failed"])}
+
+
+def replace_all() -> dict:
+    """«Заменить все»: каждый «готовый» трек — как своей кнопкой «Заменить»."""
+    ready = [path for path, entry in _waiting().items() if entry["kind"] == "ready"]
+    if not ready:
+        raise repair.Refused("Готовых к замене треков нет")
+    with _all_lock:
+        if _all["running"]:
+            raise repair.Refused("Замена уже идёт")
+        _all.update(running=True, done=0, total=len(ready), failed=[], finished=None)
+    threading.Thread(target=_replace_all, args=(ready,), name="uncensored-all", daemon=True).start()
+    return all_status()
+
+
+def _replace_all(paths: list[str]) -> None:
+    try:
+        for path in paths:
+            if runtime.shutdown_event.is_set():
+                break
+            try:
+                replace(path)
+            except repair.Refused as exc:
+                why = str(exc)
+            except Exception:
+                logger.exception("Без цензуры: %s не заменён", path)
+                why = "Сбой — трек не тронут"
+            else:
+                why = ""
+            with _all_lock:
+                _all["done"] += 1
+                if why:
+                    _all["failed"].append({"path": path, "why": why})
+    finally:
+        with _all_lock:
+            _all.update(running=False, finished=time.time())
+        logger.info("Без цензуры: заменить все — %s", all_status())
 
 
 def clip(path: str, number: int) -> Path:

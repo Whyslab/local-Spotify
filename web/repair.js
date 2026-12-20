@@ -259,6 +259,16 @@ async function postDecision(url, path) {
 
 let uncensoredItems = [];
 let uncensoredAt = 0;
+let uncensoredAll = { running: false };
+
+/* Чем трек попал в список (ревью 20.12, п. 9): «готово» меняется и кнопкой
+ * «Заменить все», остальное — только послушав. */
+const UNCENSORED_KIND = {
+    ready: "Слово заглушено, чистая версия сверена.",
+    edit: "Запись перемонтирована: сверено, но лучше послушать.",
+    listen: "Сверка не уверена — решает ухо.",
+};
+const uncensoredReady = () => uncensoredItems.filter(i => i.kind === "ready");
 
 async function loadUncensored() {
     const line = document.getElementById("serviceUncensored");
@@ -267,7 +277,9 @@ async function loadUncensored() {
         const r = await fetch("/api/uncensored", { headers: headers(), cache: "no-store" });
         if (!r.ok) { serviceLoadFailed("loadUncensored"); return; }
         serviceLoaded("loadUncensored");
-        uncensoredItems = (await r.json()).items;
+        const data = await r.json();
+        uncensoredItems = data.items;
+        uncensoredAll = data.all || { running: false };
     } catch (e) { serviceLoadFailed("loadUncensored"); return; /* без сети — что было, то и показано */ }
     uncensoredAt = Math.min(uncensoredAt, Math.max(uncensoredItems.length - 1, 0));
     drawUncensored();
@@ -287,9 +299,14 @@ function drawUncensored() {
     const open = !box.hidden;
     line.hidden = !left && !open;
     const word = plural(left, "трек", "трека", "треков");
-    line.querySelector("span").textContent = left
-        ? `${word} с заглушёнными словами — есть версии без цензуры.` : "Все треки без цензуры разобраны.";
-    const toggle = line.querySelector("button");
+    const ready = uncensoredReady().length;
+    line.querySelector("span").textContent = uncensoredAll.running
+        ? `Заменяю без цензуры: ${uncensoredAll.done} из ${uncensoredAll.total}…`
+        : left ? `${word} с заглушёнными словами — есть версии без цензуры`
+            + (ready && ready < left ? `, ${ready} готовы к замене.` : ".")
+        : "Все треки без цензуры разобраны.";
+    drawReplaceAll(line, ready);
+    const toggle = line.querySelector("button[aria-controls]");
     toggle.textContent = open ? "Свернуть" : "Послушать";
     toggle.setAttribute("aria-expanded", String(open));
     /* Кнопка видна всегда, когда есть что разбирать: «Отменить» у последнего
@@ -333,11 +350,45 @@ function uncensoredCard(item, number, total) {
             focusUncensored();
         }));
     }
-    card.append(repairLine("repair-why", `${number} из ${total}`), name, who,
+    card.append(repairLine("repair-why", `${number} из ${total} · ${UNCENSORED_KIND[item.kind] || ""}`), name, who,
         repairLine("repair-status", item.why.charAt(0).toUpperCase() + item.why.slice(1)),
         repairLine("repair-why", "В отрывке сначала ваша версия, пауза, потом без цензуры."),
         listen, decide, note);
     return card;
+}
+
+/* «Заменить все» — только «готовые»; каждый можно вернуть из «Заменено»
+ * (решение владельца 20.12: только по кнопке, но можно все разом). */
+function drawReplaceAll(line, ready) {
+    let all = line.querySelector(".uncensored-all");
+    if (!all) {
+        all = repairButton("", "ghost uncensored-all", replaceAllUncensored);
+        line.querySelector("button[aria-controls]").before(all);
+    }
+    all.hidden = !ready && !uncensoredAll.running;
+    all.disabled = uncensoredAll.running;
+    all.textContent = uncensoredAll.running ? "Заменяю…" : `Заменить все готовые (${ready})`;
+}
+
+let uncensoredPoll = 0;
+
+async function replaceAllUncensored() {
+    try {
+        uncensoredAll = await postDecision("/api/uncensored/replace-all", "");
+    } catch (e) { setPlayerNote(humanError(e)); return; }
+    drawUncensored();
+    if (typeof refreshHomeUncensored === "function") refreshHomeUncensored();
+    clearInterval(uncensoredPoll);
+    uncensoredPoll = setInterval(async () => {
+        await loadUncensored();
+        if (typeof refreshHomeUncensored === "function") refreshHomeUncensored();
+        if (uncensoredAll.running) return;
+        clearInterval(uncensoredPoll);
+        const failed = (uncensoredAll.failed || []).length;
+        setPlayerNote(`Без цензуры: заменено ${uncensoredAll.done - failed}`
+            + (failed ? `, не вышло ${failed} — они остались в списке.` : ". Вернуть — в «Настройках» → «Заменено»."));
+        await loadUndoable();
+    }, 3000);
 }
 
 /* Карточку пересобрали — фокус клавиатуры на ней самой: на кнопке удержанный

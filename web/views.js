@@ -646,6 +646,45 @@ function yourPlaylistsSection() {
     return section;
 }
 
+function homeUncensoredSection(unc) {
+    const note = el("p", "o-section-note");
+    note.id = "homeUncensoredNote";
+    const all = button("o-capsule is-accent", () => replaceAllUncensored(), el("span", "", ""));
+    all.id = "homeUncensoredAll";
+    const section = labSection("Без цензуры", { label: "Послушать", run: openUncensoredInSettings },
+        note, el("div", "row wrap", "", all));
+    homeUncensored = { ready: unc.ready, running: Boolean(unc.all && unc.all.running),
+        done: (unc.all || {}).done || 0, total: (unc.all || {}).total || 0 };
+    queueMicrotask(refreshHomeUncensored);
+    return section;
+}
+
+let homeUncensored = { ready: 0, running: false, done: 0, total: 0 };
+
+function refreshHomeUncensored() {
+    const note = document.getElementById("homeUncensoredNote");
+    const all = document.getElementById("homeUncensoredAll");
+    if (!note || !all) return;
+    if (typeof uncensoredAll !== "undefined" && uncensoredAll.total) {
+        homeUncensored = { ready: uncensoredReady().length, running: uncensoredAll.running,
+            done: uncensoredAll.done, total: uncensoredAll.total };
+    }
+    const { ready, running, done, total } = homeUncensored;
+    note.textContent = running
+        ? `Заменяю: ${done} из ${total}. Каждый можно вернуть.`
+        : ready ? `У ${plural(ready, "трека", "треков", "треков")} слово заглушено, а чистая версия уже скачана и сверена.`
+        : "Готовые заменены. Вернуть — в «Настройках» → «Заменено».";
+    all.disabled = running || !ready;
+    all.querySelector("span").textContent = running ? "Заменяю…" : `Заменить все (${ready})`;
+}
+
+function openUncensoredInSettings() {
+    switchView("viewService");
+    const box = document.getElementById("uncensoredCard");
+    if (box && box.hidden) toggleUncensored();
+    document.getElementById("serviceUncensored").scrollIntoView({ block: "start" });
+}
+
 function renderLabHome(data) {
     const box = document.getElementById("homeBody");
     if (!box) return;
@@ -682,6 +721,11 @@ function renderLabHome(data) {
         parts.push(labSection("Починка", { label: "Открыть", run: () => openPlaylist(repairs.playlist) },
             el("p", "o-section-note", text)));
     }
+
+    /* Заглушённые треки с готовой чистой версией (ревью 20.12, п. 1): экран
+     * лежал внизу «Настроек», и его не открывали. */
+    const unc = data.uncensored || {};
+    if (unc.ready > 0 || (unc.all && unc.all.running)) parts.push(homeUncensoredSection(unc));
 
     if (moods.length) {
         /* Плитками, а не полкой во весь экран (аудит 19.11, п. 8): одна

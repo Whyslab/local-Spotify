@@ -9668,7 +9668,7 @@ def test_listen_comes_back_when_the_last_uncensored_decision_is_undone(page):
             " uncensoredItems = []; drawUncensored();"  # последний разобран
             f" uncensoredItems = [{json.dumps(item)}]; drawUncensored();"  # «Отменить»
         )
-        toggle = page.locator("#serviceUncensored button")
+        toggle = page.locator("#serviceUncensored button[aria-controls]")
         toggle.wait_for(state="visible", timeout=3000)
         assert toggle.inner_text() == "Послушать"
     finally:
@@ -9702,3 +9702,74 @@ def test_settings_say_when_a_list_did_not_load_and_retry(page):
         page.unroute("**/api/sound")
         page.unroute("**/api/library/health")
         page.evaluate('switchView("viewHome")')
+
+
+def test_replace_all_ready_clean_versions_and_show_the_rest_with_a_mark(page):
+    """Ревью 20.12, п. 1 и 9: «Заменить все» берёт только сверенные, а
+    «послушать самому» показаны в том же списке со своей пометкой."""
+    items = [
+        {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "у вас тише: 0:26",
+         "clips": 1, "kind": "ready"},
+        {"path": "x/Ухо.m4a", "title": "Ухо", "artist": "B", "why": "отличается в 3 местах",
+         "clips": 1, "kind": "listen"},
+    ]  # fmt: skip
+    state = {"all": {"running": False, "done": 0, "total": 0, "failed": []}}
+    sent = []
+
+    def listing(route):
+        route.fulfill(json={"items": items, "all": state["all"]})
+
+    def replace_all(route):
+        sent.append(route.request.url)
+        state["all"] = {"running": True, "done": 0, "total": 1, "failed": []}
+        route.fulfill(json=state["all"])
+
+    page.route("**/api/uncensored", listing)
+    page.route("**/api/uncensored/replace-all", replace_all)
+    try:
+        page.evaluate("switchView('viewService')")
+        line = page.locator("#serviceUncensored")
+        all_button = line.locator(".uncensored-all")
+        all_button.wait_for(state="visible", timeout=5000)
+        assert all_button.inner_text() == "Заменить все готовые (1)"
+        assert "1 готовы к замене" in line.inner_text()
+        line.get_by_role("button", name="Послушать").click()
+        card = page.locator("#uncensoredCard")
+        assert "чистая версия сверена" in card.inner_text()
+        card.get_by_role("button", name="Следующий").click()
+        assert "решает ухо" in card.inner_text()
+        all_button.click()
+        page.wait_for_function("uncensoredAll.running === true")
+        assert len(sent) == 1
+        assert all_button.is_disabled() and "Заменяю" in line.inner_text()
+        # Закончилось: итог в записке, кнопка уходит — готовых больше нет.
+        items.pop(0)
+        state["all"] = {"running": False, "done": 1, "total": 1, "failed": []}
+        page.wait_for_function(
+            "document.getElementById('playerNote').textContent.includes('заменено 1')",
+            timeout=10000,
+        )
+        assert all_button.is_hidden()
+    finally:
+        page.unroute("**/api/uncensored")
+        page.unroute("**/api/uncensored/replace-all")
+        page.evaluate(
+            "clearInterval(uncensoredPoll); uncensoredItems = []; uncensoredAll = {running: false};"
+            " document.getElementById('uncensoredCard').hidden = true; drawUncensored();"
+            " closeToast(); switchView('viewHome')"
+        )
+
+
+def test_home_offers_to_replace_the_ready_clean_versions(page):
+    """Ревью 20.12, п. 1: экран лежал внизу «Настроек» — теперь карточка на главной."""
+    page.evaluate("switchView('viewHome')")
+    page.evaluate(
+        "renderLabHome({moods: [], uncensored: {ready: 44, other: 79,"
+        " all: {running: false, done: 0, total: 0, failed: []}}})"
+    )
+    section = page.locator("#homeBody .o-section", has_text="Без цензуры")
+    section.wait_for()
+    assert "44 треков" in section.inner_text()
+    assert section.locator("#homeUncensoredAll").inner_text() == "Заменить все (44)"
+    page.evaluate("renderLabHome({moods: [], uncensored: {ready: 0, other: 79, all: {}}})")
+    assert page.locator("#homeBody .o-section", has_text="Без цензуры").count() == 0
