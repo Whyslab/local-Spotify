@@ -3808,3 +3808,22 @@ kbd {
     .app.player-open #playerSeek { height: 44px; margin-block: 10px -8px; }
     .app.player-open #playerVolumeRange { height: 44px; margin-block: -15px; }
 }
+
+/* Ревью 20.12, п. 20: кнопка ▶ стояла на строке названия и закрывала его
+   («Разогнаться»), подсказка обрезалась на середине. Кнопка — в угол. */
+.o-mood-play { top: 10px; bottom: auto; right: 10px; }
+.o-mood-text { right: 16px; }
+
+/* Ревью 20.12, п. 18–19: в низком окне ноутбука (1266×603 при масштабе 150 %)
+   шапка подборки и артиста занимала полэкрана — при открытом плеере было
+   видно два трека. Низкая шапка: пять треков в подборке, четыре у артиста. */
+@media (min-width: 1100px) and (max-height: 760px) {
+    .playlist-head { align-items: center; gap: 18px; padding-bottom: 10px; }
+    .playlist-cover { flex-basis: 112px; width: 112px; height: 112px; border-radius: 8px; }
+    .playlist-meta h2 { font-size: 26px; margin: 0; }
+    .playlist-meta p { margin: 0 0 8px; }
+    .o-hero { height: 190px; }
+    .o-hero:not(.is-wide) > .o-cover.is-hero { width: 138px; height: 138px; inset: auto auto 22px 68px; }
+    .o-hero:not(.is-wide) > .o-hero-text { left: 232px; bottom: 24px; }
+    .o-hero-text h1 { font-size: 42px; }
+}
