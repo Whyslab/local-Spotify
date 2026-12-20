@@ -3016,6 +3016,7 @@ def test_a_library_row_has_one_menu_button_with_seven_actions(page):
         "К альбому",
         "Изменить теги…",
         "Заменить по ссылке…",
+        "Запикано — найти чистую",
         "Удалить…",
     ]
     page.keyboard.press("Escape")
@@ -9863,3 +9864,24 @@ def test_the_player_offers_the_clean_version_of_the_playing_track(page):
         page.evaluate(
             "uncensoredItems = []; offeredClean.clear(); undoablePaths = new Set(); closeToast()"
         )
+
+
+def test_heard_censored_asks_the_service_to_find_a_clean_version(page):
+    """Ревью 20.12, п. 3: одно нажатие в меню трека вместо поиска ссылки."""
+    sent = []
+
+    def queue(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"path": QUIET_PATH, "playlist": "Клипы"})
+
+    page.route("**/api/repairs/queue", queue)
+    try:
+        page.evaluate(
+            f"uncensoredItems = []; askCleanVersion({{path: {QUIET_PATH!r}, title: 'Quiet', artist: 'A'}})"
+        )
+        page.wait_for_function("playerNote.textContent.includes('появится в «Клипы»')")
+        assert sent == [{"path": QUIET_PATH}]
+        assert "Ищу чистую версию «Quiet»" in page.locator("#playerNote").inner_text()
+    finally:
+        page.unroute("**/api/repairs/queue")
+        page.evaluate("closeToast()")

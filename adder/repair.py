@@ -1282,6 +1282,26 @@ def queue_auto(path: str, reason: str) -> None:
         logger.warning("Починка: %s не поставлен в «%s»: %s", path, PLAYLIST, exc)
 
 
+HEARD = "заглушённое слово услышано на слух"
+
+
+def ask_clean(path: str) -> dict:
+    """«Запикано — найти чистую» (ревью 20.12, п. 3): одно нажатие вместо
+    пяти-шести и ссылки, найденной самому. Трек — в «Клипы», дальше как всегда:
+    служба ищет сама, найденное ждёт решения там."""
+    from . import library
+
+    library.library_track(path)  # нет такого трека — 404, а не пустая строка в очереди
+    with _LOCK:
+        row = _row(path)
+        if row is not None and row["status"] in ACTIVE:
+            raise Refused(f"Этот трек уже в «{PLAYLIST}»")
+        _insert(path, "queued", auto=False, reason=HEARD)
+        _add_to_playlist(path)
+    _wake.set()
+    return {"path": path, "playlist": PLAYLIST}
+
+
 def probe_later(path: str, reason: str) -> None:
     """Студийная добавлена без сверки с клипом: посмотреть текст позже."""
     try:

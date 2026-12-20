@@ -656,3 +656,16 @@ async function replaceFromPlayer(item) {
 
 /* Список нужен плашке и без «Настроек»: не сразу — первому экрану он не нужен. */
 document.addEventListener("DOMContentLoaded", () => { setTimeout(loadUncensored, 4000); });
+
+/* «Запикано — найти чистую» (ревью 20.12, п. 3): было пять-шесть нажатий и
+ * ссылка, найденная самому. Чистая уже скачана — меняется сразу, как плашкой;
+ * нет — трек уходит в «Клипы», служба ищет сама. */
+async function askCleanVersion(track) {
+    const { title } = trackNames(track);
+    const ready = uncensoredItems.find(i => i.path === track.path && i.kind === "ready");
+    if (ready) { await replaceFromPlayer(ready); return; }
+    try {
+        const { playlist } = await postDecision("/api/repairs/queue", track.path);
+        setPlayerNote(`Ищу чистую версию «${title}» — найденное появится в «${playlist}».`);
+    } catch (e) { setPlayerNote(humanError(e)); }
+}

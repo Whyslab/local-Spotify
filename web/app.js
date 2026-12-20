@@ -2823,6 +2823,7 @@ function openLibraryMenu(button, card, t, rows) {
     /* Не только из подборки и плеера (просьба 22.11.2026). */
     item("Заменить по ссылке…", () => askForReplacement(button, -1, { entry: t }));
     if (canUndoReplacement(t)) item("Откатить замену", () => askUndoReplacement(t));
+    item("Запикано — найти чистую", () => askCleanVersion(t));
     const line = document.createElement("div");
     line.className = "row-menu-line";
     menu.appendChild(line);

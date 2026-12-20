@@ -1561,6 +1561,12 @@ def repairs_keep(req: RepairRequest, authenticated: bool = Depends(verify_token)
     return _repair_call(lambda: repair.keep(req.path))
 
 
+@app.post("/api/repairs/queue")
+def repairs_queue(req: RepairRequest, authenticated: bool = Depends(verify_token)):
+    """«Запикано — найти чистую»: трек в «Клипы», служба ищет сама."""
+    return _repair_call(lambda: repair.ask_clean(req.path))
+
+
 @app.post("/api/repairs/retry")
 def repairs_retry(req: RepairRequest, authenticated: bool = Depends(verify_token)):
     return _repair_call(lambda: repair.retry(req.path))

@@ -986,6 +986,7 @@ def test_undo_and_uncensored_need_the_key(audited):
         ("post", "/api/uncensored/replace-all"),
         ("get", "/api/repairs/replaced"),
         ("post", "/api/repairs/drop-old-sound"),
+        ("post", "/api/repairs/queue"),
     ):
         answer = client.request(method, url, json={"path": TRACK} if method == "post" else None)
         assert answer.status_code == 401, url
@@ -1204,3 +1205,13 @@ def test_dropping_old_sound_frees_the_space_and_ends_undo(lib, tmp_path):
         repair.undo(TRACK)
     _swap(lib, tmp_path, 500)  # следующая замена снова с «Вернуть»
     assert repair.undoable() == [TRACK]
+
+
+def test_heard_censored_puts_the_track_into_clips_once(lib):
+    """Ревью 20.12, п. 3: услышал заглушённое — одно нажатие, дальше служба."""
+    assert repair.ask_clean(TRACK) == {"path": TRACK, "playlist": repair.PLAYLIST}
+    row = db.db_query("SELECT status, auto, reason FROM repairs WHERE path = ?", (TRACK,))[0]
+    assert (row["status"], row["auto"], row["reason"]) == ("queued", 0, repair.HEARD)
+    assert TRACK in [e.path for e in playlists.read(repair.PLAYLIST).entries]
+    with pytest.raises(repair.Refused, match="уже"):
+        repair.ask_clean(TRACK)

@@ -4750,6 +4750,7 @@ function openTrackMenu(button, position) {
     }
     menu.appendChild(item("Заменить по ссылке…", "", () => askForReplacement(button, position)));
     if (canUndoReplacement(entry)) menu.appendChild(item("Откатить замену", "", () => askUndoReplacement(entry)));
+    if (entry && !isOutside(entry)) menu.appendChild(item("Запикано — найти чистую", "", () => askCleanVersion(entry)));
     if (offline.supported && entry && !isOutside(entry)) {
         menu.appendChild(item(isDownloaded(entry.path) ? "Убрать с телефона" : "Скачать на телефон", "",
             () => toggleTrackDownload(entry)));

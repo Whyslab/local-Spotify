@@ -882,6 +882,7 @@ function openPlayerMore(button) {
             askForReplacement(button, -1, { entry: track, host });
         });
         if (canUndoReplacement(track)) item("Откатить замену", () => askUndoReplacement(track));
+        item("Запикано — найти чистую", () => askCleanVersion(track));
         item("Изменить теги…", () => {
             const slot = floatingSlot("Теги трека");
             askEdit(slot, track, []);
