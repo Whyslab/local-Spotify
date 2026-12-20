@@ -3251,6 +3251,7 @@ function renderPlayer() {
         renderedTrack = track;
         setPlayerNote("");
         announceTrack(track);
+        if (typeof offerCleanVersion === "function") offerCleanVersion(track);
     }
     if ("mediaSession" in navigator) {
         navigator.mediaSession.playbackState = audioPaused() ? "paused" : "playing";

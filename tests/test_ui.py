@@ -9825,3 +9825,41 @@ def test_replaced_tracks_can_be_returned_later_and_old_sound_dropped_on_second_p
             "replacedState = {items: [], bytes: 0}; document.getElementById('replacedList').hidden = true;"
             " drawReplaced(); closeToast(); switchView('viewHome')"
         )
+
+
+def test_the_player_offers_the_clean_version_of_the_playing_track(page):
+    """Ревью 20.12, п. 4: играет трек с готовой чистой версией — сразу видно
+    где заглушено и кнопка «Заменить», один раз за загрузку."""
+    sent = []
+
+    def replace(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/uncensored/replace", replace)
+    item = {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "у вас тише: 0:26, 1:10",
+            "clips": 1, "kind": "ready"}  # fmt: skip
+    try:
+        page.evaluate(
+            f"uncensoredItems = [{json.dumps(item)}]; offeredClean.clear();"
+            f" playQueue([{{path: {QUIET_PATH!r}, title: 'Quiet', artist: 'A', duration: 30}}], 0);"
+            " player.audio.pause()"
+        )
+        page.wait_for_function(
+            "document.getElementById('playerNote').textContent.includes('заглушено слово на 0:26, 1:10')"
+        )
+        page.locator("#toast").get_by_role("button", name="Заменить").dispatch_event("click")
+        # Итог в записке сразу сменяет перезагрузка звука (здесь файла нет) — смотрим состояние.
+        page.wait_for_function(f"undoablePaths.has({QUIET_PATH!r})")
+        assert sent == [{"path": QUIET_PATH}]
+        assert page.evaluate("uncensoredItems.length") == 0
+        # Тот же трек ещё раз — уже не предлагается.
+        page.evaluate(
+            f"uncensoredItems = [{json.dumps(item)}]; renderedTrack = null; renderPlayer()"
+        )
+        assert "заглушено" not in page.locator("#playerNote").inner_text()
+    finally:
+        page.unroute("**/api/uncensored/replace")
+        page.evaluate(
+            "uncensoredItems = []; offeredClean.clear(); undoablePaths = new Set(); closeToast()"
+        )

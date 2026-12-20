@@ -618,3 +618,41 @@ async function dropOldSound(button) {
     await loadReplaced();
     await loadSoundChecks();
 }
+
+/* ---------------- Плашка в плеере ----------------
+ * Ревью 20.12, п. 4: играет трек, для которого чистая версия уже есть, —
+ * сразу видно и рядом «Заменить». Один раз за загрузку на трек: не надоедать. */
+
+const offeredClean = new Set();
+
+function offerCleanVersion(track) {
+    const item = track && uncensoredItems.find(i => i.path === track.path);
+    if (!item || offeredClean.has(item.path) || uncensoredAll.running) return;
+    offeredClean.add(item.path);
+    const at = (/тише: ([\d:, ]+)/.exec(item.why) || [])[1];
+    const where = at ? ` на ${at.trim().replace(/,\s*$/, "")}` : "";
+    if (item.kind === "ready") {
+        setPlayerNoteAction(`Здесь заглушено слово${where} — есть версия без цензуры`, "Заменить",
+            () => replaceFromPlayer(item));
+    } else {
+        setPlayerNoteAction(`Возможно, здесь заглушено слово — есть версия без цензуры`, "Сравнить", () => {
+            uncensoredAt = Math.max(0, uncensoredItems.indexOf(item));
+            openUncensoredInSettings();
+        });
+    }
+}
+
+async function replaceFromPlayer(item) {
+    setPlayerNote("Заменяю — несколько секунд…");
+    try {
+        await postDecision("/api/uncensored/replace", item.path);
+    } catch (e) { setPlayerNote(humanError(e)); return; }
+    uncensoredItems = uncensoredItems.filter(i => i.path !== item.path);
+    undoablePaths.add(item.path);
+    drawUncensored();
+    setPlayerNoteAction(`«${item.title}» — теперь без цензуры`, "Вернуть", () => undoReplacement(item.path, item.title));
+    await applyReplacement(item.path, item.path);
+}
+
+/* Список нужен плашке и без «Настроек»: не сразу — первому экрану он не нужен. */
+document.addEventListener("DOMContentLoaded", () => { setTimeout(loadUncensored, 4000); });

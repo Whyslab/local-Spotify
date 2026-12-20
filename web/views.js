@@ -681,7 +681,7 @@ function refreshHomeUncensored() {
 function openUncensoredInSettings() {
     switchView("viewService");
     const box = document.getElementById("uncensoredCard");
-    if (box && box.hidden) toggleUncensored();
+    if (box && box.hidden) toggleUncensored(); else drawUncensored();
     document.getElementById("serviceUncensored").scrollIntoView({ block: "start" });
 }
 
