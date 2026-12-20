@@ -26,6 +26,7 @@ LINES = [
     {"at": 29.5, "line": "Курим дурь до утра"},
     {"at": 33.0, "line": "Конец"},
 ]
+CLEAN_LINES = [{"at": 10.0, "line": "Всё хорошо"}, {"at": 33.0, "line": "Конец"}]
 
 
 @pytest.fixture()
@@ -175,10 +176,23 @@ def test_nothing_wrong_means_no_better_version():
     result = repair.assess(
         233.0,
         [{"video_id": "s", "kind": "studio", "duration": 234, "compared": compared(0.99)}],
-        LINES,
+        CLEAN_LINES,
     )
     assert result["problems"] == [] and not result["better"]
     assert result["best"] == "s"  # предложить всё равно можно — решает человек
+
+
+def test_identical_versions_of_a_song_about_drugs_are_not_called_clean():
+    """Ревью 20.12, п. 8: у всех версий вырезано одно и то же — отличий нет,
+    но это не «чисто», а «чистой не нашлось»; и лучшей версия от этого не стала."""
+    result = repair.assess(
+        233.0,
+        [{"video_id": "s", "kind": "studio", "duration": 234, "compared": compared(0.99)}],
+        LINES,
+    )
+    assert [p["kind"] for p in result["problems"]] == ["unclear"]
+    assert "«Курим»" in result["problems"][0]["text"]
+    assert not result["better"]
 
 
 def test_a_recording_matching_no_version_is_another_recording():
@@ -211,7 +225,7 @@ def test_a_quiet_place_without_a_word_is_no_muted_word():
         ],  # fmt: skip
         LINES,
     )
-    assert result["problems"] == []
+    assert "words" not in [p["kind"] for p in result["problems"]]
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +370,7 @@ def test_an_auto_queued_track_found_fine_leaves_klipy_by_itself(lib, monkeypatch
         and into / "stud.m4a"))  # fmt: skip
     monkeypatch.setattr(censor, "available", lambda: True)
     monkeypatch.setattr(censor, "compare", lambda f, c: compared(0.99, file_s=1, cand_s=1))
-    monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: LINES)
+    monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: CLEAN_LINES)
     monkeypatch.setattr(repair, "_cut", lambda *a: True)
 
     repair.queue_auto(TRACK, "проверь")
@@ -365,6 +379,25 @@ def test_an_auto_queued_track_found_fine_leaves_klipy_by_itself(lib, monkeypatch
 
     assert _klipy() == []
     assert _row()["status"] == "kept"
+
+
+def test_an_auto_queued_track_whose_versions_are_all_muted_stays(lib, monkeypatch):
+    """Ревью 20.12, п. 8: та же сверка, но в тексте слова про наркотики —
+    одинаковые версии ничего не доказывают: трек остаётся ждать уха."""
+    monkeypatch.setattr(studio, "candidates", lambda a, t: [found("stud", "studio", 1)])
+    monkeypatch.setattr(repair, "_download", lambda cand, into: (
+        into.mkdir(parents=True, exist_ok=True) or shutil.copy(FIXTURE, into / "stud.m4a")
+        and into / "stud.m4a"))  # fmt: skip
+    monkeypatch.setattr(censor, "available", lambda: True)
+    monkeypatch.setattr(censor, "compare", lambda f, c: compared(0.99, file_s=1, cand_s=1))
+    monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: LINES)
+    monkeypatch.setattr(repair, "_cut", lambda *a: True)
+
+    repair.queue_auto(TRACK, "проверь")
+    repair.process_one()
+
+    assert _klipy() == [TRACK]
+    assert _row()["status"] == "ready"
 
 
 def test_an_auto_queued_track_with_nothing_to_compare_stays(lib, monkeypatch):
