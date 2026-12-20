@@ -9652,3 +9652,27 @@ def test_reloading_the_playing_track_takes_the_new_files_gain(page):
     page.wait_for_function("player.trackGain === -3")
     page.evaluate("reloadCurrentSource()")
     page.wait_for_function("player.trackGain === -9.5", timeout=5000)
+
+
+def test_listen_comes_back_when_the_last_uncensored_decision_is_undone(page):
+    """Ревью 20.12, п. 16: разобрал последний трек, нажал «Отменить» — трек
+    вернулся в список, а кнопки «Послушать» не было до перезагрузки."""
+    item = {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "тише: 0:26", "clips": 2}
+    try:
+        page.evaluate("switchView('viewService')")
+        page.evaluate(
+            f"uncensoredItems = [{json.dumps(item)}];"
+            " document.getElementById('uncensoredCard').hidden = false; drawUncensored();"
+            " uncensoredItems = []; drawUncensored();"  # последний разобран
+            f" uncensoredItems = [{json.dumps(item)}]; drawUncensored();"  # «Отменить»
+        )
+        toggle = page.locator("#serviceUncensored button")
+        # content-visibility: auto — раздел отрисуется, когда до него дойдут.
+        page.locator("#serviceUncensored").scroll_into_view_if_needed()
+        toggle.wait_for(state="visible", timeout=3000)
+        assert toggle.inner_text() == "Послушать"
+    finally:
+        page.evaluate(
+            "uncensoredItems = []; document.getElementById('uncensoredCard').hidden = true;"
+            " drawUncensored(); switchView('viewHome')"
+        )

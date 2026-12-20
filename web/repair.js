@@ -291,6 +291,10 @@ function drawUncensored() {
     const toggle = line.querySelector("button");
     toggle.textContent = open ? "Свернуть" : "Послушать";
     toggle.setAttribute("aria-expanded", String(open));
+    /* Кнопка видна всегда, когда есть что разбирать: «Отменить» у последнего
+     * трека возвращает его в список при свёрнутой карточке, и прежнее
+     * «спрятать» оставалось (ревью 20.12, п. 16). */
+    toggle.hidden = false;
     if (!open) { box.replaceChildren(); return; }
     if (!left) { box.replaceChildren(); box.hidden = true; toggle.hidden = true; return; }
     toggle.hidden = false;
