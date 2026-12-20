@@ -388,6 +388,7 @@ async function replaceAllUncensored() {
         setPlayerNote(`Без цензуры: заменено ${uncensoredAll.done - failed}`
             + (failed ? `, не вышло ${failed} — они остались в списке.` : ". Вернуть — в «Настройках» → «Заменено»."));
         await loadUndoable();
+        await loadReplaced();
     }, 3000);
 }
 
@@ -531,5 +532,89 @@ async function searchOldSound() {
 
 async function undoSoundCheck(item) {
     await undoReplacement(item.path, item.title);
+    await loadSoundChecks();
+}
+
+/* ---------------- Заменено ----------------
+ * Ревью 20.12, п. 15: «Вернуть» в записке жило 12 секунд, потом откат был
+ * только в меню трека — надо было помнить, какой менял. Здесь все замены,
+ * которые можно вернуть. П. 40: старый звук держит место, по сроку его не
+ * чистить (на нём держится «Вернуть») — только этой кнопкой, в два нажатия. */
+
+let replacedState = { items: [], bytes: 0 };
+
+async function loadReplaced() {
+    if (!document.getElementById("serviceReplaced")) return;
+    try {
+        const r = await fetch("/api/repairs/replaced", { headers: headers(), cache: "no-store" });
+        if (!r.ok) { serviceLoadFailed("loadReplaced"); return; }
+        serviceLoaded("loadReplaced");
+        replacedState = await r.json();
+    } catch (e) { serviceLoadFailed("loadReplaced"); return; }
+    drawReplaced();
+}
+
+function toggleReplaced() {
+    const box = document.getElementById("replacedList");
+    box.hidden = !box.hidden;
+    drawReplaced();
+}
+
+function megabytes(bytes) {
+    return `${Math.max(1, Math.round(bytes / 1048576))} МБ`;
+}
+
+function drawReplaced() {
+    const { items, bytes } = replacedState;
+    const line = document.getElementById("serviceReplaced");
+    const box = document.getElementById("replacedList");
+    const toggle = line.querySelector("button[aria-controls]");
+    line.hidden = !items.length;
+    line.querySelector("span").textContent =
+        `Заменено: ${plural(items.length, "трек", "трека", "треков")} — каждый можно вернуть.`;
+    if (!items.length) box.hidden = true;
+    toggle.textContent = box.hidden ? "Показать" : "Свернуть";
+    toggle.setAttribute("aria-expanded", String(!box.hidden));
+    if (box.hidden) { box.replaceChildren(); return; }
+    const day = (at) => new Date(at * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+    const list = document.createElement("ul");
+    list.append(...items.map(item => {
+        const back = repairButton("Вернуть", "ghost", async () => {
+            await undoReplacement(item.path, item.title);
+            await loadReplaced();
+            await loadSoundChecks();
+        });
+        back.setAttribute("aria-label", "Вернуть прежний звук: " + item.title);
+        return soundCheckRow(item, "заменён " + day(item.at), back);
+    }));
+    const drop = repairButton(`Старый звук не нужен — стереть (${megabytes(bytes)})`, "ghost", () => askDropOldSound(drop));
+    box.replaceChildren(list, drop);
+}
+
+/* Второе нажатие — в течение 8 секунд; без confirm(): он останавливает страницу. */
+function askDropOldSound(button) {
+    if (button.dataset.sure === "1") { dropOldSound(button); return; }
+    button.dataset.sure = "1";
+    button.classList.add("danger");
+    button.textContent = "Точно? Вернуть будет нельзя — стереть";
+    setTimeout(() => {
+        if (!button.isConnected || button.disabled) return;
+        delete button.dataset.sure;
+        button.classList.remove("danger");
+        button.textContent = `Старый звук не нужен — стереть (${megabytes(replacedState.bytes)})`;
+    }, 8000);
+}
+
+async function dropOldSound(button) {
+    button.disabled = true;
+    try {
+        const { freed } = await postDecision("/api/repairs/drop-old-sound", "");
+        undoablePaths = new Set();
+        setPlayerNote(`Старый звук стёрт: освободилось ${megabytes(freed)}.`);
+    } catch (e) {
+        button.disabled = false;
+        setPlayerNote(humanError(e));
+    }
+    await loadReplaced();
     await loadSoundChecks();
 }

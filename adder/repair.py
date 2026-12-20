@@ -1132,6 +1132,47 @@ def undoable() -> list[str]:
     ]
 
 
+def replaced() -> dict:
+    """«Заменено» в «Настройках» (ревью 20.12, п. 15): все замены, которые можно
+    вернуть, новые первыми, и сколько места держит старый звук (п. 40)."""
+    from . import library
+
+    rows = db.db_query(
+        "SELECT path, copy, at, MAX(id) FROM repair_swaps WHERE state = 'done' GROUP BY path"
+    )
+    items = []
+    for r in sorted(rows, key=lambda r: -r["at"]):
+        if not ((BACKUP_DIR / r["copy"]).is_file() and (config.LIBRARY / r["path"]).is_file()):
+            continue
+        row = library.row_for(r["path"]) or {}
+        items.append(
+            {
+                "path": r["path"],
+                "title": row.get("title") or Path(r["path"]).stem,
+                "artist": row.get("artist") or "",
+                "at": r["at"],
+            }
+        )
+    size = (
+        sum(f.stat().st_size for f in BACKUP_DIR.rglob("*") if f.is_file())
+        if BACKUP_DIR.is_dir()
+        else 0
+    )
+    return {"items": items, "bytes": size}
+
+
+def drop_old_sound() -> dict:
+    """«Старый звук не нужен»: снятые версии стираются, «Вернуть» пропадает у
+    всех замен. Только кнопкой, по решению владельца (ревью 20.12, п. 40)."""
+    with _LOCK:
+        freed = replaced()["bytes"]
+        if BACKUP_DIR.is_dir():
+            shutil.rmtree(BACKUP_DIR)
+        db.db_exec("UPDATE repair_swaps SET state = 'dropped' WHERE state = 'done'")
+    logger.info("Починка: старый звук стёрт, освобождено %d байт", freed)
+    return {"freed": freed}
+
+
 def forget_swaps(*paths: str) -> None:
     """Файл на этом пути сменился не здесь — прежние замены уже не про него."""
     for path in paths:

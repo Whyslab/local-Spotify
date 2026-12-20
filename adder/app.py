@@ -1566,6 +1566,18 @@ def repairs_retry(req: RepairRequest, authenticated: bool = Depends(verify_token
     return _repair_call(lambda: repair.retry(req.path))
 
 
+@app.get("/api/repairs/replaced")
+def repairs_replaced(authenticated: bool = Depends(verify_token)):
+    """«Заменено»: что можно вернуть, и сколько места держит старый звук."""
+    return repair.replaced()
+
+
+@app.post("/api/repairs/drop-old-sound")
+def repairs_drop_old_sound(authenticated: bool = Depends(verify_token)):
+    """Стереть старый звук всех замен — после этого их не вернуть."""
+    return repair.drop_old_sound()
+
+
 @app.get("/api/repairs/undoable")
 def repairs_undoable(authenticated: bool = Depends(verify_token)):
     """У каких треков есть «Откатить замену»."""

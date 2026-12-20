@@ -9762,14 +9762,66 @@ def test_replace_all_ready_clean_versions_and_show_the_rest_with_a_mark(page):
 
 def test_home_offers_to_replace_the_ready_clean_versions(page):
     """Ревью 20.12, п. 1: экран лежал внизу «Настроек» — теперь карточка на главной."""
-    page.evaluate("switchView('viewHome')")
-    page.evaluate(
-        "renderLabHome({moods: [], uncensored: {ready: 44, other: 79,"
-        " all: {running: false, done: 0, total: 0, failed: []}}})"
+    # Одним вызовом: настоящая главная, догрузившись, перерисовала бы свою.
+    text, label, gone = page.evaluate(
+        """() => {
+            renderLabHome({moods: [], uncensored: {ready: 44, other: 79,
+                all: {running: false, done: 0, total: 0, failed: []}}});
+            refreshHomeUncensored();
+            const section = [...document.querySelectorAll("#homeBody .o-section")]
+                .find((s) => s.textContent.includes("Без цензуры"));
+            const out = [section ? section.innerText : "",
+                section ? section.querySelector("#homeUncensoredAll").innerText : ""];
+            renderLabHome({moods: [], uncensored: {ready: 0, other: 79, all: {}}});
+            out.push(![...document.querySelectorAll("#homeBody .o-section")]
+                .some((s) => s.textContent.includes("Без цензуры")));
+            return out;
+        }"""
     )
-    section = page.locator("#homeBody .o-section", has_text="Без цензуры")
-    section.wait_for()
-    assert "44 треков" in section.inner_text()
-    assert section.locator("#homeUncensoredAll").inner_text() == "Заменить все (44)"
-    page.evaluate("renderLabHome({moods: [], uncensored: {ready: 0, other: 79, all: {}}})")
-    assert page.locator("#homeBody .o-section", has_text="Без цензуры").count() == 0
+    assert "44 треков" in text
+    assert label == "Заменить все (44)"
+    assert gone
+
+
+def test_replaced_tracks_can_be_returned_later_and_old_sound_dropped_on_second_press(page):
+    """Ревью 20.12, п. 15 и 40: «Вернуть» — не 12 секунд, а в списке; старый
+    звук стирается только вторым нажатием."""
+    listing = {"items": [{"path": QUIET_PATH, "title": "Quiet", "artist": "A", "at": 1797800000}],
+               "bytes": 383 * 1048576}  # fmt: skip
+    sent = []
+    page.route("**/api/repairs/replaced", lambda route: route.fulfill(json=listing))
+
+    def post(route):
+        sent.append(route.request.url.rsplit("/", 1)[-1])
+        listing["items"] = []
+        route.fulfill(
+            json={"freed": 383 * 1048576} if "drop" in route.request.url else {"ok": True}
+        )
+
+    page.route("**/api/repairs/drop-old-sound", post)
+    page.route("**/api/repairs/undo", post)
+    try:
+        page.evaluate("switchView('viewService')")
+        line = page.locator("#serviceReplaced")
+        line.wait_for(state="visible", timeout=5000)
+        assert "Заменено: 1 трек" in line.inner_text()
+        line.get_by_role("button", name="Показать").click()
+        box = page.locator("#replacedList")
+        assert "Quiet" in box.inner_text()
+        assert box.get_by_role("button", name="Вернуть прежний звук: Quiet").count() == 1
+        drop = box.get_by_role("button", name="Старый звук не нужен — стереть (383 МБ)")
+        drop.click()
+        assert sent == []  # первое нажатие только спрашивает
+        box.get_by_role("button", name="Точно? Вернуть будет нельзя — стереть").click()
+        page.wait_for_function(
+            "document.getElementById('playerNote').textContent.includes('освободилось 383 МБ')"
+        )
+        assert sent == ["drop-old-sound"]
+        line.wait_for(state="hidden")
+    finally:
+        for url in ("replaced", "drop-old-sound", "undo"):
+            page.unroute("**/api/repairs/" + url)
+        page.evaluate(
+            "replacedState = {items: [], bytes: 0}; document.getElementById('replacedList').hidden = true;"
+            " drawReplaced(); closeToast(); switchView('viewHome')"
+        )

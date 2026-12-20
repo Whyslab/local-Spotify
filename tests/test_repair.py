@@ -825,6 +825,8 @@ def test_undo_refuses_a_path_outside_the_library(lib):
 
 @pytest.fixture()
 def audited(lib):
+    # «Заменить все» помнит ход в памяти модуля: прошлый тест не должен в нём остаться.
+    uncensored._all.update(running=False, done=0, total=0, failed=[], finished=None)
     for name in ("keep", "clips"):
         (uncensored.DATA / name).mkdir(parents=True)
     subprocess.run(
@@ -982,6 +984,8 @@ def test_undo_and_uncensored_need_the_key(audited):
         ("post", "/api/uncensored/replace"),
         ("post", "/api/uncensored/keep"),
         ("post", "/api/uncensored/replace-all"),
+        ("get", "/api/repairs/replaced"),
+        ("post", "/api/repairs/drop-old-sound"),
     ):
         answer = client.request(method, url, json={"path": TRACK} if method == "post" else None)
         assert answer.status_code == 401, url
@@ -1134,7 +1138,7 @@ def test_a_failed_examination_does_not_undo_a_decision(lib, tmp_path, monkeypatc
 def test_a_broken_audit_file_is_an_empty_list(lib, state):
     uncensored.DATA.mkdir(parents=True)
     (uncensored.DATA / "state.json").write_text(state.replace('"T"', json.dumps(TRACK)))
-    assert uncensored.listing() == {"items": []}
+    assert uncensored.listing()["items"] == []
 
 
 def test_an_unchecked_interrupted_swap_waits_for_the_next_start(lib, tmp_path, monkeypatch):
@@ -1174,3 +1178,29 @@ def test_old_swaps_do_not_overwrite_what_the_owner_just_did(examined, lib, tmp_p
     repair.undo(TRACK)
     assert _samples(lib) == second
     assert first in _kept_sounds()
+
+
+def test_replaced_lists_every_undoable_swap_newest_first(lib, tmp_path):
+    """Ревью 20.12, п. 15: «Вернуть» жило 12 секунд, потом надо было помнить трек."""
+    assert repair.replaced() == {"items": [], "bytes": 0}
+    _swap(lib, tmp_path, 300)
+    listing = repair.replaced()
+    assert [i["path"] for i in listing["items"]] == [TRACK]
+    assert listing["items"][0]["title"] == "Champagne Squirt"
+    assert listing["bytes"] > 0
+    repair.undo(TRACK)
+    assert repair.replaced()["items"] == []
+
+
+def test_dropping_old_sound_frees_the_space_and_ends_undo(lib, tmp_path):
+    """Ревью 20.12, п. 40: папка растёт; чистить по сроку нельзя — на ней
+    держится «Вернуть». Только кнопкой, и после неё вернуть нечего."""
+    sound = _swap(lib, tmp_path, 300)
+    assert repair.drop_old_sound()["freed"] > 0
+    assert not repair.BACKUP_DIR.exists() or not any(repair.BACKUP_DIR.rglob("*"))
+    assert repair.undoable() == [] and repair.replaced()["items"] == []
+    assert _samples(lib) == sound  # новый звук на месте
+    with pytest.raises(repair.Refused):
+        repair.undo(TRACK)
+    _swap(lib, tmp_path, 500)  # следующая замена снова с «Вернуть»
+    assert repair.undoable() == [TRACK]
