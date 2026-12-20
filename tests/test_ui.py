@@ -9632,3 +9632,23 @@ def test_a_held_enter_decides_only_one_uncensored_track(page):
             "document.getElementById('uncensoredCard').hidden = true; drawUncensored();"
             "switchView('viewHome')"
         )
+
+
+def test_reloading_the_playing_track_takes_the_new_files_gain(page):
+    """Ревью 20.12, п. 14: после замены играющего трека новая версия звучала с
+    поправкой ReplayGain старого файла, пока трек не включат заново."""
+    loud = "Loud Band/Singles/Loud.opus"
+    gains = iter([-3.0, -9.5])
+
+    def stream_url(route):
+        body = route.fetch().json()
+        body["gain"] = next(gains, -9.5)
+        route.fulfill(json=body)
+
+    page.route("**/api/stream-url*", stream_url)
+    page.evaluate(
+        f"playQueue([{{path: '{loud}', title: 'Loud', artist: 'Loud Band', duration: 1888}}], 0)"
+    )
+    page.wait_for_function("player.trackGain === -3")
+    page.evaluate("reloadCurrentSource()")
+    page.wait_for_function("player.trackGain === -9.5", timeout=5000)

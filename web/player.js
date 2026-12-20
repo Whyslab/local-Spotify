@@ -3177,8 +3177,13 @@ async function reloadCurrentSource(from = null) {
     const at = from === null ? player.audio.currentTime : from;
     const wasPlaying = !player.audio.paused;
     try {
-        const { url } = await streamUrlFor(track.path, true);
+        const { url, gain } = await streamUrlFor(track.path, true);
         if (generation !== player.generation) return "stale";
+        /* Громкость — от того файла, что теперь лежит по пути: после замены
+         * играющего трека оставалась поправка старого (ревью 20.12, п. 14). */
+        player.trackGain = gain;
+        player.boost = boostAt(track.path, at);
+        applyVolume();
         player.audio.src = url;
         player.audio.currentTime = at;
         if (wasPlaying) await player.audio.play();
