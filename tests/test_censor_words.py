@@ -69,3 +69,29 @@ def test_drugs_and_swearing_are_told_apart():
     assert drug_hits("Да, я ёбаный G.O.A.T") == []
     assert swear_hits("Да, я ёбаный G.O.A.T")
     assert drug_hits("Индика — подруга") and swear_hits("Индика — подруга") == []
+
+
+def test_words_missing_from_the_dictionary_until_the_review_of_20_12():
+    """Ревью 20.12, п. 5: трек только с такими словами на цензуру не проверялся."""
+    from adder.censor_words import drug_hits
+
+    for line in (
+        "Курим траву на крыше",
+        "Город наркоты",
+        "Я спайс не трогаю",
+        "Где мой герыч",
+        "Капнул ЛСД",
+        "Давай дунем ещё",
+        "Барыга на районе",
+        "Таблы в кармане",
+        "Бахнул и поплыл",
+        "Molly, MDMA и coke",
+    ):
+        assert drug_hits(line), line
+
+
+def test_the_new_words_leave_ordinary_lines_alone():
+    from adder.censor_words import drug_hits
+
+    for line in ("Таблица умножения", "Трамвай идёт", "Дуновение ветра", "Табло горит"):
+        assert drug_hits(line) == [], line
