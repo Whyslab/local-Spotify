@@ -561,6 +561,7 @@ function openShuffleChoice(anchor, plain, smart) {
         menu.style.top = "auto";
         menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
     }
+    keepMenuInView(menu);
     anchor.setAttribute("aria-expanded", "true");
     openMenu = { menu, button: anchor };
     document.addEventListener("keydown", menuKeydown, true);
@@ -1288,6 +1289,7 @@ async function openArtistMenu(anchor, name) {
         menu.style.top = "auto";
         menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
     }
+    keepMenuInView(menu);
     anchor.setAttribute("aria-expanded", "true");
     openMenu = { menu, button: anchor };
     document.addEventListener("keydown", menuKeydown, true);

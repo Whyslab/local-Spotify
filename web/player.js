@@ -4606,6 +4606,31 @@ function menuScrolled(event) {
 }
 
 /* Верх, выше которого меню не встаёт: под «чёлкой» и часами пункты не нажать. */
+/* Меню, поставленное над кнопкой или под ней, не должно уходить за край:
+ * в большом плеере на ноутбуке (окно 603 точки) меню из 14 пунктов уходило
+ * верхом на 78 точек, и «Убрать из любимого» было не достать (ревью 20.12).
+ * Не помещается — встаёт к краю и листается внутри. */
+function keepMenuInView(menu) {
+    const ceiling = menuCeiling();
+    const floor = menuFloor() - 8;
+    const room = Math.max(floor - ceiling, 120);
+    if (menu.offsetHeight > room) {
+        menu.style.maxHeight = room + "px";
+        menu.style.overflowY = "auto";
+    }
+    // По заданным top/bottom, а не по getBoundingClientRect: меню ещё растёт из scale(.96).
+    const top = menu.style.top && menu.style.top !== "auto"
+        ? parseFloat(menu.style.top)
+        : window.innerHeight - parseFloat(menu.style.bottom || "0") - menu.offsetHeight;
+    if (top < ceiling) {
+        menu.style.bottom = "auto";
+        menu.style.top = Math.round(ceiling) + "px";
+    } else if (top + menu.offsetHeight > floor) {
+        menu.style.top = "auto";
+        menu.style.bottom = Math.round(window.innerHeight - floor) + "px";
+    }
+}
+
 function menuCeiling() {
     const probe = document.createElement("div");
     probe.style.cssText = "position:fixed;top:env(safe-area-inset-top,0px);visibility:hidden";
@@ -4789,6 +4814,7 @@ function openPlaylistMenu(button) {
         menu.style.top = "auto";
         menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
     }
+    keepMenuInView(menu);
     button.setAttribute("aria-expanded", "true");
     openMenu = { menu, button };
     document.addEventListener("keydown", menuKeydown, true);

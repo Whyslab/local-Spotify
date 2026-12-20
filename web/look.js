@@ -905,6 +905,7 @@ function openPlayerMore(button) {
     } else {
         menu.style.top = Math.round(box.bottom + 6) + "px";
     }
+    keepMenuInView(menu);
     button.setAttribute("aria-expanded", "true");
     openMenu = { menu, button };
     document.addEventListener("keydown", menuKeydown, true);
