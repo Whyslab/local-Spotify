@@ -25,6 +25,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import mutagen
@@ -2213,11 +2214,39 @@ _KEPT_ATOMS = (
 )
 
 
+_BRACKETS = re.compile(r"[(\[]([^)\]]*)[)\]]")
+
+
+def _fold_title(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower().replace("ё", "е")).split())
+
+
+def _same_song(old_title: str, new_title: str, old_artist: str) -> bool:
+    """Новое имя — то же, что старое, только с мусором YouTube вокруг.
+
+    «Cristoforo Colombo» → «Cristoforo Colombo (English Subtitles)» или
+    «FRIENDLY THUG 52 NGG - Cristoforo Colombo» — та же песня. А «Как делишки
+    (acoustic)» → «Как делишки» — уже другая версия: пометка старого имени
+    пропала, и старое имя было бы враньём (рецензия 20.12).
+    """
+    old_parts = {_fold_title(p) for p in _BRACKETS.findall(old_title)} - {""}
+    new_parts = {_fold_title(p) for p in _BRACKETS.findall(new_title)}
+    old_base = _fold_title(_BRACKETS.sub(" ", old_title))
+    new_base = _fold_title(_BRACKETS.sub(" ", new_title))
+    if not old_base or not old_parts <= new_parts:
+        return False
+    artists = {_fold_title(old_artist)} | {
+        _fold_title(a) for a in re.split(r",|&| feat\.? | ft\.? ", old_artist, flags=re.I)
+    }
+    return new_base == old_base or any(a and new_base == f"{a} {old_base}" for a in artists)
+
+
 def _keep_old_names(old_rel: str, new: Path) -> Path | None:
     """Переписать в ``new`` теги старого трека; вернуть, куда класть новый файл.
 
     Только MP4 → MP4: у других контейнеров теги другие, и замена идёт по-старому,
-    со своими именами. Старого файла нет — тоже по-старому.
+    со своими именами. Старого файла нет или новая версия — другая песня по
+    имени (``_same_song``) — тоже по-старому.
     """
     try:
         old = library.library_track(old_rel)
@@ -2228,16 +2257,23 @@ def _keep_old_names(old_rel: str, new: Path) -> Path | None:
     try:
         before = MP4(old)
         after = MP4(new)
-        if not (before.tags or {}).get("\xa9nam"):
+        kept: Any = before.tags or {}
+        new_tags: Any = after.tags or {}
+        old_title = "".join(kept.get("\xa9nam") or [])
+        new_title = "".join(new_tags.get("\xa9nam") or [])
+        old_artist = "".join(kept.get("\xa9ART") or [])
+        if not old_title or not _same_song(old_title, new_title, old_artist):
             return None
         for atom in _KEPT_ATOMS:
-            if atom in before.tags:
-                after[atom] = before.tags[atom]
+            if atom in kept:
+                after[atom] = kept[atom]
         after.save()
     except Exception as exc:  # noqa: BLE001 — не вышло: замена со своими именами
         logger.warning("Теги старого трека не перенесены: %s", exc)
         return None
-    return old
+    # Путь — от config.LIBRARY, а не разрешённый: дальше от него берут
+    # relative_to(config.LIBRARY), и фонотека по ссылке иначе падала (рецензия).
+    return config.LIBRARY / old.relative_to(config.LIBRARY.resolve())
 
 
 def _names_the_same_file(rel_path: str, target: Path) -> bool:

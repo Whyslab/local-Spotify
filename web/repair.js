@@ -265,9 +265,10 @@ async function loadUncensored() {
     if (!line) return;
     try {
         const r = await fetch("/api/uncensored", { headers: headers(), cache: "no-store" });
-        if (!r.ok) { serviceLoadFailed(); return; }
+        if (!r.ok) { serviceLoadFailed("loadUncensored"); return; }
+        serviceLoaded("loadUncensored");
         uncensoredItems = (await r.json()).items;
-    } catch (e) { serviceLoadFailed(); return; /* без сети — что было, то и показано */ }
+    } catch (e) { serviceLoadFailed("loadUncensored"); return; /* без сети — что было, то и показано */ }
     uncensoredAt = Math.min(uncensoredAt, Math.max(uncensoredItems.length - 1, 0));
     drawUncensored();
 }
@@ -385,9 +386,10 @@ async function loadSoundChecks() {
     if (!document.getElementById("serviceSound")) return;
     try {
         const r = await fetch("/api/sound", { headers: headers(), cache: "no-store" });
-        if (!r.ok) { serviceLoadFailed(); return; }
+        if (!r.ok) { serviceLoadFailed("loadSoundChecks"); return; }
+        serviceLoaded("loadSoundChecks");
         soundChecks = await r.json();
-    } catch (e) { serviceLoadFailed(); return; /* без сети — что было, то и показано */ }
+    } catch (e) { serviceLoadFailed("loadSoundChecks"); return; /* без сети — что было, то и показано */ }
     drawSoundChecks();
 }
 

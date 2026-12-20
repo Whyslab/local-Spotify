@@ -76,7 +76,7 @@ def test_words_missing_from_the_dictionary_until_the_review_of_20_12():
     from adder.censor_words import drug_hits
 
     for line in (
-        "Курим траву на крыше",
+        "Где трава, там и мы",
         "Город наркоты",
         "Я спайс не трогаю",
         "Где мой герыч",
@@ -85,7 +85,10 @@ def test_words_missing_from_the_dictionary_until_the_review_of_20_12():
         "Барыга на районе",
         "Таблы в кармане",
         "Бахнул и поплыл",
-        "Molly, MDMA и coke",
+        "MDMA в кармане",
+        "Ещё немного coke",
+        "Она дунула и ушла",
+        "LSD и марки",
     ):
         assert drug_hits(line), line
 

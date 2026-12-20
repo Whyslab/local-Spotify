@@ -34,7 +34,7 @@ let navigation = 0;
 
 /* Первый экран нарисован тем, что пришло с сервера (или копией списка фонотеки с
  * телефона — её видно так же), — точка «готово», до которой
- * меряется скорость открытия (scripts/measure_ui.py, measure_window.py). Один раз
+ * меряется скорость открытия (scripts/measure_ui.py). Один раз
  * за жизнь страницы: дальше — переходы, а не открытие. Метка ставится в кадре
  * после отрисовки, а не в момент вставки узлов. */
 let appReady = false;
@@ -1080,15 +1080,26 @@ let libraryHealthRunning = false;
 
 /* Настройки: списки грузятся порознь, и без связи каждый молча оставался
  * пустым (ревью 20.12, п. 17). Сбой любого — одна строка с «Повторить». */
+const serviceFailed = new Set();
+
 function loadServiceLists() {
-    const note = document.getElementById("serviceOffline");
-    if (note) note.hidden = true;
     libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks();
 }
 
-function serviceLoadFailed() {
+/* Строка видна, пока хоть один список не загрузился в последний раз: опрос
+ * «Фонотеки» или «Повторить» её снимают сами (рецензия 20.12). */
+function serviceLoadFailed(name) {
+    serviceFailed.add(name);
+    drawServiceOffline();
+}
+
+function serviceLoaded(name) {
+    if (serviceFailed.delete(name)) drawServiceOffline();
+}
+
+function drawServiceOffline() {
     const note = document.getElementById("serviceOffline");
-    if (note) note.hidden = false;
+    if (note) note.hidden = serviceFailed.size === 0;
 }
 
 async function libraryHealth() {
@@ -1098,7 +1109,8 @@ async function libraryHealth() {
     if (!box || !view || view.hidden) return;
     try {
         const r = await fetch("/api/library/health", { headers: headers() });
-        if (!r.ok) { serviceLoadFailed(); return; }
+        if (!r.ok) { serviceLoadFailed("libraryHealth"); return; }
+        serviceLoaded("libraryHealth");
         const data = await r.json();
         const job = data.job || {};
         libraryHealthRunning = Boolean(job.running);
@@ -1146,7 +1158,7 @@ async function libraryHealth() {
             jobNote.textContent = "";
         }
     } catch (e) {
-        // Следующий опрос повторит.
+        serviceLoadFailed("libraryHealth");  // следующий опрос повторит
     }
 }
 
@@ -1227,13 +1239,14 @@ async function blindScore() {
     const box = document.getElementById("blindScore");
     try {
         const r = await fetch("/api/shuffle/blind/results", { headers: headers() });
-        if (!r.ok) { serviceLoadFailed(); return; }
+        if (!r.ok) { serviceLoadFailed("blindScore"); return; }
+        serviceLoaded("blindScore");
         const data = await r.json();
         box.textContent = data.decided
             ? `Сравнений: ${data.decided}, новую выбрали ${data.smart_chosen}`
                 + (data.decided >= 10 ? (data.passes ? " — новая лучше." : " — пока не лучше.") : ".")
             : "Сравнений пока не было.";
-    } catch (e) { serviceLoadFailed(); /* без сети счёт подождёт */ }
+    } catch (e) { serviceLoadFailed("blindScore"); /* без сети счёт подождёт */ }
 }
 
 async function startBlind() {
@@ -3737,9 +3750,10 @@ async function loadShelfPlaylists() {
     if (!box) return;
     try {
         const r = await fetch("/api/settings", { headers: headers() });
-        if (!r.ok) { serviceLoadFailed(); return; }
+        if (!r.ok) { serviceLoadFailed("loadShelfPlaylists"); return; }
+        serviceLoaded("loadShelfPlaylists");
         box.checked = Boolean((await r.json()).shelf_playlists);
-    } catch (e) { serviceLoadFailed(); /* без сети — как было */ }
+    } catch (e) { serviceLoadFailed("loadShelfPlaylists"); /* без сети — как было */ }
 }
 
 async function setShelfPlaylists(on) {

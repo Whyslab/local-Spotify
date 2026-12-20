@@ -4610,14 +4610,15 @@ function menuScrolled(event) {
     closeTrackMenu();
 }
 
-/* Верх, выше которого меню не встаёт: под «чёлкой» и часами пункты не нажать. */
 /* Меню, поставленное над кнопкой или под ней, не должно уходить за край:
  * в большом плеере на ноутбуке (окно 603 точки) меню из 14 пунктов уходило
  * верхом на 78 точек, и «Убрать из любимого» было не достать (ревью 20.12).
- * Не помещается — встаёт к краю и листается внутри. */
+ * Не помещается — встаёт к краю и листается внутри. Низ — край окна, а не
+ * полоса плеера: меню над ней и раньше ложилось поверх, и сдвигать его было
+ * незачем (рецензия 20.12). */
 function keepMenuInView(menu) {
     const ceiling = menuCeiling();
-    const floor = menuFloor() - 8;
+    const floor = window.innerHeight - 8;
     const room = Math.max(floor - ceiling, 120);
     if (menu.offsetHeight > room) {
         menu.style.maxHeight = room + "px";
@@ -4636,6 +4637,7 @@ function keepMenuInView(menu) {
     }
 }
 
+/* Верх, выше которого меню не встаёт: под «чёлкой» и часами пункты не нажать. */
 function menuCeiling() {
     const probe = document.createElement("div");
     probe.style.cssText = "position:fixed;top:env(safe-area-inset-top,0px);visibility:hidden";

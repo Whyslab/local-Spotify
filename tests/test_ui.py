@@ -9691,6 +9691,14 @@ def test_settings_say_when_a_list_did_not_load_and_retry(page):
         page.unroute("**/api/sound")
         note.get_by_role("button", name="Повторить").click()
         note.wait_for(state="hidden", timeout=5000)
+        # Сбой опроса «Фонотеки» и следующий удачный: строка уходит сама.
+        page.route("**/api/library/health", lambda route: route.abort())
+        page.evaluate("libraryHealth()")
+        note.wait_for(state="visible", timeout=5000)
+        page.unroute("**/api/library/health")
+        page.evaluate("libraryHealth()")
+        note.wait_for(state="hidden", timeout=5000)
     finally:
         page.unroute("**/api/sound")
+        page.unroute("**/api/library/health")
         page.evaluate('switchView("viewHome")')

@@ -443,3 +443,17 @@ def test_a_link_with_a_messy_title_keeps_the_old_name_path_and_cover(client, mon
     library.invalidate_library_index()
     assert "abcdefghijk" in (library.row_for(OLD) or {}).get("source", "")
     assert not (config.LIBRARY / "Some Channel").exists()
+
+
+def test_names_are_kept_only_when_it_is_the_same_song():
+    """Рецензия 20.12: замена «(acoustic)» обычной версией не должна оставлять
+    старое имя с пометкой — это уже другая песня."""
+    same = ingest._same_song
+    assert same("Cristoforo Colombo", "Cristoforo Colombo (English Subtitles)", "X")
+    assert same("SAVE DAT", "SAVE DAT ( песни 2024)", "X")
+    assert same("Флинтана", "OG Buda - Флинтана (FREERIO 2, 2022)", "OG Buda, 163ONMYNECK")
+    assert same("Всё", "Все", "X")
+    assert not same("Как делишки (acoustic)", "Как делишки", "X")
+    assert not same("Как делишки", "Как делишки 2", "X")
+    assert not same("Песня", "Чужой - Песня", "Свой")
+    assert same("Песня (Remix)", "Песня (remix) [Official Video]", "X")
