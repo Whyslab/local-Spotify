@@ -2221,6 +2221,14 @@ def _fold_title(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text.lower().replace("ё", "е")).split())
 
 
+# Пометки другой версии: появилась в новом имени — песня уже не та же
+# («Song» → «Song (Live)»), и старое имя её бы спрятало.
+_VERSION_WORDS = re.compile(
+    r"\b(?:live|acoustic|remix|sped|slowed|instrumental|karaoke|cover|demo|version|"
+    r"акустик\w*|ремикс\w*|минус\w*|караоке|кавер\w*|демо|версия|лайв|концерт\w*)\b"
+)
+
+
 def _same_song(old_title: str, new_title: str, old_artist: str) -> bool:
     """Новое имя — то же, что старое, только с мусором YouTube вокруг.
 
@@ -2234,6 +2242,8 @@ def _same_song(old_title: str, new_title: str, old_artist: str) -> bool:
     old_base = _fold_title(_BRACKETS.sub(" ", old_title))
     new_base = _fold_title(_BRACKETS.sub(" ", new_title))
     if not old_base or not old_parts <= new_parts:
+        return False
+    if any(_VERSION_WORDS.search(p) for p in new_parts - old_parts):
         return False
     artists = {_fold_title(old_artist)} | {
         _fold_title(a) for a in re.split(r",|&| feat\.? | ft\.? ", old_artist, flags=re.I)

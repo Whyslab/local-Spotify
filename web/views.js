@@ -1362,7 +1362,7 @@ function showServiceDuplicates(n) {
 
 /* Настройки открыли раньше главной — числа ещё нет. */
 async function loadServiceDuplicates() {
-    if (homeCache) { showServiceDuplicates(homeCache.duplicates); return; }
+    if (homeCache) { serviceLoaded("loadServiceDuplicates"); showServiceDuplicates(homeCache.duplicates); return; }
     try {
         const r = await fetch("/api/duplicates/library", { headers: headers() });
         if (!r.ok) { serviceLoadFailed("loadServiceDuplicates"); return; }

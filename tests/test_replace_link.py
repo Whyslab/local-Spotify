@@ -457,3 +457,5 @@ def test_names_are_kept_only_when_it_is_the_same_song():
     assert not same("Как делишки", "Как делишки 2", "X")
     assert not same("Песня", "Чужой - Песня", "Свой")
     assert same("Песня (Remix)", "Песня (remix) [Official Video]", "X")
+    assert not same("Song", "Song (Live)", "X")
+    assert not same("Песня", "Песня [Акустика]", "X")
