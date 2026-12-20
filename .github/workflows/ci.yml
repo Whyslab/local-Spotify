@@ -52,13 +52,13 @@ jobs:
       - name: Lint
         run: |
           ruff check .
-          ruff format --check adder scripts tests desktop
+          ruff format --check adder scripts tests
 
       - name: Type check
         run: mypy
 
       - name: Compile Python sources
-        run: python -m compileall -q adder scripts tests desktop
+        run: python -m compileall -q adder scripts tests
 
       - name: Run tests
         env:

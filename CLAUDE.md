@@ -5,8 +5,7 @@
 `local-Spotify` is a self-hosted music library for one household. A YouTube link (or a Spotify
 playlist, a search, an uploaded file) goes in; a tagged audio file with cover art comes out in a
 library folder. The same service streams it to its own web player (playlists, lyrics, "smart"
-shuffles, radio, DJ transitions, offline on the phone), plus a desktop window around that page
-(`desktop/`). (Navidrome/Subsonic support was removed on 2026-12-02; unused since 2026-11-24.) It runs as a systemd user unit on a home Linux
+shuffles, radio, DJ transitions, offline on the phone). (Navidrome/Subsonic support was removed on 2026-12-02; unused since 2026-11-24.) It runs as a systemd user unit on a home Linux
 machine; phones and laptops reach it only through Tailscale. It binds 0.0.0.0 (tailscale serve
 comes from 127.0.0.1, devices also hit the tailnet address directly), and `OnlyAllowedNets` in
 `app.py` answers 403 to anything outside `config.ALLOWED_NETS` (loopback + Tailscale ranges).
@@ -76,9 +75,9 @@ cp .env.example adder/.env    # then set API_TOKEN
 # test and lint — exactly what CI runs (import/streaming tests need ffmpeg)
 .venv/bin/pytest -q
 .venv/bin/ruff check .
-.venv/bin/ruff format --check adder scripts tests desktop
+.venv/bin/ruff format --check adder scripts tests
 .venv/bin/mypy                                  # settings in mypy.ini
-.venv/bin/python -m compileall -q adder scripts tests desktop
+.venv/bin/python -m compileall -q adder scripts tests
 
 # production
 ./deploy/install.sh

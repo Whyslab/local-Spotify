@@ -1,4 +1,4 @@
-"""scripts/duplicate_audit.py and scripts/audit_library.py find tag duplicates."""
+"""scripts/quality_audit.py: срезанные частоты, клиппинг и сбои чтения."""
 
 import importlib.util
 from pathlib import Path
@@ -25,22 +25,6 @@ def _tagged(path: Path, artist: str, title: str) -> Path:
     audio["\xa9nam"] = [title]
     audio.save()
     return path
-
-
-def test_metadata_is_read_from_mp4_tag_lists(tmp_path):
-    # Tags are lists; .lower() on the list raised and every file read as untagged.
-    dup = _load("duplicate_audit")
-    meta = dup.extract_metadata(_tagged(tmp_path / "a.m4a", "Artist", "Song"))
-    assert (meta["artist"], meta["title"]) == ("artist", "song")
-
-
-def test_audit_library_groups_two_copies_of_one_song(tmp_path):
-    audit = _load("audit_library")
-    one = _tagged(tmp_path / "A" / "one.m4a", "Artist", "Song")
-    two = _tagged(tmp_path / "B" / "two.m4a", "Artist", "Song")
-    other = _tagged(tmp_path / "C" / "x.m4a", "Artist", "Other")
-    groups = audit.find_duplicates([one, two, other])
-    assert [sorted(p.name for p in group) for group in groups] == [["one.m4a", "two.m4a"]]
 
 
 def _ffmpeg(*args):
@@ -190,71 +174,3 @@ def test_quality_audit_refuses_a_missing_library_and_keeps_rows_on_a_crash(tmp_p
     with pytest.raises(KeyboardInterrupt):
         qa.main([str(lib), "--json", str(out)])
     assert [json.loads(line)["path"] for line in out.read_text().splitlines()] == ["X/a.m4a"]
-
-
-def test_recon_threshold():
-    # Plan 7.6: go only when more than 20 % of the 50 sampled tracks have a better legal copy.
-    recon = _load("source_recon")
-
-    def rows(better):
-        return [{"better": i < better} for i in range(50)]
-
-    assert recon.verdict(rows(10)) == ("no-go", 10, 50)
-    assert recon.verdict(rows(11)) == ("go", 11, 50)
-    # A hit that is not better (same quality or a different performance) does not count.
-    assert recon.verdict([{"better": False, "found": "x"}] * 50)[0] == "no-go"
-
-
-def test_recon_counts_only_licensed_archive_items_by_the_same_artist():
-    recon = _load("source_recon")
-    docs = [
-        {"identifier": "rip", "creator": "Michael Jackson", "title": "Thriller - Beat It"},
-        {"identifier": "cc", "creator": "Nef The Pharaoh", "title": "Beat It",
-         "licenseurl": "https://creativecommons.org/licenses/by/4.0/"},
-        {"identifier": "ok", "creator": ["Michael Jackson"], "title": "Beat It (live)",
-         "licenseurl": "https://creativecommons.org/licenses/by-nc/4.0/"},
-    ]  # fmt: skip
-    assert recon.archive_matches(docs, "Michael Jackson", "Beat It") == ["ok"]
-
-
-def test_recon_bandcamp_needs_the_same_artist_and_a_free_download():
-    recon = _load("source_recon")
-    results = [
-        {"type": "t", "name": "Beat It", "band_name": "Michael Jackson",
-         "item_url_path": "https://mj.bandcamp.com/track/beat-it"},
-        {"type": "t", "name": "Beat It (cover)", "band_name": "Somebody",
-         "item_url_path": "https://sb.bandcamp.com/track/beat-it"},
-        {"type": "a", "name": "Beat It", "band_name": "Michael Jackson",
-         "item_url_root": "https://mj.bandcamp.com"},
-    ]  # fmt: skip
-    assert recon.bandcamp_matches(results, "Michael Jackson", "Beat It") == [
-        "https://mj.bandcamp.com/track/beat-it"
-    ]
-    paid = '<div data-tralbum="{&quot;freeDownloadPage&quot;:null,&quot;minimum_price&quot;:1.0}">'
-    nyp = '<div data-tralbum="{&quot;freeDownloadPage&quot;:null,&quot;minimum_price&quot;:0.0}">'
-    free = '<div data-tralbum="{&quot;freeDownloadPage&quot;:&quot;https://x/download&quot;}">'
-    assert [recon.bandcamp_free(p) for p in (paid, nyp, free)] == [False, True, True]
-
-
-def test_recon_review_details():
-    """Рецензия 09.10: «да» в любом написании; пустое после нормализации название
-    (японское, из одних знаков) не совпадает со всем подряд; лицензия на Archive —
-    только Creative Commons или общественное достояние."""
-    recon = _load("source_recon")
-    assert (
-        recon.verdict([{"better": v} for v in ("Yes", " yes ", "y", "да", "true")] + [{}] * 5)[1]
-        == 5
-    )
-    docs = [
-        {"identifier": "any", "creator": "Yasuha", "title": "Other song",
-         "licenseurl": "https://creativecommons.org/licenses/by/4.0/"},
-        {"identifier": "claim", "creator": "Artist", "title": "Song",
-         "licenseurl": "http://rightsstatements.org/vocab/InC/1.0/"},
-        {"identifier": "pd", "creator": "Artist", "title": "Song",
-         "licenseurl": "https://creativecommons.org/publicdomain/zero/1.0/"},
-    ]  # fmt: skip
-    assert recon.archive_matches(docs, "Yasuha", "フライディ・チャイナタウン") == []
-    assert recon.archive_matches(docs, "Artist", "Song") == ["pd"]
-    bc = [{"type": "t", "name": "Anything", "band_name": "Yasuha", "item_url_path": "u"}]
-    assert recon.bandcamp_matches(bc, "Yasuha", "フライディ・チャイナタウン") == []
-    assert recon.norm("フライディ") != ""

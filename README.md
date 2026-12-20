@@ -207,7 +207,7 @@ systemctl --user status music-adder       # active (running)
 curl -s http://127.0.0.1:8787/health     # {"status":"healthy"}
 ```
 
-See [Production: systemd](#-production-systemd) for what the script does. A desktop window with media keys around the same page is described in [`desktop/README.md`](desktop/README.md).
+See [Production: systemd](#-production-systemd) for what the script does.
 
 ---
 
@@ -408,7 +408,7 @@ Back up state (SQLite plus `.env`):
 .venv/bin/python -m playwright install chromium  # once, for the browser tests
 .venv/bin/pytest -q                              # everything, ~15 min
 .venv/bin/pytest -q -m "not browser and not sound"  # the quick run, ~2 min
-.venv/bin/ruff check . && .venv/bin/ruff format --check adder scripts tests desktop
+.venv/bin/ruff check . && .venv/bin/ruff format --check adder scripts tests
 .venv/bin/mypy                                   # type check, settings in mypy.ini
 ```
 
@@ -480,7 +480,6 @@ local-Spotify/
 ├── web/                                                                 # Static web interface (vanilla JS): app.js, views.js, player.js, mix.js, sw.js, ...
 ├── scripts/                                                             # Offline tools: audits, analysis, measurements; see scripts/README.md
 ├── deploy/                                                              # systemd units and timers, install, backup and venv scripts
-├── desktop/                                                             # Desktop launcher for the player
 ├── docs/                                                                # iPhone setup notes
 ├── tests/                                                               # pytest
 ├── AUDIT.md                                                             # Audit findings, open ones first

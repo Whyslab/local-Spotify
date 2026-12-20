@@ -362,7 +362,7 @@ def test_album_tracks_share_thumbnail(tmp_path, monkeypatch):
         thumbs.cover(_track_with_cover(tmp_path / "A" / "Album" / f"{n}.m4a", art), 96)
     assert len(calls) == 1
     assert len(list(runtime.THUMB_DIR.glob("*.jpg"))) == 1
-    key = hashlib.sha1(art + b"|96").hexdigest()  # the name scripts/stress.py looks for
+    key = hashlib.sha1(art + b"|96").hexdigest()
     assert (runtime.THUMB_DIR / f"{key}.jpg").is_file()
 
 

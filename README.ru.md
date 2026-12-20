@@ -207,7 +207,7 @@ systemctl --user status music-adder       # active (running)
 curl -s http://127.0.0.1:8787/health     # {"status":"healthy"}
 ```
 
-Что делает скрипт — в разделе [Production: systemd](#-production-systemd). Окно приложения с медиаклавишами вокруг той же страницы описано в [`desktop/README.md`](desktop/README.md).
+Что делает скрипт — в разделе [Production: systemd](#-production-systemd).
 
 ---
 
@@ -408,7 +408,7 @@ git pull
 .venv/bin/python -m playwright install chromium  # один раз, для браузерных тестов
 .venv/bin/pytest -q                              # всё, ~15 мин
 .venv/bin/pytest -q -m "not browser and not sound"  # быстрый прогон, ~2 мин
-.venv/bin/ruff check . && .venv/bin/ruff format --check adder scripts tests desktop
+.venv/bin/ruff check . && .venv/bin/ruff format --check adder scripts tests
 .venv/bin/mypy                                   # проверка типов, настройки в mypy.ini
 ```
 
@@ -480,7 +480,6 @@ local-Spotify/
 ├── web/                                                                 # Статический веб-интерфейс (vanilla JS): app.js, views.js, player.js, mix.js, sw.js, ...
 ├── scripts/                                                             # Офлайн-инструменты: аудиты, анализ, замеры; см. scripts/README.md
 ├── deploy/                                                              # systemd-юниты и таймеры, скрипты установки, бэкапа и venv
-├── desktop/                                                             # Настольный запуск плеера
 ├── docs/                                                                # Заметки по настройке iPhone
 ├── tests/                                                               # pytest
 ├── AUDIT.md                                                             # Находки аудита, открытые — сверху

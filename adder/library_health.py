@@ -1,10 +1,10 @@
 """What is wrong with the library, and one button for each thing that can be fixed.
 
-scripts/audit_library.py answered this on the command line. The panel is where
-the library is actually looked after, so the same questions are asked here from
-the library index (already in memory, so the report is cheap) and the two
-problems that have an automatic fix - missing covers and missing ReplayGain -
-get a button that runs it in the background.
+A command-line script (scripts/audit_library.py, removed 20.12.2026) answered
+this. The panel is where the library is actually looked after, so the same
+questions are asked here from the library index (already in memory, so the
+report is cheap) and the two problems that have an automatic fix - missing
+covers and missing ReplayGain - get a button that runs it in the background.
 """
 
 from __future__ import annotations

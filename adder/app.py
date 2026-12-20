@@ -255,7 +255,7 @@ async def lifespan(app: FastAPI):
                 )
 
 
-# Без /docs, /redoc и /openapi.json: служба слушает сеть общежития, и карта
+# Без /docs, /redoc и /openapi.json: служба слушает всю домашнюю сеть, и карта
 # всего API без ключа там ни к чему.
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -3802,7 +3802,7 @@ def play_stats(authenticated: bool = Depends(verify_token)):
 def health(credentials: HTTPAuthorizationCredentials = Security(security)):
     """Health endpoint (Problem #21).
 
-    Без ключа — только «жив ли»: служба слушает всю сеть общежития, а полный
+    Без ключа — только «жив ли»: служба слушает всю домашнюю сеть, а полный
     ответ выдаёт путь к фонотеке (с именем пользователя) и что сейчас качается.
     Подробности — с тем же ключом, что и остальное API.
     """
