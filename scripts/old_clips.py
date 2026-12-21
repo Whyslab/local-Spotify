@@ -121,7 +121,8 @@ def jobs_for(state: dict) -> list[dict]:
         synced = ear.synced_for(rel, row.get("duration"))
         stamp = [st.st_mtime_ns, st.st_size]
         seen = state.get(rel) or {}
-        if seen.get("stamp") == stamp and seen.get("synced") == len(synced):
+        same = seen.get("stamp") == stamp and seen.get("synced") == len(synced)
+        if same and seen.get("group") != "failed":  # сбой — в следующий раз снова
             continue
         if not synced:
             continue

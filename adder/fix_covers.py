@@ -43,7 +43,12 @@ def find_cover(artist: str, title: str):
 _VIDEO_ID = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/)([\w-]{11})(?![\w-])")
 # The player shows square covers; a video's picture is wide, with the cover in
 # the middle and bars or a blur at the sides.
-SQUARE = r"crop=min(iw\,ih):min(iw\,ih)"
+# hqdefault is 4:3 with black bars above and below the wide picture: the square
+# is cut from the picture between them.
+SQUARES = {
+    "maxresdefault": r"crop=min(iw\,ih):min(iw\,ih)",
+    "hqdefault": "crop=ih*3/4:ih*3/4",
+}
 
 
 def video_cover(audio: MP4) -> tuple[bytes, str] | None:
@@ -59,9 +64,9 @@ def video_cover(audio: MP4) -> tuple[bytes, str] | None:
     found = _VIDEO_ID.search(source)
     if not found:
         return None
-    for name in ("maxresdefault", "hqdefault"):
+    for name, square_of in SQUARES.items():
         data, fmt = ingest.fetch_cover_url(f"https://i.ytimg.com/vi/{found[1]}/{name}.jpg")
-        square = as_jpeg(data, SQUARE) if data and fmt else None
+        square = as_jpeg(data, square_of) if data and fmt else None
         if square:
             return square, "jpg"
     return None

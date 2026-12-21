@@ -3683,7 +3683,7 @@ kbd {
 .settings-card .switch-row + .switch-row, .settings-card .keys-open, .settings-card .facts { margin-top: 14px; }
 .settings-card .facts:empty { margin-top: 0; }
 .settings-nothing { display: none; }
-#serviceWaiting:not(:has(> .service-duplicates:not([hidden]))) > .settings-nothing { display: block; }
+#serviceWaiting.is-known:not(:has(> .service-duplicates:not([hidden]))) > .settings-nothing { display: block; }
 .settings-fold { padding: 0 16px; margin-bottom: 0; border-radius: 0; }
 .settings-rest { overflow: clip; border-radius: var(--r-card); margin-bottom: 16px; }
 .settings-fold + .settings-fold { border-top: 0.5px solid var(--line-2); }

@@ -1096,16 +1096,25 @@ function loadServiceLists() {
  * «Фонотеки» или «Повторить» её снимают сами (рецензия 20.12). */
 function serviceLoadFailed(name) {
     serviceFailed.add(name);
+    serviceKnown.delete(name);
     drawServiceOffline();
 }
 
 function serviceLoaded(name) {
-    if (serviceFailed.delete(name)) drawServiceOffline();
+    serviceKnown.add(name);
+    serviceFailed.delete(name);
+    drawServiceOffline();
 }
+
+/* «Всё разобрано» — только когда все списки, где бывают решения, пришли: пока
+ * грузятся или не загрузились, это была бы неправда (рецензия 21.12). */
+const serviceKnown = new Set();
+const SERVICE_DECISIONS = ["loadUncensored", "loadEar", "loadServiceDuplicates", "loadSoundChecks"];
 
 function drawServiceOffline() {
     const note = document.getElementById("serviceOffline");
     if (note) note.hidden = serviceFailed.size === 0;
+    document.getElementById("serviceWaiting").classList.toggle("is-known", SERVICE_DECISIONS.every((n) => serviceKnown.has(n)));
 }
 
 async function libraryHealth() {

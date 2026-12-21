@@ -149,7 +149,7 @@ def test_a_track_in_no_catalogue_takes_the_picture_of_its_video(tmp_path, monkey
     from mutagen.mp4 import MP4FreeForm
 
     wide = subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=128x72", "-frames:v", "1",
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=128x72,pad=128:96:0:12:black", "-frames:v", "1",
          "-f", "mjpeg", "-"],
         capture_output=True, check=True, stdin=subprocess.DEVNULL,
     ).stdout  # fmt: skip
@@ -183,4 +183,10 @@ def test_a_track_in_no_catalogue_takes_the_picture_of_its_video(tmp_path, monkey
         capture_output=True, text=True, check=True,
     ).stdout.strip()  # fmt: skip
     assert size == "72,72"
+    corner = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(cover), "-vf", "crop=4:4:0:0,format=rgb24",
+         "-f", "rawvideo", "-"],
+        capture_output=True, check=True, stdin=subprocess.DEVNULL,
+    ).stdout  # fmt: skip
+    assert corner[0] > 200 and corner[1] < 60  # red, not the black bar
     assert "covr" not in MP4(bare).tags

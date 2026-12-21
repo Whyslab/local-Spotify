@@ -120,6 +120,7 @@ systemctl --user daemon-reload
 # left the old code serving: enable, then restart.
 systemctl --user enable music-adder
 systemctl --user reset-failed music-adder 2> /dev/null || true  # a crash loop blocks a manual start too
+[[ -z "${RESTART_MARK:-}" ]] || : > "$RESTART_MARK"  # для deploy.sh: дошло до перезапуска
 if ! systemctl --user restart music-adder; then
   echo "ERROR: systemctl could not restart music-adder." >&2
   journalctl --user -u music-adder -n 30 --no-pager >&2 || true

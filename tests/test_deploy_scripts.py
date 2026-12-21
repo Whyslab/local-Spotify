@@ -5,6 +5,7 @@ venv) are stubs first on PATH; each logs its call. The scripts, backup.sh, the
 SQLite snapshot and the files on disk are the real ones.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -274,7 +275,14 @@ def test_the_nightly_pass_measures_everything_the_player_relies_on():
     перестал бы узнавать новые треки."""
     text = (REPO / "deploy" / "music-analysis.service.template").read_text()
     steps = re.findall(r"^ExecStart=.*/scripts/(\w+)\.py", text, re.M)
-    assert steps == ["analyze_audio", "embed_audio", "boundaries", "ear_check", "replaygain"]
+    assert steps == [
+        "analyze_audio",
+        "embed_audio",
+        "boundaries",
+        "ear_check",
+        "time_lyrics",
+        "replaygain",
+    ]
     for step in steps:
         assert (REPO / "scripts" / f"{step}.py").is_file()
 
@@ -332,7 +340,7 @@ def test_deploy_puts_the_old_code_back_when_the_new_one_does_not_answer(live):
     )
     proc, calls = live.run("deploy.sh")
     assert proc.returncode == 1
-    assert f"работает прежняя {old[:7]}" in proc.stderr
+    assert f"работает прежняя {old[:7]}" in proc.stdout
     assert live.git("rev-parse", "HEAD") == old and not (live.repo / "new.txt").exists()
     assert live.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
     assert calls.count("systemctl --user restart music-adder") == 2
@@ -340,7 +348,7 @@ def test_deploy_puts_the_old_code_back_when_the_new_one_does_not_answer(live):
 
 def test_deploy_says_when_the_old_code_does_not_answer_either(live):
     proc, _ = live.run("deploy.sh", CURL_CODE="503")
-    assert proc.returncode == 1 and "нужна починка руками" in proc.stderr
+    assert proc.returncode == 1 and "нужна починка руками" in proc.stdout
 
 
 def test_deploy_does_not_cut_the_music(live):
@@ -358,6 +366,57 @@ def test_a_player_silent_for_a_minute_does_not_hold_the_deploy(live):
     live.now_playing(True, age=90)
     proc, _ = live.run("deploy.sh")
     assert proc.returncode == 0, proc.stderr
+
+
+def test_deploy_that_stops_before_the_restart_leaves_the_service_alone(live):
+    old = live.git("rev-parse", "main")
+    (live.repo / "adder" / ".env").write_text("API_TOKEN=\n")
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1 and "её не трогали" in proc.stdout
+    assert live.git("rev-parse", "HEAD") == old and not [c for c in calls if "restart" in c]
+
+
+def test_a_dropped_connection_does_not_stop_the_deploy_halfway(live):
+    """Связь рвётся в самом перезапуске: сигнал скрипту и закрытый вывод."""
+    (live.repo.parent / "stubs" / "curl").write_text(
+        STUB + f'[[ -e "{live.repo}/new.txt" ]] && printf 503 || printf 200\n'
+    )
+    (live.repo.parent / "stubs" / "systemctl").write_text(
+        STUB
+        + """if [[ " $* " == *" restart "* ]]; then
+  main="$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+  kill -HUP "$main" "$PPID"; kill -TERM "$main" "$PPID"; kill -PIPE "$main" "$PPID"
+fi
+exit 0
+"""
+    )
+    old = live.git("rev-parse", "main")
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert live.git("rev-parse", "HEAD") == old
+    assert calls.count("systemctl --user restart music-adder") == 2
+    log = (live.repo / "adder" / "snapshots" / "deploy.log").read_text()
+    assert f"работает прежняя {old[:7]}" in log
+
+
+def test_two_deploys_do_not_run_at_once(live):
+    lock = live.repo / "adder" / "snapshots" / "deploy.lock"
+    lock.parent.mkdir(exist_ok=True)
+    with open(lock, "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1 and "уже идёт" in proc.stderr and calls == []
+
+
+def test_what_changed_while_waiting_is_noticed(live):
+    """За полчаса ожидания папку поправили руками — возврат кода задел бы правку."""
+    live.now_playing(True, age=57)
+    (live.repo.parent / "stubs" / "sleep").write_text(
+        STUB + f'echo "# руками" >> "{live.repo}/deploy/backup.sh"; exec /usr/bin/sleep 4\n'
+    )
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1 and "незакоммиченные" in proc.stderr
+    assert not (live.repo / "new.txt").exists() and not [c for c in calls if "restart" in c]
 
 
 def test_deploy_leaves_uncommitted_edits_alone(live):

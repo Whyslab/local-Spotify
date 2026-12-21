@@ -168,7 +168,7 @@ def _replace_all(paths: list[str]) -> None:
             if runtime.shutdown_event.is_set():
                 break
             try:
-                replace(path)
+                replace(path, ready_only=True)
             except repair.Refused as exc:
                 # Решили с другого устройства, пока шёл список, — не сбой.
                 why = "" if "уже нет" in str(exc) else str(exc)
@@ -228,11 +228,17 @@ def _encode(path: str, copy: Path, fresh: Path) -> None:
         raise repair.Refused("Чистая копия не читается — трек не тронут")
 
 
-def replace(path: str) -> dict:
-    """«Заменить»: чистая копия — на место этого файла."""
+def replace(path: str, ready_only: bool = False) -> dict:
+    """«Заменить»: чистая копия — на место этого файла.
+
+    ``ready_only`` — для «Заменить все»: пока шёл список, чистую копию могли
+    решить с другого устройства, и под тем же путём остался бы старый клип, —
+    а он возвращается только своей кнопкой."""
     from . import library
 
     entry = _entry(path)
+    if ready_only and entry["kind"] != "ready":
+        raise repair.Refused("Решения уже нет")
     stamp = repair._stamp(library.library_track(path))
     repair.DIR.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="clean-", dir=repair.DIR))

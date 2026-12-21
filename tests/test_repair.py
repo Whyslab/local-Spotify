@@ -1066,6 +1066,14 @@ def test_the_old_clip_comes_back_as_it_was_and_can_be_undone(old_clip, audited):
     assert repair._sound(audited) == before
 
 
+def test_replace_all_never_brings_an_old_clip_back(old_clip, lib):
+    (uncensored.DATA / "state.json").unlink()
+    before = lib.read_bytes()
+    with pytest.raises(repair.Refused, match="уже нет"):
+        uncensored.replace(TRACK, ready_only=True)
+    assert lib.read_bytes() == before
+
+
 def test_no_old_clip_on_disk_means_nothing_to_offer(old_clip):
     (uncensored.DATA / "state.json").unlink()
     old_clip.unlink()

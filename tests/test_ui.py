@@ -2968,6 +2968,16 @@ def test_settings_start_with_what_waits_for_a_decision(page):
         )
         nothing = page.locator(".settings-nothing")
         nothing.wait_for(state="visible")
+        # A list that did not load may hold something: no "all done" then.
+        page.route("**/api/ear", lambda route: route.fulfill(status=503, body="{}"))
+        page.evaluate("loadEar()")
+        nothing.wait_for(state="hidden")
+        assert page.locator("#serviceOffline").is_visible()
+        page.unroute("**/api/ear")
+        page.route("**/api/ear", lambda route: route.fulfill(
+            status=200, content_type="application/json", body='{"items": []}'))  # fmt: skip
+        page.evaluate("loadEar()")
+        nothing.wait_for(state="visible")
         # Bad sound waits for the user: the same row moves up with its list.
         sound["bad"] = [{"path": LOUD_PATH, "title": "Loud", "artist": "Loud Band", "state": "old",
                          "problems": ["срез 12 кГц"]}]  # fmt: skip
