@@ -835,7 +835,11 @@ function listenToWord(item, at) {
         { startAt: Math.max(0, at - 3) });
 }
 
+let earDeciding = false;
+
 async function decideEar(item, verdict) {
+    if (earDeciding) return;  // двойное нажатие — одно решение
+    earDeciding = true;
     try {
         const r = await fetch("/api/ear/decide", {
             method: "POST",
@@ -848,6 +852,7 @@ async function decideEar(item, verdict) {
             ? `Ищу чистую версию «${item.title}» — найденное появится в «Клипах».`
             : `Запомнил: в «${item.title}» слово слышно.`);
     } catch (e) { setPlayerNote(humanError(e)); }
+    finally { earDeciding = false; }
     await loadEar();
 }
 
@@ -867,8 +872,12 @@ async function watchEar(path, what) {
             if (!r.ok) return;
             found = await r.json();
         } catch (e) { continue; }
-        if (!found.state || found.state === "failed") return;
-        if (found.state === "asked") continue;
+        if (!found.state) return;
+        if (found.state === "asked" || found.state === "checking") continue;
+        if (found.state !== "clean" && found.state !== "flagged") {
+            showNotice(`${what}: на слух проверю ночью.`);
+            return;
+        }
         if (found.muted.length) {
             const w = found.muted[0];
             showNotice(`${what}: похоже, и здесь заглушено «${w.word}» на ${lengthText(w.at)}. Откатить — в меню трека.`);
@@ -877,4 +886,5 @@ async function watchEar(path, what) {
         }
         return;
     }
+    showNotice(`${what}: на слух проверю ночью.`);
 }

@@ -140,7 +140,10 @@ def test_an_asked_track_with_nothing_to_check_does_not_stay_asked(lib):
     ear.ask(TRACK)
     assert ear.status(TRACK)["state"] == ear.ASKED
     assert ear.due() == []
-    assert ear.status(TRACK)["state"] == ear.CLEAN
+    # Текст новой записи ещё едет: строки нет — ночь спросит снова, а не «чисто».
+    assert ear.status(TRACK)["state"] is None
+    _lyrics(TRACK, LINES)
+    assert [j["path"] for j in ear.due()] == [TRACK]
 
 
 # --- список и решения ----------------------------------------------------------
@@ -155,7 +158,11 @@ def test_the_list_shows_only_confirmed_words_and_forgets_a_decision_on_a_new_fil
     assert items[0]["words"][0]["at"] == STRONG["at"]
     ear.decide(TRACK, ear.HEARD)
     assert ear.listing()["items"] == []
-    ear.record(TRACK, "2:2", [STRONG])  # новый файл — решение о старом не в счёт
+    # Правка тегов: файл другой, услышано то же — решение остаётся.
+    assert not ear.record(TRACK, "2:2", [STRONG])
+    assert ear.listing()["items"] == []
+    other = {**STRONG, "w": "косяк", "line": "Забили косяк"}
+    assert ear.record(TRACK, "3:3", [other])  # другие слова — решать заново
     assert len(ear.listing()["items"]) == 1
 
 
@@ -186,10 +193,14 @@ def test_status_tells_the_page_what_was_heard_after_a_replacement(lib):
     assert ear.status(TRACK)["state"] is None
     ear.ask(TRACK)
     assert ear.status(TRACK)["state"] == ear.ASKED
-    ear.record(TRACK, "1:1", [AUDIBLE])
+    now = ear.stamp(lib)
+    ear.record(TRACK, now, [AUDIBLE])
     assert ear.status(TRACK) == {"path": TRACK, "state": ear.CLEAN, "muted": [], "heard": ["дурь"]}
-    ear.record(TRACK, "1:1", [STRONG])
+    ear.record(TRACK, now, [STRONG])
     assert ear.status(TRACK)["muted"] == [{"word": "дурь", "at": STRONG["at"]}]
+    # Файл заменили на месте: итог — про прежний, о новом ничего не сказано.
+    lib.write_bytes(lib.read_bytes() + b"\0")
+    assert ear.status(TRACK)["state"] is None
 
 
 # --- замена по ссылке (п. 29) ------------------------------------------------------
@@ -217,7 +228,7 @@ def test_the_api_lists_decides_and_needs_the_token(lib, monkeypatch):
 
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
-    ear.record(TRACK, "1:1", [STRONG])
+    ear.record(TRACK, ear.stamp(lib), [STRONG])
     anonymous = TestClient(app)
     assert anonymous.get("/api/ear").status_code == 401
     assert (
@@ -257,7 +268,7 @@ class FakeEar:
 
     def score(self, file, synced):
         self.seen.append(file)
-        return self.words
+        return self.words, True
 
 
 def _night(monkeypatch, tmp_path, words, *argv):
@@ -265,6 +276,7 @@ def _night(monkeypatch, tmp_path, words, *argv):
     fake = FakeEar(words)
     notes = []
     monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: fake)
+    monkeypatch.setattr(script, "model_ready", lambda: True)
     monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
     monkeypatch.setattr(script, "notify", notes.append)
     monkeypatch.setattr("sys.argv", ["ear_check.py", *argv])
@@ -294,6 +306,7 @@ def test_the_night_run_stops_at_its_budget_and_leaves_the_rest(lib, monkeypatch,
     monkeypatch.setattr(script.time, "monotonic", lambda: next(clock))
     fake = FakeEar([AUDIBLE])
     monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: fake)
+    monkeypatch.setattr(script, "model_ready", lambda: True)
     monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
     monkeypatch.setattr("sys.argv", ["ear_check.py", "--budget", "1"])
     assert script.main() == 0
@@ -308,6 +321,7 @@ def test_a_broken_file_does_not_stop_the_night(lib, monkeypatch, tmp_path):
 
     script = _script()
     monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: Broken([]))
+    monkeypatch.setattr(script, "model_ready", lambda: True)
     monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
     monkeypatch.setattr("sys.argv", ["ear_check.py"])
     assert script.main() == 0
@@ -346,3 +360,81 @@ def test_records_are_plain_json(lib):
     ear.record(TRACK, "1:1", [STRONG])
     raw = db.db_query("SELECT words FROM ear_checks WHERE path = ?", (TRACK,))[0]["words"]
     assert json.loads(raw)[0]["w"] == "дурь"
+
+
+def test_a_track_asked_during_a_run_is_checked_in_the_same_run(lib, monkeypatch, tmp_path):
+    """Рецензия 21.12: systemctl start идущей службы ничего не делает."""
+    _put(OTHER, "Тихий")
+    _lyrics(OTHER, LINES)
+    library.invalidate_library_index()
+    ear.ask(TRACK)
+
+    class AskingEar(FakeEar):
+        def score(self, file, synced):
+            if not self.seen:
+                ear.ask(OTHER)  # вторая замена, пока слушаем первую
+            return super().score(file, synced)
+
+    script = _script()
+    fake = AskingEar([AUDIBLE])
+    monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: fake)
+    monkeypatch.setattr(script, "model_ready", lambda: True)
+    monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
+    monkeypatch.setattr("sys.argv", ["ear_check.py", "--asked"])
+    assert script.main() == 0
+    assert fake.seen == [str(lib), str(config.LIBRARY / OTHER)]
+
+
+def test_without_the_model_the_run_does_nothing_and_does_not_fail(lib, monkeypatch, tmp_path):
+    script = _script()
+    monkeypatch.setattr(script, "MODELS", tmp_path / "no-models")
+    monkeypatch.setattr(script, "Ear", lambda *a, **k: pytest.fail("модель грузить нечего"))
+    monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
+    monkeypatch.setattr("sys.argv", ["ear_check.py"])
+    assert script.main() == 0
+    assert ear.status(TRACK)["state"] is None
+
+
+def test_a_run_killed_mid_track_does_not_put_that_track_first_every_night(
+    lib, monkeypatch, tmp_path
+):
+    class Killed(FakeEar):
+        def score(self, file, synced):
+            raise KeyboardInterrupt  # как SIGKILL по памяти: дальше кода нет
+
+    script = _script()
+    monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: Killed([]))
+    monkeypatch.setattr(script, "model_ready", lambda: True)
+    monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
+    monkeypatch.setattr("sys.argv", ["ear_check.py"])
+    with pytest.raises(KeyboardInterrupt):
+        script.main()
+    assert ear.status(TRACK)["state"] == ear.CHECKING
+    assert ear.due() == []
+
+
+def test_a_track_where_no_piece_could_be_heard_is_not_called_clean(lib, monkeypatch, tmp_path):
+    class Deaf(FakeEar):
+        def score(self, file, synced):
+            self.seen.append(file)
+            return [], False
+
+    script = _script()
+    monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: Deaf([]))
+    monkeypatch.setattr(script, "model_ready", lambda: True)
+    monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
+    monkeypatch.setattr("sys.argv", ["ear_check.py"])
+    assert script.main() == 0
+    assert ear.status(TRACK)["state"] == ear.SKIPPED
+
+
+def test_muted_stays_in_the_list_when_the_search_could_not_be_queued(lib, monkeypatch):
+    ear.record(TRACK, "1:1", [STRONG])
+
+    def broken(rel):
+        raise repair.Refused("база занята")
+
+    monkeypatch.setattr(repair, "ask_clean", broken)
+    with pytest.raises(repair.Refused):
+        ear.decide(TRACK, ear.MUTED)
+    assert len(ear.listing()["items"]) == 1

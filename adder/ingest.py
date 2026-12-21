@@ -2754,6 +2754,8 @@ def ingest_temp_file(
             from . import repair
 
             if relative == replace_of:
+                # Тот же путь мимо swap_into — на слух проверить и эту запись (рецензия 21.12).
+                best_effort("the ear check", lambda: check_by_ear(relative))
                 # Тот же путь — телефон перекачает его без общего предела.
                 best_effort(
                     "the in-place mark",

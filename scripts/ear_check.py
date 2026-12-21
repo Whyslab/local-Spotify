@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import re
 import subprocess
 import sys
@@ -37,6 +38,8 @@ LOCK = runtime.PROJECT / "ear-check.lock"
 NOTIFY = Path.home() / ".local" / "bin" / "sys-notify"
 RATE = 16000
 MAX_TOKENS = 215  # длиннее — модель режет окно, вероятности бессмысленны
+# Дальше не слушаем: часовой микс с текстом съел бы память службы (рецензия 21.12).
+MAX_SECONDS = 900
 
 
 def decode(file: str) -> Any:
@@ -44,7 +47,22 @@ def decode(file: str) -> Any:
     import numpy as np
 
     raw = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", file, "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-t",
+            str(MAX_SECONDS),
+            "-i",
+            file,
+            "-ac",
+            "1",
+            "-ar",
+            str(RATE),
+            "-f",
+            "f32le",
+            "-",
+        ],  # fmt: skip
         capture_output=True,
         stdin=subprocess.DEVNULL,
         check=True,
@@ -85,10 +103,12 @@ class Ear:
         probs = self.np.log(self.np.maximum(self.np.array(found.text_token_probs), 1e-6))
         return probs, found.alignments
 
-    def score(self, file: str, synced: list[dict]) -> list[dict]:
+    def score(self, file: str, synced: list[dict]) -> tuple[list[dict], bool]:
+        """Слова с числами модели и было ли что проверить хоть в одном куске."""
         np = self.np
         audio = decode(file)
         out: list[dict] = []
+        scored = False
         for group in ear.groups(synced):
             start = max(float(synced[group[0]]["at"]) - 0.8, 0.0)
             end = min(ear.line_end(synced, group[-1]) + 0.8, start + 29.5)
@@ -102,11 +122,13 @@ class Ear:
                 suspects = set(ear.suspect_words(line))
                 for word in re.findall(r"\S+", line):
                     encoded = self.tok.encode(" " + word)
-                    if word in suspects:
+                    # Строка начинается за краем окна — её слово не прозвучит в куске.
+                    if word in suspects and float(synced[k]["at"]) < end - 1:
                         spans.append((len(tokens), len(tokens) + len(encoded), word, k))
                     tokens += encoded
             if not spans or len(tokens) > MAX_TOKENS:
                 continue
+            scored = True
             probs, alignments = self._probs(self._encode(piece), tokens, int(len(piece) / 160))
             quiet, _ = self._probs(self.silence, tokens, 500)
             first: dict[int, int] = {}
@@ -124,7 +146,7 @@ class Ear:
                 if ear.muted(found):
                     found.update(self.second_look(audio, found, ear.line_end(synced, k)))
                 out.append(found)
-        return out
+        return out, scored
 
     def second_look(self, audio: Any, word: dict, line_end: float) -> dict:
         """Свободно распознать строку: соседние слова услышаны, а это — нет?"""
@@ -195,40 +217,65 @@ def main() -> int:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("уже идёт другая проверка — её треки проверит следующий запуск", flush=True)
-            return 0
+            if not args.asked:
+                print("уже идёт другая проверка — её треки проверит следующий запуск", flush=True)
+                return 0
+            # Просьба после замены ждёт ночную: та свои просьбы досмотрит и отпустит.
+            print("жду, пока закончится другая проверка", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
         return run(args)
 
 
+def model_ready() -> bool:
+    """Без пакета или модели — молча мимо, не сбой каждую ночь и каждую замену."""
+    if importlib.util.find_spec("faster_whisper") is None:
+        print(
+            "faster-whisper не установлен: pip install -r scripts/requirements-ear.txt", flush=True
+        )
+        return False
+    if not any(MODELS.glob("*faster-whisper-small*")):
+        print(f"модели нет в {MODELS}: scripts/ear_check.py --fetch", flush=True)
+        return False
+    return True
+
+
 def run(args: argparse.Namespace) -> int:
-    jobs = ear.due()
-    if args.asked:
-        asked = {
-            r["path"]
-            for r in ear.db.db_query("SELECT path FROM ear_checks WHERE state = ?", (ear.ASKED,))
-        }
-        jobs = [j for j in jobs if j["path"] in asked]
+    jobs = ear.due(set() if args.asked else None)
     if not jobs:
         print("нечего проверять", flush=True)
+        return 0
+    if not model_ready():
         return 0
     model = Ear(args.threads)
     started = time.monotonic()
     checked = flagged = 0
-    for job in jobs:
-        if args.budget and time.monotonic() - started > args.budget * 60:
-            print(f"предел {args.budget:g} мин — остальное в следующий раз", flush=True)
-            break
-        try:
-            words = model.score(job["file"], job["synced"])
-        except Exception as exc:  # noqa: BLE001 — один битый файл не останавливает ночь
-            ear.record(job["path"], job["stamp"], [], error=str(exc)[:300])
-            print("ошибка", job["path"], repr(exc)[:200], flush=True)
-            continue
-        checked += 1
-        if ear.record(job["path"], job["stamp"], words):
-            flagged += 1
-        print(checked, len(jobs), round(time.monotonic() - started), job["path"][-60:], flush=True)
-    ear.record_run(checked, flagged, len(jobs) - checked)
+    done: set[str] = set()
+    over = False
+    while jobs and not over:
+        for job in jobs:
+            if args.budget and time.monotonic() - started > args.budget * 60:
+                print(f"предел {args.budget:g} мин — остальное в следующий раз", flush=True)
+                over = True
+                break
+            done.add(job["path"])
+            # Сначала «не закончена»: убитый по памяти процесс ничего не запишет,
+            # и тот же трек вставал бы первым каждую ночь (рецензия 21.12).
+            ear.mark_started(job["path"], job["stamp"])
+            try:
+                words, scored = model.score(job["file"], job["synced"])
+            except Exception as exc:  # noqa: BLE001 — один битый файл не останавливает ночь
+                ear.record(job["path"], job["stamp"], [], error=str(exc)[:300])
+                print("ошибка", job["path"], repr(exc)[:200], flush=True)
+                continue
+            checked += 1
+            if ear.record(job["path"], job["stamp"], words, scored=scored):
+                flagged += 1
+            print(checked, round(time.monotonic() - started), job["path"][-60:], flush=True)
+        # Просьбы, пришедшие во время проверки: systemctl start идущей службы
+        # ничего не делает, и они ждали бы следующей ночи (рецензия 21.12).
+        jobs = [j for j in ear.due(set()) if j["path"] not in done]
+    left = len([j for j in ear.due(set() if args.asked else None) if j["path"] not in done])
+    ear.record_run(checked, flagged, left)
     if flagged and not args.asked:
         notify(morning_note(checked, flagged))
     return 0

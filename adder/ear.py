@@ -45,6 +45,8 @@ CLEAN = "clean"
 FLAGGED = "flagged"
 FAILED = "failed"
 ASKED = "asked"  # служба просит проверить вне очереди (новая замена)
+CHECKING = "checking"  # идёт сейчас; осталось после убитого процесса — до смены файла
+SKIPPED = "skipped"  # ни один кусок не удалось проверить (длинный, короткий) — до смены файла
 # Решения человека ear_checks.decided
 HEARD = "heard"  # «слышно» — проверка ошиблась
 MUTED = "muted"  # «запикано» — искать чистую
@@ -154,12 +156,15 @@ def stamp(path: Path) -> str:
 
 
 def due(first: set[str] | None = None) -> list[dict]:
-    """Треки, которые ждут проверки, — первыми то, что просили, и сменившиеся файлы.
+    """Треки, которые ждут проверки, — первыми то, что просила служба.
+
+    ``first=set()`` — только просьбы службы (запуск после замены по ссылке).
 
     Без записи в ear_checks: файл, которому нечего проверять, сегодня и завтра
     одинаково дёшево пропустить (чтение кэша текстов).
     """
     known = {r["path"]: r for r in db.db_query("SELECT path, stamp, state FROM ear_checks")}
+    only_asked = first is not None and not first
     asked: list[dict] = []
     later: list[dict] = []
     for row in library.library_index():
@@ -174,7 +179,9 @@ def due(first: set[str] | None = None) -> list[dict]:
         synced = synced_for(rel, row.get("duration"))
         if not groups(synced):
             if seen and seen["state"] == ASKED:
-                record(rel, now, [])  # просили, а проверять нечем — не держать «проверяю»
+                # Просили, а проверять нечем: текст новой записи ещё едет (поток
+                # текстов стартует после замены). Без строки — ночь спросит снова.
+                db.db_exec("DELETE FROM ear_checks WHERE path = ? AND state = ?", (rel, ASKED))
             continue
         job = {
             "path": rel,
@@ -184,8 +191,10 @@ def due(first: set[str] | None = None) -> list[dict]:
             "title": row.get("title") or "",
             "artist": row.get("artist") or "",
         }
-        urgent = bool(seen) or (first is not None and rel in first)
-        (asked if urgent else later).append(job)
+        if seen and seen["state"] == ASKED:
+            asked.append(job)
+        elif not only_asked:
+            later.append(job)
     return asked + later
 
 
@@ -199,19 +208,58 @@ def ask(rel: str) -> None:
     )
 
 
-def record(rel: str, file_stamp: str, words: list[dict], error: str = "") -> bool:
-    """Записать итог проверки; True — трек попал в «Послушай»."""
+def _flag_keys(words: list[dict]) -> set[tuple[str, str]]:
+    return {(clean_word(w["w"]).lower(), w["line"]) for w in words if strongly_muted(w)}
+
+
+def record(
+    rel: str, file_stamp: str, words: list[dict], error: str = "", scored: bool = True
+) -> bool:
+    """Записать итог проверки; True — трек попал в «Послушай» (и человек ещё не решал).
+
+    Решение человека переживает новый файл, если не услышаны те же слова тех же
+    строк: правка тегов меняет размер файла, а не звук (рецензия 21.12).
+    """
     flagged = any(strongly_muted(w) for w in words)
-    state = FAILED if error else FLAGGED if flagged else CLEAN
+    state = FAILED if error else SKIPPED if not scored else FLAGGED if flagged else CLEAN
+    before = db.db_query(
+        "SELECT state, words, decided, decided_at FROM ear_checks WHERE path = ?", (rel,)
+    )
+    decided, decided_at = None, None
+    if (
+        flagged
+        and before
+        and before[0]["decided"]
+        and _flag_keys(json.loads(before[0]["words"] or "[]")) == _flag_keys(words)
+    ):
+        decided, decided_at = before[0]["decided"], before[0]["decided_at"]
     db.db_exec(
         "INSERT INTO ear_checks(path, stamp, checked_at, state, words, error) "
         "VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, checked_at = excluded.checked_at, "
         "state = excluded.state, words = excluded.words, error = excluded.error, "
-        "decided = NULL, decided_at = NULL",
-        (rel, file_stamp, time.time(), state, json.dumps(words, ensure_ascii=False), error or None),
+        "decided = ?, decided_at = ?",
+        (
+            rel,
+            file_stamp,
+            time.time(),
+            state,
+            json.dumps(words, ensure_ascii=False),
+            error or None,
+            decided,
+            decided_at,
+        ),
     )
-    return flagged
+    return flagged and decided is None
+
+
+def mark_started(rel: str, file_stamp: str) -> None:
+    """«Проверяется»: слова и решение прежние, пока не придёт итог."""
+    db.db_exec(
+        "INSERT INTO ear_checks(path, stamp, checked_at, state) VALUES(?, ?, ?, ?) "
+        "ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, state = excluded.state",
+        (rel, file_stamp, time.time(), CHECKING),
+    )
 
 
 def record_run(checked: int, flagged: int, left: int) -> None:
@@ -258,10 +306,17 @@ def listing() -> dict:
 
 def status(rel: str) -> dict:
     """Итог для одного трека — его ждёт страница после замены по ссылке."""
-    rows = db.db_query("SELECT state, words FROM ear_checks WHERE path = ?", (rel,))
+    rows = db.db_query("SELECT state, stamp, words FROM ear_checks WHERE path = ?", (rel,))
     if not rows:
         return {"path": rel, "state": None}
     row = rows[0]
+    try:
+        current = stamp(config.LIBRARY / rel)
+    except OSError:
+        current = ""
+    if row["state"] != ASKED and row["stamp"] != current:
+        # Итог — про прежний файл на этом пути: про новый ещё ничего не известно.
+        return {"path": rel, "state": None}
     words = json.loads(row["words"] or "[]")
     return {
         "path": rel,
@@ -282,13 +337,14 @@ def decide(rel: str, verdict: str) -> dict:
     rows = db.db_query("SELECT state, decided FROM ear_checks WHERE path = ?", (rel,))
     if not rows or rows[0]["state"] != FLAGGED or rows[0]["decided"]:
         raise Refused("Этого трека в списке уже нет")
-    db.db_exec(
-        "UPDATE ear_checks SET decided = ?, decided_at = ? WHERE path = ?",
-        (verdict, time.time(), rel),
-    )
     result: dict = {"path": rel, "decided": verdict}
     if verdict == MUTED:
         from . import repair
 
+        # Сначала поиск: не поставился — трек остаётся в списке (рецензия 21.12).
         result["search"] = repair.ask_clean(rel)
+    db.db_exec(
+        "UPDATE ear_checks SET decided = ?, decided_at = ? WHERE path = ?",
+        (verdict, time.time(), rel),
+    )
     return result

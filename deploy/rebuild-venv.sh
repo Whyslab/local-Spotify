@@ -88,6 +88,9 @@ pip_install -r adder/requirements.txt || rollback "pip install failed"
 if [[ -f scripts/requirements-analysis.txt ]]; then
   pip_install -r scripts/requirements-analysis.txt || rollback "pip install (analysis set) failed"
 fi
+if [[ -f scripts/requirements-ear.txt ]]; then
+  pip_install -r scripts/requirements-ear.txt || rollback "pip install (ear check) failed"
+fi
 
 # The port the service itself listens on (adder/.env), not the default: a wrong
 # one here would throw away a good venv.

@@ -11,7 +11,8 @@ WorkingDirectory=%REPO%
 ExecStart="%REPO%/.venv/bin/python" "%REPO%/scripts/ear_check.py" --asked --budget 10
 MemoryMax=1500M
 MemoryHigh=1300M
-TimeoutStartSec=20min
+# Может ждать ночную проверку (до 30 мин) — потом свои 10.
+TimeoutStartSec=50min
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=true
