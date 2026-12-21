@@ -129,3 +129,5 @@ adder/repair-backup/
 # Previous venv kept by deploy/rebuild-venv.sh until deleted by hand
 .venv.old/
 .venv-rebuild.lock
+# Замок проверки на слух (scripts/ear_check.py): одна модель в памяти за раз.
+adder/ear-check.lock

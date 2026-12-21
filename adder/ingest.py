@@ -2465,7 +2465,33 @@ def swap_into(old_path: str, new_path: str, tid: int | None = None) -> bool:
         moved,
         extra=log,
     )
+    check_by_ear(new_path)
     return True
+
+
+def check_by_ear(rel: str) -> None:
+    """Новую запись — сразу на слух: слышно ли слово, которое глушат (п. 29).
+
+    Только просьба и запуск службы: модель в процессе службы не живёт.
+    """
+    from . import ear
+
+    try:
+        ear.ask(rel)
+    except Exception as exc:  # noqa: BLE001 — замена уже сделана
+        logger.warning("Проверка на слух не заказана: %s", exc)
+        return
+    if not config.EAR_UNIT:
+        return
+    try:
+        subprocess.run(
+            ["systemctl", "--user", "start", "--no-block", config.EAR_UNIT],
+            timeout=10,
+            capture_output=True,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Проверка на слух не запущена: %s", exc)
 
 
 def replace_with_existing(tid: int, existing: str) -> None:

@@ -309,6 +309,21 @@ def db_init():
     # «Клипы» — очередь на починку (adder/repair.py). status: probe (служба
     # смотрит текст, класть ли в «Клипы»), queued, working, ready, failed,
     # done (заменён), kept (оставлен как есть). result — JSON разбора.
+    # Проверка «слышно ли слово» (adder/ear.py, п. 2 ревью 20.12.2026).
+    db_exec("""CREATE TABLE IF NOT EXISTS ear_checks(
+        path TEXT PRIMARY KEY,
+        stamp TEXT NOT NULL,
+        checked_at REAL NOT NULL,
+        state TEXT NOT NULL,
+        words TEXT,
+        error TEXT,
+        decided TEXT,
+        decided_at REAL)""")
+    db_exec("""CREATE TABLE IF NOT EXISTS ear_runs(
+        at REAL PRIMARY KEY,
+        checked INTEGER,
+        flagged INTEGER,
+        left_over INTEGER)""")
     db_exec("""CREATE TABLE IF NOT EXISTS repairs(
         path TEXT PRIMARY KEY,
         status TEXT NOT NULL,

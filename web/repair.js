@@ -775,3 +775,106 @@ function drawUnchecked() {
     }));
     box.replaceChildren(list);
 }
+
+
+/* «Послушай» (ревью 20.12, п. 2): ночью модель не услышала слово там, где
+ * оно стоит в тексте, а соседние слова услышала. Сама проверка ничего не
+ * меняет: «Запикано» — служба ищет чистую версию, «Слышно» — проверка
+ * ошиблась (это тоже запоминается — по таким ответам правят пороги). */
+let earItems = [];
+
+async function loadEar() {
+    if (!document.getElementById("serviceEar")) return;
+    try {
+        const r = await fetch("/api/ear", { headers: headers(), cache: "no-store" });
+        if (!r.ok) { serviceLoadFailed("loadEar"); return; }
+        serviceLoaded("loadEar");
+        earItems = (await r.json()).items;
+    } catch (e) { serviceLoadFailed("loadEar"); return; }
+    drawEar();
+}
+
+function toggleEar() {
+    const box = document.getElementById("earList");
+    box.hidden = !box.hidden;
+    drawEar();
+}
+
+function drawEar() {
+    const line = document.getElementById("serviceEar");
+    const box = document.getElementById("earList");
+    const toggle = line.querySelector("button[aria-controls]");
+    line.hidden = !earItems.length;
+    line.querySelector("span").textContent =
+        `Послушай: ${plural(earItems.length, "трек", "трека", "треков")} — похоже, слово заглушено.`;
+    if (!earItems.length) box.hidden = true;
+    toggle.textContent = box.hidden ? "Показать" : "Свернуть";
+    toggle.setAttribute("aria-expanded", String(!box.hidden));
+    if (box.hidden) { box.replaceChildren(); return; }
+    const list = document.createElement("ul");
+    list.append(...earItems.map(item => {
+        const word = item.words[0];
+        const more = item.words.length > 1 ? ` (и ещё ${item.words.length - 1})` : "";
+        const about = `«${word.word}» на ${lengthText(word.at)}${more}: ${word.line}`;
+        const listen = repairButton("Слушать", "ghost", () => listenToWord(item, word.at));
+        listen.setAttribute("aria-label", `Слушать с ${lengthText(Math.max(0, word.at - 3))}: ${item.title}`);
+        const muted = repairButton("Запикано", "ghost", () => decideEar(item, "muted"));
+        muted.setAttribute("aria-label", "Запикано — найти чистую: " + item.title);
+        const heard = repairButton("Слышно", "ghost", () => decideEar(item, "heard"));
+        heard.setAttribute("aria-label", "Слово слышно, проверка ошиблась: " + item.title);
+        const row = soundCheckRow(item, about, listen);
+        row.append(muted, heard);
+        return row;
+    }));
+    box.replaceChildren(list);
+}
+
+function listenToWord(item, at) {
+    /* За три секунды до слова: успеть услышать, что вокруг. */
+    playQueue([{ path: item.path, title: item.title, artist: item.artist }], 0, "manual", null,
+        { startAt: Math.max(0, at - 3) });
+}
+
+async function decideEar(item, verdict) {
+    try {
+        const r = await fetch("/api/ear/decide", {
+            method: "POST",
+            headers: { ...headers(), "Content-Type": "application/json" },
+            body: JSON.stringify({ path: item.path, verdict }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || "Не записалось");
+        setPlayerNote(verdict === "muted"
+            ? `Ищу чистую версию «${item.title}» — найденное появится в «Клипах».`
+            : `Запомнил: в «${item.title}» слово слышно.`);
+    } catch (e) { setPlayerNote(humanError(e)); }
+    await loadEar();
+}
+
+/* Новая запись по ссылке — сразу на слух (ревью 20.12, п. 29): служба
+ * проверяет, слышно ли слово, которое глушат, и ответ приходит следом за
+ * «Заменено». Нечего проверять (нет текста по времени, нет таких слов) —
+ * молчим. До четырёх минут: модель грузится, а ночная проверка держит очередь. */
+const EAR_POLL_MS = 10000;
+const EAR_POLL_LIMIT = 24;
+
+async function watchEar(path, what) {
+    for (let i = 0; i < EAR_POLL_LIMIT; i++) {
+        await new Promise(resolve => setTimeout(resolve, EAR_POLL_MS));
+        let found;
+        try {
+            const r = await fetch("/api/ear/track?path=" + encodeURIComponent(path), { headers: headers(), cache: "no-store" });
+            if (!r.ok) return;
+            found = await r.json();
+        } catch (e) { continue; }
+        if (!found.state || found.state === "failed") return;
+        if (found.state === "asked") continue;
+        if (found.muted.length) {
+            const w = found.muted[0];
+            showNotice(`${what}: похоже, и здесь заглушено «${w.word}» на ${lengthText(w.at)}. Откатить — в меню трека.`);
+        } else if (found.heard.length) {
+            showNotice(`${what}: слово «${found.heard[0]}» слышно.`);
+        }
+        return;
+    }
+}

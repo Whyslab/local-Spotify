@@ -5074,6 +5074,7 @@ async function watchReplacement(tid, name, entry = null) {
             ? ` — было ${lengthText(before)} → стало ${lengthText(row.duration)}` : "";
         const text = `Заменено: ${what}${lengths}` + (task.warning ? `. ${task.warning}` : "");
         showNotice(text);
+        if (task.result_path) watchEar(task.result_path, what.charAt(0).toUpperCase() + what.slice(1));
         if (name && playlistOnScreen(name)) await openPlaylist(name);
         await refreshLibraryAfterReplacement();
         return;
@@ -5108,6 +5109,7 @@ async function sendReplacement(path, url, file, choice = {}, entry = null) {
             /* Трек по ссылке уже был в фонотеке — он встал на место сразу. */
             await applyReplacement(was.path, data.replaced_with);
             showNotice("Этот трек уже был в фонотеке — он встал на место старого.");
+            watchEar(data.replaced_with, "Новая запись");
             if (name && playlistOnScreen(name)) await openPlaylist(name);
             await refreshLibraryAfterReplacement();
             return;

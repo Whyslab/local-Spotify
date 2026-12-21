@@ -54,6 +54,7 @@ from . import (
     discography,
     djorder,
     duplicates,
+    ear,
     handoff,
     ingest,
     journal,
@@ -1572,6 +1573,31 @@ def repairs_retry(req: RepairRequest, authenticated: bool = Depends(verify_token
     return _repair_call(lambda: repair.retry(req.path))
 
 
+@app.get("/api/ear")
+def ear_listing(authenticated: bool = Depends(verify_token)):
+    """«Послушай»: ночная проверка не услышала слово (п. 2 ревью 20.12)."""
+    return ear.listing()
+
+
+@app.get("/api/ear/track")
+def ear_track(path: str, authenticated: bool = Depends(verify_token)):
+    """Итог проверки одного трека — страница ждёт его после замены по ссылке."""
+    return ear.status(library.library_relative(path))
+
+
+class EarDecision(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    verdict: str = Field(..., pattern="^(heard|muted)$")
+
+
+@app.post("/api/ear/decide")
+def ear_decide(req: EarDecision, authenticated: bool = Depends(verify_token)):
+    try:
+        return ear.decide(req.path, req.verdict)
+    except (ear.Refused, repair.Refused) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.get("/api/repairs/unchecked")
 def repairs_unchecked(authenticated: bool = Depends(verify_token)):
     """Слова не сверены: служба ждёт текста и проверит сама."""
@@ -2637,6 +2663,7 @@ def _home_payload(prefetch: bool) -> dict:
         "duplicates": duplicates.open_count(rows),
         # «Клипы» — очередь на починку (adder/repair.py).
         "repairs": repair.counts(),
+        "ear": len(ear.listing()["items"]),
         # Заглушённые треки с чистой копией (adder/uncensored.py, ревью 20.12, п. 1).
         "uncensored": uncensored.counts(),
         "albums": [

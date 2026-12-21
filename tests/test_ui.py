@@ -9918,6 +9918,68 @@ def test_settings_list_tracks_whose_words_are_not_checked(page):
         )
 
 
+def test_settings_list_tracks_where_the_night_check_did_not_hear_the_word(page):
+    """Ревью 20.12, п. 2: «Послушай» — слушать с места, решить кнопкой."""
+    items = [{"path": QUIET_PATH, "title": "Quiet", "artist": "A", "checked_at": 1797900000,
+              "words": [{"word": "дурь", "at": 15.1, "line": "Курим дурь до утра"}]}]  # fmt: skip
+    decided = []
+
+    def decide(route):
+        decided.append(route.request.post_data_json)
+        items.clear()
+        route.fulfill(json={"path": QUIET_PATH, "decided": "heard"})
+
+    page.route("**/api/ear", lambda route: route.fulfill(json={"items": items}))
+    page.route("**/api/ear/decide", decide)
+    try:
+        page.evaluate("switchView('viewService')")
+        line = page.locator("#serviceEar")
+        line.wait_for(state="visible", timeout=5000)
+        assert "Послушай: 1 трек" in line.inner_text()
+        line.get_by_role("button", name="Показать").click()
+        box = page.locator("#earList")
+        assert "«дурь» на 0:15: Курим дурь до утра" in box.inner_text()
+        page.evaluate(
+            "window.__queued = null; const realQueue = playQueue;"
+            " playQueue = (tracks, at, mode, source, options) => { window.__queued = [tracks[0].path, options.startAt]; }; 0"
+        )
+        box.get_by_role("button", name="Слушать с 0:12: Quiet").click()
+        assert page.evaluate("window.__queued")[1] == pytest.approx(12.1)
+        box.get_by_role("button", name="Слово слышно, проверка ошиблась: Quiet").click()
+        line.wait_for(state="hidden", timeout=5000)
+        assert decided == [{"path": QUIET_PATH, "verdict": "heard"}]
+    finally:
+        page.unroute("**/api/ear/decide")
+        page.unroute("**/api/ear")
+        page.evaluate(
+            "earItems = []; document.getElementById('earList').hidden = true;"
+            " drawEar(); switchView('viewHome')"
+        )
+        page.reload()
+
+
+def test_a_replacement_by_link_tells_whether_the_word_is_heard(page):
+    """Ревью 20.12, п. 29: ответ проверки на слух — следом за «Заменено»."""
+    answers = [{"path": QUIET_PATH, "state": "asked"},
+               {"path": QUIET_PATH, "state": "flagged", "muted": [{"word": "дурь", "at": 15.1}], "heard": []}]  # fmt: skip
+    page.route(
+        "**/api/ear/track*",
+        lambda route: route.fulfill(json=answers.pop(0) if len(answers) > 1 else answers[0]),
+    )
+    try:
+        page.evaluate(
+            "(async () => { const sleep = window.setTimeout;"
+            " window.setTimeout = (fn, ms) => sleep(fn, ms === EAR_POLL_MS ? 50 : ms);"
+            f" await watchEar({QUIET_PATH!r}, 'Новая запись'); window.setTimeout = sleep; window.__earDone = true; }})()"
+        )
+        page.wait_for_function("window.__earDone === true", timeout=5000)
+        assert "похоже, и здесь заглушено «дурь» на 0:15" in page.evaluate(
+            "document.body.innerText"
+        )
+    finally:
+        page.unroute("**/api/ear/track*")
+
+
 def test_uncensored_tracks_are_decided_with_one_key_and_the_next_one_plays(page):
     """Ревью 20.12, п. 11: решение одной клавишей, следующий звучит сам."""
     items = [

@@ -107,6 +107,9 @@ for unit in music-analysis music-shelves music-ytdlp-update music-db-snapshot; d
   render "$REPO/deploy/$unit.service.template" > "$HOME/.config/systemd/user/$unit.service"
   render "$REPO/deploy/$unit.timer.template" > "$HOME/.config/systemd/user/$unit.timer"
 done
+# music-ear: проверка на слух после замены по ссылке, без таймера — её
+# запускает служба (EAR_UNIT в music-adder.service).
+render "$REPO/deploy/music-ear.service.template" > "$HOME/.config/systemd/user/music-ear.service"
 
 # Every ReadWritePaths entry must exist, or systemd refuses to start the unit
 # (226/NAMESPACE). trash/ is gitignored, so a fresh clone does not have it.

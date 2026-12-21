@@ -81,6 +81,10 @@ PRESERVE_FEAT_ARTISTS = os.environ.get("PRESERVE_FEAT_ARTISTS", "true").lower() 
 # API Authentication (Problem #19)
 # The API is reachable from the LAN, so an empty token must fail closed.
 # The placeholder from .env.example is public, so it is as good as no token.
+# Пользовательская служба проверки «слышно ли слово» после замены по ссылке
+# (п. 29 ревью 20.12). Пусто — не запускать: стенды и тесты свою не заводят.
+EAR_UNIT = os.environ.get("EAR_UNIT", "").strip()
+
 PLACEHOLDER_API_TOKEN = "CHANGE_ME_TO_A_LONG_RANDOM_SECRET"
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()
 if not API_TOKEN or API_TOKEN == PLACEHOLDER_API_TOKEN:

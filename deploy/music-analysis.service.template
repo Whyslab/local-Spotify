@@ -19,6 +19,9 @@ ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/embed_audio.py" --budget 40
 # Края треков для порядка «как диджей» (scripts/boundaries.py, 12.12.2026):
 # только новое и изменённое, не дольше 30 мин; «-» — сбой не останавливает ReplayGain.
 ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/boundaries.py" --workers 2 --budget 30
+# Слышно ли слово (п. 2 ревью 20.12): ≈20 с на трек, пик 1,2 ГБ — после тех,
+# кто держит память, но до ReplayGain: её сбой останавливает всё после неё.
+ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/ear_check.py" --budget 30
 ExecStart="%REPO%/.venv/bin/python" "%REPO%/scripts/replaygain.py"
 # The home shelves are built from these measurements. Their own timer is 04:30,
 # an hour after this one, but after a night asleep both catch up at boot in no
@@ -44,7 +47,7 @@ MemoryHigh=1300M
 # stuck pass sits in `activating` forever -- and a timer never starts a unit
 # that is already running, so the nightly analysis would quietly stop for good.
 # Two hours is well past a full cold pass over this library.
-TimeoutStartSec=2h
+TimeoutStartSec=3h
 
 # It yields to everything else. A pass takes roughly an hour and there is no
 # hurry: a track measured tomorrow is only unplaceable by tempo until then.
@@ -58,6 +61,8 @@ ProtectHome=read-only
 ReadWritePaths="%REPO%/adder"
 # The ReplayGain step writes tags into the library files.
 ReadWritePaths="%LIBRARY%"
+# Очередь sys-notify: утренняя сводка проверки на слух (п. 27).
+ReadWritePaths=-%h/.local/state/sys-checks
 
 [Install]
 WantedBy=default.target

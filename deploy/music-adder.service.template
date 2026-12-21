@@ -8,6 +8,8 @@ StartLimitBurst=10
 [Service]
 WorkingDirectory=%REPO%
 ExecStart="%REPO%/.venv/bin/python" -m adder.server
+# Проверка на слух после замены по ссылке (п. 29 ревью 20.12).
+Environment=EAR_UNIT=music-ear.service
 Restart=on-failure
 RestartSec=5
 

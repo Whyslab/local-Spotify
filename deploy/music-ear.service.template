@@ -1,0 +1,22 @@
+# Проверка «слышно ли слово» сразу после замены по ссылке (п. 29 ревью 20.12).
+# Запускает служба (config.EAR_UNIT) — без таймера. Те же пределы, что у ночной
+# music-analysis; идёт ночная — эта видит замок и выходит, треки проверит ночная.
+[Unit]
+Description=local-Spotify: is the muted word audible in a just-replaced track
+After=music-adder.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%REPO%
+ExecStart="%REPO%/.venv/bin/python" "%REPO%/scripts/ear_check.py" --asked --budget 10
+MemoryMax=1500M
+MemoryHigh=1300M
+TimeoutStartSec=20min
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths="%REPO%/adder"
+ReadWritePaths="%LIBRARY%"
