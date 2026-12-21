@@ -9559,6 +9559,8 @@ def test_uncensored_tracks_are_decided_one_by_one(page):
     seen = []
     _json_route(page, "**/api/uncensored", {"items": items})
     _json_route(page, "**/api/uncensored/*", {"ok": True}, seen)
+    # Отрывок следующего трека звучит сам (п. 11) — это не решение.
+    page.route("**/api/uncensored/listen*", lambda route: route.fulfill(status=404))
     card = page.locator("#uncensoredCard")
     try:
         page.evaluate("switchView('viewService')")
@@ -9582,6 +9584,7 @@ def test_uncensored_tracks_are_decided_one_by_one(page):
         assert seen[-1] == ("uncensored/replace", {"path": QUIET_PATH})
         # Отказ службы: трек остаётся, причина — в карточке.
         page.unroute("**/api/uncensored/*")
+        page.unroute("**/api/uncensored/listen*")
         page.route(
             "**/api/uncensored/*",
             lambda route: route.fulfill(
@@ -9613,6 +9616,8 @@ def test_a_held_enter_decides_only_one_uncensored_track(page):
     ]
     _json_route(page, "**/api/uncensored", {"items": items})
     _json_route(page, "**/api/uncensored/*", {"ok": True}, seen)
+    # Отрывок следующего трека звучит сам (п. 11) — это не решение.
+    page.route("**/api/uncensored/listen*", lambda route: route.fulfill(status=404))
     try:
         page.evaluate("switchView('viewService')")
         page.locator("#serviceUncensored >> text=Послушать").click()
@@ -9628,6 +9633,7 @@ def test_a_held_enter_decides_only_one_uncensored_track(page):
     finally:
         page.unroute("**/api/uncensored")
         page.unroute("**/api/uncensored/*")
+        page.unroute("**/api/uncensored/listen*")
         page.evaluate(
             "uncensoredItems = []; undoablePaths = new Set(); closeToast();"
             "document.getElementById('uncensoredCard').hidden = true; drawUncensored();"
@@ -9906,4 +9912,49 @@ def test_settings_list_tracks_whose_words_are_not_checked(page):
         page.evaluate(
             "uncheckedItems = []; document.getElementById('uncheckedList').hidden = true;"
             " drawUnchecked(); switchView('viewHome')"
+        )
+
+
+def test_uncensored_tracks_are_decided_with_one_key_and_the_next_one_plays(page):
+    """Ревью 20.12, п. 11: решение одной клавишей, следующий звучит сам."""
+    items = [
+        {
+            "path": path,
+            "title": title,
+            "artist": "A",
+            "why": "тише: 0:26",
+            "clips": 1,
+            "kind": "ready",
+        }
+        for path, title in ((QUIET_PATH, "Quiet"), (LOUD_PATH, "Loud"))
+    ]
+    seen, heard = [], []
+    _json_route(page, "**/api/uncensored", {"items": items})
+    _json_route(page, "**/api/uncensored/keep", {"ok": True}, seen)
+
+    def clip(route):
+        heard.append(route.request.url)
+        route.fulfill(status=404)
+
+    page.route("**/api/uncensored/listen*", clip)
+    card = page.locator("#uncensoredCard")
+    try:
+        page.evaluate("switchView('viewService')")
+        page.locator("#serviceUncensored button[aria-controls]").click()
+        page.evaluate("focusUncensored(false)")
+        page.keyboard.press("k")
+        page.wait_for_function(
+            "document.getElementById('uncensoredCard').innerText.includes('1 из 1')"
+        )
+        assert seen == [("uncensored/keep", {"path": QUIET_PATH})]
+        assert "Loud" in card.inner_text()
+        page.wait_for_function("1")
+        assert any("Loud" in h for h in heard)  # следующий трек зазвучал сам
+    finally:
+        page.unroute("**/api/uncensored")
+        page.unroute("**/api/uncensored/*")
+        page.unroute("**/api/uncensored/listen*")
+        page.evaluate(
+            "uncensoredItems = []; closeToast();"
+            "document.getElementById('uncensoredCard').hidden = true; drawUncensored(); switchView('viewHome')"
         )

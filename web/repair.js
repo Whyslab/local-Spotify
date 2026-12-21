@@ -335,7 +335,7 @@ function uncensoredCard(item, number, total) {
     listen.className = "row wrap";
     for (let n = 0; n < item.clips; n += 1) {
         const query = `path=${encodeURIComponent(item.path)}&n=${n}`;
-        listen.appendChild(repairButton(item.clips > 1 ? `▶ Отрывок ${n + 1}` : "▶ Отрывок", "ghost",
+        listen.appendChild(repairButton(item.clips > 1 ? `▶ Отрывок ${n + 1}` : "▶ Отрывок", "ghost uncensored-clip",
             () => playExcerpt("/api/uncensored/listen?" + query, note)));
     }
     const decide = document.createElement("div");
@@ -350,9 +350,32 @@ function uncensoredCard(item, number, total) {
             focusUncensored();
         }));
     }
-    card.append(repairLine("repair-why", `${number} из ${total} · ${UNCENSORED_KIND[item.kind] || ""}`), name, who,
+    /* Ревью 20.12, п. 11: решение одной клавишей, без мыши. Буквы — и
+     * латиница, и та же клавиша в русской раскладке. Enter не решает:
+     * удержанный, он решал бы и за следующий трек. */
+    card.addEventListener("keydown", (event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+        const key = event.key.toLowerCase();
+        const press = (label) => {
+            const b = [...card.querySelectorAll("button")].find(x => x.textContent.startsWith(label));
+            if (b && !b.disabled) { event.preventDefault(); b.click(); }
+        };
+        if (key === "r" || key === "к") press("Заменить");
+        else if (key === "k" || key === "л") press("Оставить");
+        else if (key === "n" || key === "т") press("Следующий");
+        else if (key === " " || /^[1-9]$/.test(key)) {
+            const n = key === " " ? 0 : Number(key) - 1;
+            const clips = card.querySelectorAll(".uncensored-clip");
+            if (clips[n]) { event.preventDefault(); clips[n].click(); }
+        }
+    });
+    for (const [label, key] of [["Заменить", "R"], ["Оставить", "K"], ["Следующий", "N"]]) {
+        const b = [...decide.querySelectorAll("button")].find(x => x.textContent.startsWith(label));
+        if (b) { b.title = `${b.textContent} (${key})`; b.setAttribute("aria-keyshortcuts", key); }
+    }
+    card.append(repairLine("repair-why", [`${number} из ${total}`, UNCENSORED_KIND[item.kind]].filter(Boolean).join(" · ")), name, who,
         repairLine("repair-status", item.why.charAt(0).toUpperCase() + item.why.slice(1)),
-        repairLine("repair-why", "В отрывке сначала ваша версия, пауза, потом без цензуры."),
+        repairLine("repair-why", "В отрывке сначала ваша версия, пауза, потом без цензуры. С клавиатуры: R, K, N и пробел — подсказка на кнопках."),
         listen, decide, note);
     return card;
 }
@@ -394,9 +417,14 @@ async function replaceAllUncensored() {
 
 /* Карточку пересобрали — фокус клавиатуры на ней самой: на кнопке удержанный
  * Enter решил бы и за следующий трек. */
-function focusUncensored() {
+function focusUncensored(play = true) {
     const card = document.querySelector("#uncensoredCard .repair-card");
-    if (card) card.focus({ preventScroll: true });
+    if (!card) return;
+    card.focus({ preventScroll: true });
+    /* Разбор подряд (ревью 20.12, п. 11): следующий трек сразу звучит —
+     * первым отрывком, без лишнего нажатия. */
+    const first = card.querySelector(".uncensored-clip");
+    if (play && first) first.click();
 }
 
 async function decideUncensored(what, item, card, note) {
