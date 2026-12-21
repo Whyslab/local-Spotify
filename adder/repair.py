@@ -1363,7 +1363,7 @@ def ask_clean(path: str) -> dict:
     with _LOCK:
         row = _row(path)
         if row is not None and row["status"] in ACTIVE:
-            raise Refused(f"Этот трек уже в «{PLAYLIST}»")
+            return {"path": path, "playlist": PLAYLIST, "already": True}
         _insert(path, "queued", auto=False, reason=HEARD)
         _add_to_playlist(path)
     _wake.set()

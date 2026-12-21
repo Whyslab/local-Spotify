@@ -156,12 +156,16 @@ function repairListen(path, which, note) {
     return playExcerpt("/api/repairs/listen?path=" + encodeURIComponent(path) + "&which=" + which, note);
 }
 
+let excerptTurn = 0;
+
 async function playExcerpt(url, note) {
     note.textContent = "";
+    const turn = ++excerptTurn;  // нажал два раза подряд — звучит последний
     try {
         const r = await fetch(url, { headers: headers(), cache: "no-store" });
         if (!r.ok) throw new Error("Кусок не загрузился");
         const sound = URL.createObjectURL(await r.blob());
+        if (turn !== excerptTurn) { URL.revokeObjectURL(sound); return; }
         if (repairSound) { repairSound.pause(); URL.revokeObjectURL(repairSound.src); }
         /* Плеер — на паузу: два звука сразу не сравнить. */
         if (!player.audio.paused) player.audio.pause();
@@ -280,6 +284,7 @@ async function loadUncensored() {
         const data = await r.json();
         uncensoredItems = data.items;
         uncensoredAll = data.all || { running: false };
+        if (uncensoredAll.running) watchReplaceAll();
     } catch (e) { serviceLoadFailed("loadUncensored"); return; /* без сети — что было, то и показано */ }
     uncensoredAt = Math.min(uncensoredAt, Math.max(uncensoredItems.length - 1, 0));
     drawUncensored();
@@ -354,8 +359,12 @@ function uncensoredCard(item, number, total) {
      * латиница, и та же клавиша в русской раскладке. Enter не решает:
      * удержанный, он решал бы и за следующий трек. */
     card.addEventListener("keydown", (event) => {
-        if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
         const key = event.key.toLowerCase();
+        if (!["r", "к", "k", "л", "n", "т", " "].includes(key) && !/^[1-9]$/.test(key)) return;
+        /* Пробел здесь — отрывок, а не «играть/пауза» плеера (рецензия 21.12). */
+        event.stopPropagation();
+        if (event.repeat) { event.preventDefault(); return; }
         const press = (label) => {
             const b = [...card.querySelectorAll("button")].find(x => x.textContent.startsWith(label));
             if (b && !b.disabled) { event.preventDefault(); b.click(); }
@@ -394,6 +403,7 @@ function drawReplaceAll(line, ready) {
 }
 
 let uncensoredPoll = 0;
+let uncensoredPolling = false;
 
 async function replaceAllUncensored() {
     try {
@@ -401,12 +411,21 @@ async function replaceAllUncensored() {
     } catch (e) { setPlayerNote(humanError(e)); return; }
     drawUncensored();
     if (typeof refreshHomeUncensored === "function") refreshHomeUncensored();
-    clearInterval(uncensoredPoll);
+    watchReplaceAll();
+}
+
+/* Ход «Заменить все» виден и после перезагрузки, и на другом устройстве:
+ * опрос заводит любая загрузка списка, где замена идёт (рецензия 21.12). */
+function watchReplaceAll() {
+    if (uncensoredPoll) return;
     uncensoredPoll = setInterval(async () => {
-        await loadUncensored();
+        if (uncensoredPolling) return;
+        uncensoredPolling = true;
+        try { await loadUncensored(); } finally { uncensoredPolling = false; }
         if (typeof refreshHomeUncensored === "function") refreshHomeUncensored();
         if (uncensoredAll.running) return;
         clearInterval(uncensoredPoll);
+        uncensoredPoll = 0;
         const failed = (uncensoredAll.failed || []).length;
         setPlayerNote(`Без цензуры: заменено ${uncensoredAll.done - failed}`
             + (failed ? `, не вышло ${failed} — они остались в списке.` : ". Вернуть — в «Настройках» → «Заменено»."));
@@ -424,7 +443,8 @@ function focusUncensored(play = true) {
     /* Разбор подряд (ревью 20.12, п. 11): следующий трек сразу звучит —
      * первым отрывком, без лишнего нажатия. */
     const first = card.querySelector(".uncensored-clip");
-    if (play && first) first.click();
+    const onScreen = activeView === "viewService" && !document.getElementById("uncensoredCard").hidden;
+    if (play && first && onScreen) first.click();
 }
 
 async function decideUncensored(what, item, card, note) {
@@ -649,13 +669,14 @@ async function dropOldSound(button) {
 
 /* ---------------- Плашка в плеере ----------------
  * Ревью 20.12, п. 4: играет трек, для которого чистая версия уже есть, —
- * сразу видно и рядом «Заменить». Один раз за загрузку на трек: не надоедать. */
+ * сразу видно и рядом «Заменить». Один раз за загрузку на трек: не надоедать.
+ * Только «готовые»: «послушать самому» — их ~130, плашка звучала бы на каждом. */
 
 const offeredClean = new Set();
 
 function offerCleanVersion(track) {
     const item = track && uncensoredItems.find(i => i.path === track.path);
-    if (!item || offeredClean.has(item.path) || uncensoredAll.running) return;
+    if (!item || item.kind !== "ready" || offeredClean.has(item.path) || uncensoredAll.running) return;
     offeredClean.add(item.path);
     const at = (/тише: ([\d:, ]+)/.exec(item.why) || [])[1];
     const where = at ? ` на ${at.trim().replace(/,\s*$/, "")}` : "";
@@ -690,11 +711,14 @@ document.addEventListener("DOMContentLoaded", () => { setTimeout(loadUncensored,
  * нет — трек уходит в «Клипы», служба ищет сама. */
 async function askCleanVersion(track) {
     const { title } = trackNames(track);
-    const ready = uncensoredItems.find(i => i.path === track.path && i.kind === "ready");
-    if (ready) { await replaceFromPlayer(ready); return; }
+    /* Чистая копия уже есть — показать её карточку: послушать и решить, а не
+     * менять молча за пунктом «найти» (рецензия 21.12). */
+    const known = uncensoredItems.indexOf(uncensoredItems.find(i => i.path === track.path));
+    if (known >= 0) { uncensoredAt = known; openUncensoredInSettings(); return; }
     try {
-        const { playlist } = await postDecision("/api/repairs/queue", track.path);
-        setPlayerNote(`Ищу чистую версию «${title}» — найденное появится в «${playlist}».`);
+        const { playlist, already } = await postDecision("/api/repairs/queue", track.path);
+        setPlayerNote(already ? `«${title}» уже в «${playlist}» — чистая версия ищется.`
+            : `Ищу чистую версию «${title}» — найденное появится в «${playlist}».`);
     } catch (e) { setPlayerNote(humanError(e)); }
 }
 
@@ -738,8 +762,16 @@ function drawUnchecked() {
     list.append(...uncheckedItems.map(item => {
         const search = repairButton("Запикано", "ghost", () => askCleanVersion(item));
         search.setAttribute("aria-label", "Запикано — найти чистую: " + item.title);
+        /* Инструментал или текста не будет — не ждать вечно (рецензия 21.12). */
+        const drop = repairButton("Не нужно", "ghost", async () => {
+            try { await postDecision("/api/repairs/keep", item.path); } catch (e) { setPlayerNote(humanError(e)); }
+            await loadUnchecked();
+        });
+        drop.setAttribute("aria-label", "Не сверять: " + item.title);
         const when = item.next_at ? " · снова " + day(item.next_at) : "";
-        return soundCheckRow(item, item.why + when, search);
+        const row = soundCheckRow(item, item.why + when, search);
+        row.appendChild(drop);
+        return row;
     }));
     box.replaceChildren(list);
 }

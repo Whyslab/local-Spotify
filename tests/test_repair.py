@@ -1215,8 +1215,8 @@ def test_heard_censored_puts_the_track_into_clips_once(lib):
     row = db.db_query("SELECT status, auto, reason FROM repairs WHERE path = ?", (TRACK,))[0]
     assert (row["status"], row["auto"], row["reason"]) == ("queued", 0, repair.HEARD)
     assert TRACK in [e.path for e in playlists.read(repair.PLAYLIST).entries]
-    with pytest.raises(repair.Refused, match="уже"):
-        repair.ask_clean(TRACK)
+    assert repair.ask_clean(TRACK)["already"]  # второй раз — не ошибка и не вторая строка
+    assert db.db_query("SELECT COUNT(*) AS n FROM repairs")[0]["n"] == 1
 
 
 def test_no_swearing_reuploads_go_to_clips_once(lib):

@@ -5220,6 +5220,7 @@ SWEEP_SKIP_NAMES = {
     "обложка…|шапка…": "открывает выбор файла",
     "сохранить": "переписывает теги файла в общей для модуля фонотеке",
     "найти обложки|измерить громкость": "фоновая работа по всей фонотеке: переписывает файлы, ищет обложки в сети",
+    "запикано": "кладёт трек в «Клипы» — меняет общее для модуля состояние (свой тест есть)",
 }
 # По селектору:
 SWEEP_SKIP_SELECTORS = {
@@ -9844,6 +9845,7 @@ def test_the_player_offers_the_clean_version_of_the_playing_track(page):
         route.fulfill(json={"ok": True})
 
     page.route("**/api/uncensored/replace", replace)
+    page.route("**/api/uncensored", lambda route: route.fulfill(json={"items": [item], "all": {}}))
     item = {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "у вас тише: 0:26, 1:10",
             "clips": 1, "kind": "ready"}  # fmt: skip
     try:
@@ -9867,6 +9869,7 @@ def test_the_player_offers_the_clean_version_of_the_playing_track(page):
         assert "заглушено" not in page.locator("#playerNote").inner_text()
     finally:
         page.unroute("**/api/uncensored/replace")
+        page.unroute("**/api/uncensored")
         page.evaluate(
             "uncensoredItems = []; offeredClean.clear(); undoablePaths = new Set(); closeToast()"
         )
@@ -9948,8 +9951,20 @@ def test_uncensored_tracks_are_decided_with_one_key_and_the_next_one_plays(page)
         )
         assert seen == [("uncensored/keep", {"path": QUIET_PATH})]
         assert "Loud" in card.inner_text()
-        page.wait_for_function("1")
-        assert any("Loud" in h for h in heard)  # следующий трек зазвучал сам
+        for _ in range(50):  # следующий трек зазвучал сам — запрос его отрывка
+            if any("Loud" in h for h in heard):
+                break
+            page.wait_for_timeout(100)
+        assert any("Loud" in h for h in heard)
+        # Пробел — отрывок, а не «играть» плеера.
+        page.evaluate(
+            "window.__toggles = 0; const realToggle = togglePlay;"
+            " togglePlay = (...a) => { window.__toggles += 1; return realToggle(...a); };"
+            " focusUncensored(false)"
+        )
+        page.keyboard.press(" ")
+        page.wait_for_timeout(300)
+        assert page.evaluate("window.__toggles") == 0
     finally:
         page.unroute("**/api/uncensored")
         page.unroute("**/api/uncensored/*")
