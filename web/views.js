@@ -652,7 +652,7 @@ function homeUncensoredSection(unc) {
     const all = button("o-capsule is-accent", () => replaceAllUncensored(), el("span", "", ""));
     all.id = "homeUncensoredAll";
     const section = labSection("Без цензуры", { label: "Послушать", run: openUncensoredInSettings },
-        note, el("div", "row wrap", "", all));
+        note, el("div", "row wrap o-section-actions", "", all));
     homeUncensored = { ready: unc.ready, running: Boolean(unc.all && unc.all.running),
         done: (unc.all || {}).done || 0, total: (unc.all || {}).total || 0 };
     queueMicrotask(refreshHomeUncensored);

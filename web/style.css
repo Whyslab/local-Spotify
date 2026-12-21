@@ -2522,6 +2522,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .o-section-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 16px 10px; }
 .o-section-head h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.012em; }
 .o-section-note { margin: -4px 16px 12px; color: var(--text-2); font-size: 15px; }
+.o-section-actions { padding: 0 16px; }
 .o-link { color: var(--accent); font-size: 17px; }
 .o-link.is-danger { color: #ff453a; }
 .o-muted { color: var(--text-2); font-size: 15px; }
@@ -3635,6 +3636,10 @@ kbd {
 /* Настройки → «Фонотека»: одинаковые песни. */
 .service-duplicates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-2); }
 .service-duplicates[hidden] { display: none; }
+/* Две кнопки рядом («Заменить все готовые», «Свернуть») на телефоне не влезали
+   в строку и давали прокрутку вбок (снимок 21.12). */
+.service-duplicates { flex-wrap: wrap; }
+.service-duplicates > span { flex: 1 1 14em; }
 .service-offline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; padding: 12px 16px; border-radius: 14px; background: rgba(255, 69, 58, 0.14); color: var(--text); }
 .service-offline[hidden] { display: none; }
 .service-offline .ghost { flex: none; min-height: 44px; }
