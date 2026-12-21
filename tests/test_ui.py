@@ -2701,6 +2701,7 @@ def test_blind_comparison_card_plays_both_sides_and_records_a_choice(page):
     try:
         page.evaluate("switchView('viewService')")
         card = page.locator("#blindCard")
+        card.locator("summary").click()
         page.wait_for_function(
             "document.getElementById('blindScore').textContent.includes('не было')"
         )
@@ -2720,6 +2721,7 @@ def test_blind_comparison_card_plays_both_sides_and_records_a_choice(page):
         # The trial outlives a reload: both queues take a while to hear.
         page.reload()
         page.evaluate("switchView('viewService')")
+        card.locator("summary").click()
         # A double click is one answer, and the note says it was recorded.
         card.get_by_role("button", name="Лучше A").dblclick()
         page.wait_for_function(
@@ -2730,6 +2732,7 @@ def test_blind_comparison_card_plays_both_sides_and_records_a_choice(page):
         page.wait_for_function(
             "document.getElementById('blindScore').textContent.includes('Сравнений: 1')"
         )
+        assert page.locator("#blindBrief").inner_text() == "1 из 10"
     finally:
         page.evaluate("localStorage.removeItem('blindTrial')")
         page.unroute("**/api/shuffle/blind**")
@@ -2740,6 +2743,7 @@ def test_whole_library_needs_kept_storage(page):
     _controlled(page)
     _storage(page, kept=False)
     page.evaluate("switchView('viewService')")
+    page.evaluate("document.getElementById('offlineCard').open = true")
     page.evaluate("downloadLibrary()")
     assert page.evaluate("offline.paths.size") == 0
     assert "«Домой»" in page.locator("#offlineLibraryNote").inner_text()
@@ -2833,6 +2837,7 @@ def test_storage_state_from_the_home_screen_is_told_straight(page):
     try:
         page.evaluate("switchView('viewService')")
         page.evaluate("renderOfflineCard()")
+        page.evaluate("document.getElementById('offlineCard').open = true")
         page.wait_for_function(
             "document.getElementById('offlineKept').textContent.includes('открыт с экрана')"
         )
@@ -2873,6 +2878,7 @@ def test_no_button_is_left_in_the_browser_grey(page):
     _controlled(page)
     page.evaluate("switchView('viewService')")
     page.wait_for_function("!document.getElementById('offlineCard').hidden")
+    page.evaluate("document.querySelectorAll('.settings-fold').forEach(d => { d.open = true; })")
     # The browser's own grey: what a button gets from `button` and nothing else.
     seen, grey = page.evaluate(
         "(() => { const probe = document.createElement('button');"
@@ -2911,6 +2917,110 @@ def test_retry_button_appears_only_with_failures(page):
     page.evaluate("tasks()")
     page.wait_for_selector("#retryFailed:not([hidden])")
     db.db_exec("DELETE FROM tasks WHERE url = 'https://www.youtube.com/watch?v=ui-failed'")
+
+
+def test_settings_start_with_what_waits_for_a_decision(page):
+    """Ревью 20.12, п. 22: ffmpeg и путь к папке лежали вперемешку с важным."""
+    sound = {"checked": 5, "total": 5, "bad": [], "fixed": []}
+    page.route("**/api/sound", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(sound)))  # fmt: skip
+    for quiet in ("uncensored", "ear", "repairs/replaced", "repairs/unchecked"):
+        page.route(f"**/api/{quiet}", lambda route: route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps({"items": [], "bytes": 0, "all": {"running": False}})))  # fmt: skip
+    try:
+        page.evaluate("showServiceDuplicates(0); switchView('viewService')")
+        titles = page.locator("#viewService .settings-title").all_text_contents()
+        assert titles == ["Требует решения", "Звук", "Вид", "Фонотека", "Остальное"]
+        # Nothing waits: the group says so, and good sound is a fact of the library.
+        page.wait_for_function(
+            "!document.getElementById('serviceSound').hidden"
+            " && document.getElementById('serviceLibraryRows').contains(document.getElementById('serviceSound'))"
+        )
+        nothing = page.locator(".settings-nothing")
+        nothing.wait_for(state="visible")
+        # Bad sound waits for the user: the same row moves up with its list.
+        sound["bad"] = [{"path": LOUD_PATH, "title": "Loud", "artist": "Loud Band", "state": "old",
+                         "problems": ["срез 12 кГц"]}]  # fmt: skip
+        page.evaluate("loadSoundChecks()")
+        page.wait_for_function(
+            "document.querySelector('#serviceWaiting > #serviceSound + #soundChecks') !== null"
+        )
+        assert nothing.is_hidden()
+        # The service itself: one line, the details behind it.
+        state = page.locator("#serviceState")
+        page.wait_for_function("document.getElementById('serviceBrief').textContent !== ''")
+        assert not page.locator("#health").is_visible()
+        state.locator("summary").click()
+        assert "ffmpeg" in page.locator("#health").inner_text()
+        state.locator("summary").click()
+    finally:
+        for quiet in ("sound", "uncensored", "ear", "repairs/replaced", "repairs/unchecked"):
+            page.unroute(f"**/api/{quiet}")
+        page.evaluate("switchView('viewHome')")
+
+
+def test_headphones_are_picked_in_the_player_menu(page):
+    """Ревью 20.12, п. 23: поправка пряталась в «Настройках»."""
+    open_library(page)
+    page.evaluate("localStorage.setItem('headphoneEq', 'off'); eq.choice = 'off'")
+    page.evaluate("path => playQueue([{path, title: 'Loud', artist: 'Loud Band'}], 0)", LOUD_PATH)
+    try:
+        page.evaluate("window.eqAvailableWas = eqAvailable; eqAvailable = () => true")
+        page.evaluate("openPlayerMore(document.getElementById('playerMore'))")
+        menu = page.locator(".player-more-menu")
+        menu.get_by_role("menuitem", name="Наушники: без поправки").click()
+        picks = menu.get_by_role("menuitemradio")
+        assert picks.all_text_contents() == ["без поправки", "G435", "AirPods 5"]
+        assert picks.nth(0).get_attribute("aria-checked") == "true"
+        picks.nth(2).click()
+        assert menu.count() == 0
+        assert page.evaluate("[eq.choice, localStorage.getItem('headphoneEq')]") == [
+            "airpods5",
+            "airpods5",
+        ]
+        assert page.evaluate("document.getElementById('headphoneEq').value") == "airpods5"
+        # Where the page cannot change the sound there is nothing to pick.
+        page.evaluate("eqAvailable = () => false")
+        page.evaluate("openPlayerMore(document.getElementById('playerMore'))")
+        assert menu.get_by_role("menuitem", name="Наушники").count() == 0
+        page.evaluate("closeTrackMenu()")
+    finally:
+        page.evaluate(
+            "eqAvailable = window.eqAvailableWas; setHeadphoneEq('off');"
+            " localStorage.removeItem('headphoneEq')"
+        )
+
+
+def test_playlists_page_shows_the_moods_too(page):
+    """Ревью 20.12, п. 25: две подборки, а ниже — пустой экран."""
+    page.evaluate(
+        "path => { window.homeWas = homeDataForMoods; homeDataForMoods = { moods: ["
+        " {key: 'car', name: 'В машину', hint: 'ровно', tracks: [{path}]},"
+        " {key: 'none', name: 'Пустое', hint: '', tracks: []}] };"
+        " switchView('viewPlaylists'); }",
+        LOUD_PATH,
+    )
+    try:
+        tiles = page.locator("#playlistsBody .o-mood")
+        tiles.first.wait_for()
+        assert tiles.count() == 1 and "В машину" in tiles.first.inner_text()
+        tiles.first.locator(".o-mood-open").click()
+        page.wait_for_function("activeView === 'viewMood'")
+    finally:
+        page.evaluate("homeDataForMoods = window.homeWas; switchView('viewHome')")
+
+
+def test_lower_home_shelves_stand_apart(page):
+    """Ревью 20.12, п. 26: полки в местах-заглушках стояли вплотную."""
+    page.evaluate("switchView('viewHome')")
+    page.wait_for_selector("#homeBody > .o-lab-mark > .o-section")
+    gaps = page.evaluate(
+        "[...document.querySelectorAll('#homeBody > div > .o-section:first-child')]"
+        ".filter(s => s.parentElement !== document.getElementById('homeBody').firstElementChild)"
+        ".map(s => getComputedStyle(s).marginTop)"
+    )
+    assert gaps and set(gaps) == {"26px"}
 
 
 def test_library_health_card(page):
@@ -7369,9 +7479,13 @@ def test_klipy_shows_a_repair_card_per_track(page):
         first = cards.nth(0).inner_text()
         assert "Заглушены слова: «Курим» (0:30)" in first
         assert "Лучшая версия: чужая загрузка «Loud Band - Loud» · 0:12" in first
-        for name in ("▶ Сейчас (0:29)", "▶ Кандидат", "Заменить", "Вставить ссылку",
+        for name in ("▶ Сейчас (0:29)", "▶ Кандидат", "Заменить", "Ссылка: вставить",
                      "Оставить как есть"):  # fmt: skip
             assert cards.nth(0).get_by_role("button", name=name).count() == 1, name
+        # On the buttons themselves -- short words: with «Вставить ссылку» each
+        # took a row of its own on the phone (review 20.12, item 21).
+        shown = cards.nth(0).locator("button").all_text_contents()
+        assert shown == ["▶ Сейчас", "▶ Кандидат", "Заменить", "Ссылка", "Оставить"]
         second = cards.nth(1).inner_text()
         assert "Положила служба: студийная не сверена" in second and "В очереди" in second
         assert cards.nth(1).get_by_role("button", name="Заменить").count() == 0
@@ -7402,7 +7516,7 @@ def test_keep_as_is_takes_the_card_away(page):
 def test_paste_a_link_opens_replace_by_link_under_the_track(page):
     _klipy_page(page, REPAIR_ITEMS)
     try:
-        page.locator(".repair-card").nth(0).get_by_role("button", name="Вставить ссылку").click()
+        page.locator(".repair-card").nth(0).get_by_role("button", name="Ссылка").click()
         form = page.locator(".row-menu-form")
         form.wait_for()
         assert form.get_by_role("button", name="Заменить по ссылке").count() == 1

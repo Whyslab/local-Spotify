@@ -523,6 +523,9 @@ button:disabled { opacity: .5; cursor: default; }
 .repair-card p.repair-status { color: var(--text); font-size: 13px; }
 .repair-card .row { margin-top: 10px; gap: 8px; }
 .repair-card .repair-main { font-weight: 650; }
+/* Четыре кнопки в одну строку на айфоне (ревью 20.12, п. 21): ниже шрифт и
+   поля, высота под палец прежняя. */
+.repair-actions .ghost { min-height: 44px; padding: 0 13px; font-size: 15px; }
 .repair-card p.repair-note:empty { display: none; }
 
 /* Правка тегов: подписи над полями, поля во всю ширину. */
@@ -1041,6 +1044,8 @@ button.danger {
 .row-menu-label { color: var(--text-3); font-size: 11px; }
 .row-menu-label.is-error { color: var(--danger); font-size: 13px; }
 .row-menu-label:empty { display: none; }
+.row-menu-title { padding: 8px 12px 4px; font-size: 13px; }
+.row-menu-item[role="menuitemradio"][aria-checked="true"]::after { content: "✓"; float: right; margin-left: 12px; color: var(--accent); }
 .row-menu-cancel { color: var(--text-2); }
 .row-menu-input { padding: 8px 10px; font-size: 14px; }
 
@@ -2684,6 +2689,9 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .o-empty p { margin: 0 auto 16px; max-width: 34ch; font-size: 17px; }
 .o-empty .o-capsule { margin: 0 auto; }
 .o-section:first-child { margin-top: 6px; }
+/* Нижние полки главной живут в местах-заглушках: там раздел — первый ребёнок,
+   и отступ первого на странице сжимал их вплотную (ревью 20.12, п. 26). */
+#homeBody > div:not(:first-child) > .o-section:first-child { margin-top: 26px; }
 
 /* Шапка раздела: крупный заголовок; «+» — добавить музыку (на главной и в
    фонотеке, как в варианте), справа — состояние службы. Поле фильтра — у
@@ -3633,7 +3641,7 @@ kbd {
     .cover-dialog, .cover-dialog::backdrop { transition-duration: .1s; }
 }
 
-/* Настройки → «Фонотека»: одинаковые песни. */
+/* Настройки → «Требует решения» и «Фонотека»: строка с кнопкой. */
 .service-duplicates { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--text-2); }
 .service-duplicates[hidden] { display: none; }
 /* Две кнопки рядом («Заменить все готовые», «Свернуть») на телефоне не влезали
@@ -3657,6 +3665,44 @@ kbd {
 .sound-checks li > div { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
 .sound-checks small { display: block; color: var(--text-3); font-size: 13px; }
 .sound-checks .ghost { flex: none; min-height: 44px; }
+
+/* Настройки группами (ревью 20.12, п. 22): подпись над карточкой, как в iOS;
+   редкое — <details> с коротким итогом справа. */
+.settings-title { margin: 26px 16px 8px; color: var(--text-2); font-size: 15px; font-weight: 500; }
+/* Строки «Требует решения»: линия между видимыми, кнопка справа от текста;
+   «Заменить все» — под ними, своей строкой, если рядом не влезает. */
+#serviceWaiting { padding-block: 6px; }
+.settings-nothing { padding-block: 10px; }
+.settings-card .service-duplicates { margin-top: 0; padding: 10px 0; color: var(--text); }
+.settings-card .service-duplicates:not([hidden]) ~ .service-duplicates,
+#serviceLibraryRows > .service-duplicates { border-top: 0.5px solid var(--line-2); }
+.settings-card .service-duplicates > span { flex: 1 1 9em; }
+.settings-card .uncensored-all { order: 1; }
+.settings-card .service-duplicates .ghost { min-height: 44px; }
+.settings-card #uncensoredCard, .settings-card .sound-checks { margin: 0 0 12px; }
+.settings-card .switch-row + .switch-row, .settings-card .keys-open, .settings-card .facts { margin-top: 14px; }
+.settings-card .facts:empty { margin-top: 0; }
+.settings-nothing { display: none; }
+#serviceWaiting:not(:has(> .service-duplicates:not([hidden]))) > .settings-nothing { display: block; }
+.settings-fold { padding: 0 16px; margin-bottom: 0; border-radius: 0; }
+.settings-rest { overflow: clip; border-radius: var(--r-card); margin-bottom: 16px; }
+.settings-fold + .settings-fold { border-top: 0.5px solid var(--line-2); }
+.settings-fold > summary {
+    display: flex; align-items: center; gap: 10px; min-height: 52px;
+    list-style: none; cursor: pointer; font-size: 16px; font-weight: 500;
+}
+.settings-fold > summary::-webkit-details-marker { display: none; }
+.settings-fold > summary::before {
+    content: ""; flex: none; width: 8px; height: 8px; margin: 0 3px 0 1px;
+    border-right: 2px solid var(--text-3); border-bottom: 2px solid var(--text-3);
+    transform: rotate(-45deg);
+}
+.settings-fold[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.settings-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+.settings-brief { margin-left: auto; color: var(--text-2); font-weight: 400; text-align: right; }
+.settings-brief.is-bad { color: var(--danger); }
+.settings-fold[open] { padding-bottom: 16px; }
+@media (prefers-reduced-motion: no-preference) { .settings-fold > summary::before { transition: transform .2s; } }
 
 /* ================= Шапка в цвет своей обложки и тонкая шапка (17.12.2026) ================= */
 

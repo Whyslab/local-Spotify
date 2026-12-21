@@ -1043,6 +1043,9 @@ async function health() {
         downloadsActive = (data.active_tasks || []).length > 0 || (data.queue_size || 0) > 0;
 
         box.replaceChildren();
+        const brief = document.getElementById("serviceBrief");
+        brief.textContent = ok ? "работает" : "проблема";
+        brief.classList.toggle("is-bad", !ok);
         const rows = [
             ["Сервис", ok ? "работает" : data.status, !ok],
             ["База", data.database ?? "—", data.database !== undefined && data.database !== "ok"],
@@ -1062,6 +1065,9 @@ async function health() {
     } catch (e) {
         pill.className = "pill pill-error";
         text.textContent = "нет связи";
+        const brief = document.getElementById("serviceBrief");
+        brief.textContent = "нет связи";
+        brief.classList.add("is-bad");
         setServerDown(true);
     }
 }
@@ -1242,6 +1248,7 @@ async function blindScore() {
         if (!r.ok) { serviceLoadFailed("blindScore"); return; }
         serviceLoaded("blindScore");
         const data = await r.json();
+        document.getElementById("blindBrief").textContent = data.decided ? `${data.decided} из 10` : "";
         box.textContent = data.decided
             ? `Сравнений: ${data.decided}, новую выбрали ${data.smart_chosen}`
                 + (data.decided >= 10 ? (data.passes ? " — новая лучше." : " — пока не лучше.") : ".")

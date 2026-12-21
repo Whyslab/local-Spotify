@@ -130,13 +130,21 @@ function setHeadphoneEq(choice) {
     if (typeof mixEqChanged === "function") mixEqChanged();
 }
 
-/* Строка в «Настройки» → «Вид и звук»: там, где странице подчиняется звук. */
+/* Подписи выбора — в меню «⋯» плеера и в «Настройках» одни и те же. */
+const EQ_LABELS = { off: "без поправки", g435: "G435", airpods5: "AirPods 5" };
+
+/* Поправка возможна там, где странице подчиняется звук. */
+function eqAvailable() {
+    return Boolean(player.volumeAdjustable && typeof AudioContext === "function"
+        && typeof AudioWorkletNode === "function");
+}
+
+/* Строка в «Настройки» → «Звук». */
 function renderHeadphoneEq() {
     const row = document.getElementById("headphoneEqRow");
     const select = document.getElementById("headphoneEq");
     if (!row || !select) return;
-    row.hidden = !(player.volumeAdjustable && typeof AudioContext === "function"
-        && typeof AudioWorkletNode === "function");
+    row.hidden = !eqAvailable();
     select.value = eq.choice;
 }
 renderHeadphoneEq();

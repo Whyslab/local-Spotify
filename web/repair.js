@@ -77,11 +77,13 @@ function repairLine(cls, text) {
     return p;
 }
 
-function repairButton(label, cls, onclick) {
+function repairButton(label, cls, onclick, full = "") {
     const b = document.createElement("button");
     b.type = "button";
     b.className = cls;
     b.textContent = label;
+    /* Полное имя начинается с того, что на кнопке: голосом зовут по надписи. */
+    if (full) { b.title = full; b.setAttribute("aria-label", full); }
     b.onclick = onclick;
     return b;
 }
@@ -101,7 +103,7 @@ function repairCard(item) {
 
     const note = repairLine("repair-note", "");
     const row = document.createElement("div");
-    row.className = "row wrap";
+    row.className = "row wrap repair-actions";
 
     if (item.auto && item.reason) card.appendChild(repairLine("repair-why", "Положила служба: " + item.reason));
 
@@ -136,7 +138,7 @@ function repairCard(item) {
             if (!item.better) card.appendChild(repairLine("repair-why", "Не очевидно, что она лучше, — решай на слух."));
             const listen = item.listen || {};
             const at = item.place ? " (" + formatTime(item.place.at) + ")" : "";
-            if (listen.current) row.appendChild(repairButton("▶ Сейчас" + at, "ghost", () => repairListen(item.path, "current", note)));
+            if (listen.current) row.appendChild(repairButton("▶ Сейчас", "ghost", () => repairListen(item.path, "current", note), "▶ Сейчас" + at));
             /* Не совпала по звуку — её «то же место» посчитано по случайному
              * сдвигу: кусок кандидата был бы не про то. */
             const matched = best.same !== false;
@@ -146,8 +148,11 @@ function repairCard(item) {
             card.appendChild(repairLine("repair-status", "Других версий не нашлось — вставь ссылку сам."));
         }
     }
-    row.appendChild(repairButton("Вставить ссылку", "ghost", () => repairPasteLink(item.path, note)));
-    row.appendChild(repairButton("Оставить как есть", "ghost", () => repairAction("keep", item, card, note)));
+    /* Коротко (ревью 20.12, п. 21): «Вставить ссылку» и «Оставить как есть»
+     * на айфоне занимали по строке каждая, и 13 треков — 6 экранов. Полные
+     * слова — в подсказке и для экранного диктора. */
+    row.appendChild(repairButton("Ссылка", "ghost", () => repairPasteLink(item.path, note), "Ссылка: вставить другую версию"));
+    row.appendChild(repairButton("Оставить", "ghost", () => repairAction("keep", item, card, note), "Оставить как есть"));
     card.append(row, note);
     return card;
 }
@@ -346,8 +351,10 @@ function uncensoredCard(item, number, total) {
     const decide = document.createElement("div");
     decide.className = "row wrap";
     decide.append(
-        repairButton("Заменить", "ghost repair-main", () => decideUncensored("replace", item, card, note)),
-        repairButton("Оставить мою", "ghost", () => decideUncensored("keep", item, card, note)));
+        item.old_clip
+            ? repairButton("Вернуть клип", "ghost repair-main", () => decideUncensored("replace", item, card, note))
+            : repairButton("Заменить", "ghost repair-main", () => decideUncensored("replace", item, card, note)),
+        repairButton(item.old_clip ? "Оставить как есть" : "Оставить мою", "ghost", () => decideUncensored("keep", item, card, note)));
     if (total > 1) {
         decide.append(repairButton("Следующий", "ghost", () => {
             uncensoredAt = (uncensoredAt + 1) % uncensoredItems.length;
@@ -369,7 +376,7 @@ function uncensoredCard(item, number, total) {
             const b = [...card.querySelectorAll("button")].find(x => x.textContent.startsWith(label));
             if (b && !b.disabled) { event.preventDefault(); b.click(); }
         };
-        if (key === "r" || key === "к") press("Заменить");
+        if (key === "r" || key === "к") press(item.old_clip ? "Вернуть" : "Заменить");
         else if (key === "k" || key === "л") press("Оставить");
         else if (key === "n" || key === "т") press("Следующий");
         else if (key === " " || /^[1-9]$/.test(key)) {
@@ -378,13 +385,15 @@ function uncensoredCard(item, number, total) {
             if (clips[n]) { event.preventDefault(); clips[n].click(); }
         }
     });
-    for (const [label, key] of [["Заменить", "R"], ["Оставить", "K"], ["Следующий", "N"]]) {
+    for (const [label, key] of [[item.old_clip ? "Вернуть" : "Заменить", "R"], ["Оставить", "K"], ["Следующий", "N"]]) {
         const b = [...decide.querySelectorAll("button")].find(x => x.textContent.startsWith(label));
         if (b) { b.title = `${b.textContent} (${key})`; b.setAttribute("aria-keyshortcuts", key); }
     }
     card.append(repairLine("repair-why", [`${number} из ${total}`, UNCENSORED_KIND[item.kind]].filter(Boolean).join(" · ")), name, who,
         repairLine("repair-status", item.why.charAt(0).toUpperCase() + item.why.slice(1)),
-        repairLine("repair-why", "В отрывке сначала ваша версия, пауза, потом без цензуры. С клавиатуры: R, K, N и пробел — подсказка на кнопках."),
+        repairLine("repair-why", (item.old_clip
+            ? "В отрывке сначала то, что играет сейчас, пауза, потом твой прежний клип."
+            : "В отрывке сначала ваша версия, пауза, потом без цензуры.") + " С клавиатуры: R, K, N и пробел — подсказка на кнопках."),
         listen, decide, note);
     return card;
 }
@@ -542,6 +551,9 @@ function drawSoundChecks() {
     const toggle = line.querySelector("button");
     const some = bad.length + fixed.length > 0;
     line.hidden = !checked;
+    /* Плохой звук ждёт решения, хороший — просто сведение (ревью 20.12, п. 22). */
+    const home = document.getElementById(bad.length ? "serviceWaiting" : "serviceLibraryRows");
+    if (line.parentElement !== home) home.append(line, box);
     const parts = [bad.length
         ? `Звук испорчен у источника: ${plural(bad.length, "трек", "трека", "треков")}.`
         : "Звук проверен: плохих треков нет."];

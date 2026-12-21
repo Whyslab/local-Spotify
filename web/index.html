@@ -384,34 +384,39 @@
         <button class="ghost" type="button" onclick="loadServiceLists()">Повторить</button>
       </div>
 
-      <div id="offlineCard" class="card" hidden>
-        <div class="card-head">
-          <svg class="icon accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
-          <h2>На этом устройстве</h2>
+      <!-- Группами, по важности (ревью 20.12, п. 22): сначала то, что ждёт
+           решения, потом то, что переключают, служебное — свёрнуто в конце.
+           Раньше ffmpeg, путь к папке и важные списки лежали вперемешку. -->
+      <h2 class="settings-title" id="settingsWaiting">Требует решения</h2>
+      <div id="serviceWaiting" class="card settings-card" role="group" aria-labelledby="settingsWaiting">
+        <!-- Заглушённые треки, для которых есть чистая версия (web/repair.js). -->
+        <div id="serviceUncensored" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" aria-expanded="false" aria-controls="uncensoredCard" onclick="toggleUncensored()">Послушать</button>
         </div>
-        <p id="offlineFacts" class="muted"></p>
-        <p id="offlineKept" class="muted"></p>
-        <p class="muted">Скачанное играет без сети. Качать — кнопкой «На телефон» в подборке или всю фонотеку сразу.</p>
-        <p id="offlineLibraryNote" class="muted" aria-live="polite"></p>
-        <div class="row wrap">
-          <button id="offlineLibrary" class="ghost" onclick="downloadLibrary()">Вся фонотека на телефон</button>
-          <button id="offlineLibraryPartial" class="ghost" hidden onclick="downloadLibrary(true)">Скачать, сколько влезет</button>
-          <button id="offlineRemoveAll" class="ghost" onclick="removeAllDownloads()">Удалить всё скачанное</button>
+        <div id="uncensoredCard" hidden></div>
+        <!-- Послушай: ночная проверка не услышала слово из текста (ревью 20.12, п. 2). -->
+        <div id="serviceEar" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" aria-expanded="false" aria-controls="earList" onclick="toggleEar()">Показать</button>
         </div>
+        <div id="earList" class="sound-checks" hidden></div>
+        <!-- Одинаковые песни: сказать и отвести туда, где выбирают, что оставить. -->
+        <div id="serviceDuplicates" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" onclick="openLibraryDuplicates()">Посмотреть</button>
+        </div>
+        <!-- Проверка звука: что испорчено и что служба заменила сама (web/repair.js). -->
+        <div id="serviceSound" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" aria-expanded="false" aria-controls="soundChecks" onclick="toggleSoundChecks()">Показать</button>
+        </div>
+        <div id="soundChecks" class="sound-checks" hidden></div>
+        <p class="settings-nothing muted">Всё разобрано.</p>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <svg class="icon accent" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg>
-          <h2>Вид и звук</h2>
-        </div>
-        <label class="switch-row">
-          <span>
-            <b>Цвет из обложки</b>
-            <small>Акцент и фон плеера подстраиваются под обложку того, что играет. Выключено — чёрно-белая тема.</small>
-          </span>
-          <input id="coverTintSwitch" class="switch" type="checkbox" role="switch" onchange="setCoverTint(this.checked)">
-        </label>
+      <h2 class="settings-title" id="settingsSound">Звук</h2>
+      <div class="card settings-card" role="group" aria-labelledby="settingsSound">
         <label class="switch-row">
           <span>
             <b>Ровная громкость</b>
@@ -430,14 +435,22 @@
             <option value="airpods5">AirPods 5</option>
           </select>
         </label>
+      </div>
+
+      <h2 class="settings-title" id="settingsLook">Вид</h2>
+      <div class="card settings-card" role="group" aria-labelledby="settingsLook">
+        <label class="switch-row">
+          <span>
+            <b>Цвет из обложки</b>
+            <small>Акцент и фон плеера подстраиваются под обложку того, что играет. Выключено — чёрно-белая тема.</small>
+          </span>
+          <input id="coverTintSwitch" class="switch" type="checkbox" role="switch" onchange="setCoverTint(this.checked)">
+        </label>
         <button class="ghost keys-open" type="button" onclick="showHotkeys()">Горячие клавиши <kbd>?</kbd></button>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <svg class="icon accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/></svg>
-          <h2>Подборки</h2>
-        </div>
+      <h2 class="settings-title" id="settingsLibrary">Фонотека</h2>
+      <div class="card settings-card" role="group" aria-labelledby="settingsLibrary">
         <label class="switch-row">
           <span>
             <b>Подборки «★» по настроению</b>
@@ -445,56 +458,10 @@
           </span>
           <input id="shelfPlaylistsSwitch" class="switch" type="checkbox" role="switch" onchange="setShelfPlaylists(this.checked)">
         </label>
-      </div>
-
-      <!-- Слепое сравнение: честный ответ на «умное перемешивание правда
-           лучше?» (план, Q6). Какая очередь умная — знает только сервер. -->
-      <div id="blindCard" class="card">
-        <div class="card-head">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
-          <h2>Какое перемешивание лучше</h2>
-        </div>
-        <p class="muted">Две умные очереди: новая — по звучанию, старая — по темпу, и какая из них какая, не сказано. Послушайте обе и выберите ту, что понравилась больше. Новая лучше, если её выбирают хотя бы 7 раз из 10.</p>
-        <p id="blindScore" class="muted"></p>
-        <div id="blindTrialRow" class="row wrap" hidden>
-          <button class="ghost" onclick="playBlind('A')">Слушать A</button>
-          <button class="ghost" onclick="playBlind('B')">Слушать B</button>
-          <button class="ghost" onclick="chooseBlind('A')">Лучше A</button>
-          <button class="ghost" onclick="chooseBlind('B')">Лучше B</button>
-        </div>
-        <p id="blindNote" class="muted" aria-live="polite"></p>
-        <button id="blindStart" class="ghost block" onclick="startBlind()">Начать сравнение</button>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <svg class="icon accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>
-          <h2>Состояние</h2>
-        </div>
-        <div id="health" class="facts"></div>
-      </div>
-
-      <!-- Что не так с самой фонотекой и кнопка на то, что чинится само. -->
-      <div class="card">
-        <div class="card-head">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-          <h2>Фонотека</h2>
-        </div>
+        <!-- Что не так с самой фонотекой и кнопка на то, что чинится само. -->
         <div id="libraryHealth" class="facts"></div>
         <p id="libraryHealthJob" class="muted"></p>
-        <!-- Одинаковые песни: сказать и отвести туда, где выбирают, что оставить. -->
-        <!-- Заглушённые треки, для которых есть чистая версия (web/repair.js). -->
-        <div id="serviceUncensored" class="service-duplicates" hidden>
-          <span></span>
-          <button class="ghost" type="button" aria-expanded="false" aria-controls="uncensoredCard" onclick="toggleUncensored()">Послушать</button>
-        </div>
-        <div id="uncensoredCard" hidden></div>
-        <!-- Проверка звука: что испорчено и что служба заменила сама (web/repair.js). -->
-        <div id="serviceSound" class="service-duplicates" hidden>
-          <span></span>
-          <button class="ghost" type="button" aria-expanded="false" aria-controls="soundChecks" onclick="toggleSoundChecks()">Показать</button>
-        </div>
-        <div id="soundChecks" class="sound-checks" hidden></div>
+        <div id="serviceLibraryRows">
         <!-- Заменено: все замены, которые можно вернуть (web/repair.js, ревью 20.12, п. 15 и 40). -->
         <div id="serviceReplaced" class="service-duplicates" hidden>
           <span></span>
@@ -507,26 +474,51 @@
           <button class="ghost" type="button" aria-expanded="false" aria-controls="uncheckedList" onclick="toggleUnchecked()">Показать</button>
         </div>
         <div id="uncheckedList" class="sound-checks" hidden></div>
-        <!-- Послушай: ночная проверка не услышала слово из текста (ревью 20.12, п. 2). -->
-        <div id="serviceEar" class="service-duplicates" hidden>
-          <span></span>
-          <button class="ghost" type="button" aria-expanded="false" aria-controls="earList" onclick="toggleEar()">Показать</button>
-        </div>
-        <div id="earList" class="sound-checks" hidden></div>
-        <div id="serviceDuplicates" class="service-duplicates" hidden>
-          <span></span>
-          <button class="ghost" type="button" onclick="openLibraryDuplicates()">Посмотреть</button>
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17 5 12l5-5M5 12h12"/></svg>
-          <h2>Доступ</h2>
+      <h2 class="settings-title" id="settingsRest">Остальное</h2>
+      <section class="settings-rest" aria-labelledby="settingsRest">
+      <details id="offlineCard" class="card settings-fold" hidden>
+        <summary><span>На этом устройстве</span><span id="offlineBrief" class="settings-brief"></span></summary>
+        <p id="offlineFacts" class="muted"></p>
+        <p id="offlineKept" class="muted"></p>
+        <p class="muted">Скачанное играет без сети. Качать — кнопкой «На телефон» в подборке или всю фонотеку сразу.</p>
+        <p id="offlineLibraryNote" class="muted" aria-live="polite"></p>
+        <div class="row wrap">
+          <button id="offlineLibrary" class="ghost" onclick="downloadLibrary()">Вся фонотека на телефон</button>
+          <button id="offlineLibraryPartial" class="ghost" hidden onclick="downloadLibrary(true)">Скачать, сколько влезет</button>
+          <button id="offlineRemoveAll" class="ghost" onclick="removeAllDownloads()">Удалить всё скачанное</button>
         </div>
+      </details>
+
+      <!-- Слепое сравнение: честный ответ на «умное перемешивание правда
+           лучше?» (план, Q6). Какая очередь умная — знает только сервер. -->
+      <details id="blindCard" class="card settings-fold">
+        <summary><span>Какое перемешивание лучше</span><span id="blindBrief" class="settings-brief"></span></summary>
+        <p class="muted">Две умные очереди: новая — по звучанию, старая — по темпу, и какая из них какая, не сказано. Послушайте обе и выберите ту, что понравилась больше. Новая лучше, если её выбирают хотя бы 7 раз из 10.</p>
+        <p id="blindScore" class="muted"></p>
+        <div id="blindTrialRow" class="row wrap" hidden>
+          <button class="ghost" onclick="playBlind('A')">Слушать A</button>
+          <button class="ghost" onclick="playBlind('B')">Слушать B</button>
+          <button class="ghost" onclick="chooseBlind('A')">Лучше A</button>
+          <button class="ghost" onclick="chooseBlind('B')">Лучше B</button>
+        </div>
+        <p id="blindNote" class="muted" aria-live="polite"></p>
+        <button id="blindStart" class="ghost block" onclick="startBlind()">Начать сравнение</button>
+      </details>
+
+      <details id="serviceState" class="card settings-fold">
+        <summary><span>Состояние службы</span><span id="serviceBrief" class="settings-brief"></span></summary>
+        <div id="health" class="facts"></div>
+      </details>
+
+      <details id="serviceAccess" class="card settings-fold">
+        <summary><span>Доступ</span><span class="settings-brief"></span></summary>
         <p class="muted">Ключ хранится только в этом браузере.</p>
         <button class="ghost block" onclick="logout()">Забыть ключ</button>
-      </div>
+      </details>
+      </section>
 
     </section>
 

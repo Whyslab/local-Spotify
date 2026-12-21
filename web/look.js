@@ -835,6 +835,31 @@ document.addEventListener("keydown", (e) => {
 
 /* ---------------- «⋯» плеера ---------------- */
 
+/* Второй шаг меню плеера: чем слушаю. Меню остаётся на месте, меняются пункты. */
+function headphoneMenu(menu) {
+    const items = Object.entries(EQ_LABELS).map(([key, label]) => {
+        const b = document.createElement("button");
+        b.className = "row-menu-item";
+        b.setAttribute("role", "menuitemradio");
+        b.setAttribute("aria-checked", String(key === eq.choice));
+        b.textContent = label;
+        b.onclick = () => {
+            closeTrackMenu();
+            setHeadphoneEq(key);
+            renderHeadphoneEq();
+            setPlayerNote(key === "off" ? "Поправка под наушники выключена" : `Звук поправлен под ${label}`);
+        };
+        return b;
+    });
+    const title = document.createElement("div");
+    title.className = "row-menu-label row-menu-title";
+    title.textContent = "Под какие наушники поправить звук";
+    menu.replaceChildren(title, ...items);
+    menu.setAttribute("aria-label", title.textContent);
+    keepMenuInView(menu);
+    (items.find((b) => b.getAttribute("aria-checked") === "true") || items[0]).focus({ preventScroll: true });
+}
+
 function openPlayerMore(button) {
     const wasMine = openMenu && openMenu.button === button;
     closeTrackMenu();
@@ -860,9 +885,18 @@ function openPlayerMore(button) {
     /* «Звучит плохо» — в журнал (mix.js, markBadSound): по нему разбираются
      * переходы и звук, которых замер не ловит. */
     const markItem = () => { if (typeof markBadSound === "function") item(soundMarkLabel(), () => markBadSound("menu")); };
+    /* Поправка под наушники — здесь, а не в глубине «Настроек» (ревью 20.12,
+     * п. 23): наушники меняют посреди песни. Выбор открывается на месте меню. */
+    const headphonesItem = () => {
+        if (typeof eqAvailable !== "function" || !eqAvailable()) return;
+        const pick = item(`Наушники: ${EQ_LABELS[eq.choice]}…`, () => {});
+        pick.setAttribute("aria-haspopup", "menu");
+        pick.onclick = () => headphoneMenu(menu);
+    };
     if (track && isOutside(track)) {
         item(keepLabel(track), () => keepOutside(track)).disabled = track.kept === "saving" || track.kept === "queued";
         item("Не предлагать", () => banCurrent()).disabled = track.banned === true || track.kept === "queued";
+        headphonesItem();
         markItem();
     } else if (track) {
         if (favouritePaths) item(isFavourite(track) ? "Убрать из любимого" : "В любимое", () => toggleFavourite(track));
@@ -887,6 +921,7 @@ function openPlayerMore(button) {
             const slot = floatingSlot("Теги трека");
             askEdit(slot, track, []);
         });
+        headphonesItem();
         markItem();
         const line = document.createElement("div");
         line.className = "row-menu-line";

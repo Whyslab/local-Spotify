@@ -646,6 +646,22 @@ function yourPlaylistsSection() {
     return section;
 }
 
+/* Плитки настроений: на главной и под своими подборками (ревью 20.12, п. 25:
+ * две подборки, а ниже — пустой экран). */
+function moodSection(moods) {
+    return labSection("Под настроение", null, el("div", "o-mood-grid", "", ...moods.map((m) => {
+        const first = m.tracks[0];
+        const open = button("o-mood-open", () => openMoodPage(m.key),
+            labCover(first && first.path, THUMB_LARGE, m.name),
+            el("span", "o-mood-shade"),
+            el("span", "o-mood-text", "", el("span", "o-mood-name", m.name), el("span", "o-mood-hint", m.hint)));
+        open.setAttribute("aria-label", m.name);
+        const play = button("o-mood-play", () => playQueue(m.tracks, 0, "manual"), labIcon("play"));
+        play.setAttribute("aria-label", "Слушать «" + m.name + "»");
+        return el("div", "o-mood", "", open, play);
+    })));
+}
+
 function homeUncensoredSection(unc) {
     const note = el("p", "o-section-note");
     note.id = "homeUncensoredNote";
@@ -730,17 +746,7 @@ function renderLabHome(data) {
     if (moods.length) {
         /* Плитками, а не полкой во весь экран (аудит 19.11, п. 8): одна
          * карточка занимала на телефоне 750 точек из 852. */
-        parts.push(labSection("Под настроение", null, el("div", "o-mood-grid", "", ...moods.map((m) => {
-            const first = m.tracks[0];
-            const open = button("o-mood-open", () => openMoodPage(m.key),
-                labCover(first && first.path, THUMB_LARGE, m.name),
-                el("span", "o-mood-shade"),
-                el("span", "o-mood-text", "", el("span", "o-mood-name", m.name), el("span", "o-mood-hint", m.hint)));
-            open.setAttribute("aria-label", m.name);
-            const play = button("o-mood-play", () => playQueue(m.tracks, 0, "manual"), labIcon("play"));
-            play.setAttribute("aria-label", "Слушать «" + m.name + "»");
-            return el("div", "o-mood", "", open, play);
-        }))));
+        parts.push(moodSection(moods));
     }
 
     /* Недавно слушали — из журнала прослушиваний (adder/stats.py): что
@@ -1488,13 +1494,15 @@ function renderPlaylistsGrid(force) {
     const list = typeof knownPlaylists !== "undefined" ? knownPlaylists : [];
     /* Опрос раз в 30 с с теми же подборками не пересобирает сетку: иначе
      * фокус клавиатуры с карточки улетал на страницу. */
-    const signature = JSON.stringify(list.map((p) => [p.name, p.tracks]));
+    const moods = ((homeDataForMoods || homeCache || {}).moods || []).filter((m) => (m.tracks || []).length);
+    const signature = JSON.stringify([list.map((p) => [p.name, p.tracks]), moods.map((m) => [m.key, m.tracks[0].path])]);
     if (!force && signature === playlistsGridSignature && body.childElementCount) return;
     playlistsGridSignature = signature;
+    const below = moods.length ? [moodSection(moods)] : [];
     if (!list.length) {
         body.replaceChildren(el("div", "o-empty", "",
             el("p", "", "Подборок пока нет. Соберите первую из треков фонотеки."),
-            capsule("Новая подборка", "add", function () { askNewPlaylist(this); })));
+            capsule("Новая подборка", "add", function () { askNewPlaylist(this); })), ...below);
         return;
     }
     const grid = el("div", "o-grid");
@@ -1503,7 +1511,7 @@ function renderPlaylistsGrid(force) {
         markFavouriteTitle(card.querySelector(".o-card-title"), p.name);
         grid.appendChild(card);
     }
-    body.replaceChildren(grid);
+    body.replaceChildren(grid, ...below);
 }
 
 /* Подборки пришли или изменились — сетка следует за ними. */
