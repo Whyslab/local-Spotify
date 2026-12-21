@@ -199,6 +199,7 @@ def test_home_answers_over_http_with_moods_discover_and_albums(shelf_library, mo
         "duplicates",
         "repairs",
         "uncensored",
+        "ear",
     }
     assert body["moods"] and all({"key", "name", "tracks"} <= set(m) for m in body["moods"])
     assert len(body["discover"]["tracks"]) == 10

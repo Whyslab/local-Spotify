@@ -2663,7 +2663,7 @@ def _home_payload(prefetch: bool) -> dict:
         "duplicates": duplicates.open_count(rows),
         # «Клипы» — очередь на починку (adder/repair.py).
         "repairs": repair.counts(),
-        "ear": len(ear.listing()["items"]),
+        "ear": ear.waiting(),
         # Заглушённые треки с чистой копией (adder/uncensored.py, ревью 20.12, п. 1).
         "uncensored": uncensored.counts(),
         "albums": [

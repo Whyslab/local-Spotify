@@ -301,7 +301,15 @@ def listing() -> dict:
     total = db.db_query(
         "SELECT COUNT(*) AS n FROM ear_checks WHERE state IN (?, ?)", (CLEAN, FLAGGED)
     )
-    return {"items": items, "checked": total[0]["n"], "last_run": last_run()}
+    return {"items": items, "checked": total[0]["n"] if total else 0, "last_run": last_run()}
+
+
+def waiting() -> int:
+    """Сколько ждут решения — для главной: без чтения тегов каждого трека."""
+    rows = db.db_query(
+        "SELECT COUNT(*) AS n FROM ear_checks WHERE state = ? AND decided IS NULL", (FLAGGED,)
+    )
+    return int(rows[0]["n"]) if rows else 0
 
 
 def status(rel: str) -> dict:

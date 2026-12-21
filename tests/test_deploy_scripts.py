@@ -271,6 +271,6 @@ def test_the_nightly_pass_measures_everything_the_player_relies_on():
     перестал бы узнавать новые треки."""
     text = (REPO / "deploy" / "music-analysis.service.template").read_text()
     steps = re.findall(r"^ExecStart=.*/scripts/(\w+)\.py", text, re.M)
-    assert steps == ["analyze_audio", "embed_audio", "boundaries", "replaygain"]
+    assert steps == ["analyze_audio", "embed_audio", "boundaries", "ear_check", "replaygain"]
     for step in steps:
         assert (REPO / "scripts" / f"{step}.py").is_file()

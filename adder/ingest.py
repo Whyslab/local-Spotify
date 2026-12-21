@@ -2489,6 +2489,7 @@ def check_by_ear(rel: str) -> None:
             timeout=10,
             capture_output=True,
             check=False,
+            env=runtime.child_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("Проверка на слух не запущена: %s", exc)

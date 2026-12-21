@@ -76,9 +76,9 @@ class Ear:
 
     def __init__(self, threads: int, fetch: bool = False) -> None:
         import numpy as np
-        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-        from faster_whisper.audio import pad_or_trim  # type: ignore[import-not-found]
-        from faster_whisper.tokenizer import Tokenizer  # type: ignore[import-not-found]
+        from faster_whisper import WhisperModel
+        from faster_whisper.audio import pad_or_trim
+        from faster_whisper.tokenizer import Tokenizer
 
         self.np = np
         self.pad = pad_or_trim
