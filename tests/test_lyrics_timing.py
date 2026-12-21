@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from adder import ear, library, lyrics, lyrics_timing
+from adder import config, ear, library, lyrics, lyrics_timing
 
 PATH = "A/Singles/a.m4a"
 LINES = [
@@ -206,6 +206,9 @@ def test_the_night_goes_on_after_a_broken_file_and_stops_in_time(cache, script, 
 
     def listen(model, file, language):
         asked.append(Path(file).name)
+        rel = str(Path(file).relative_to(config.LIBRARY))
+        now = json.loads(lyrics._key(rel).read_text(encoding="utf-8"))
+        assert now["timing"]["unfinished"] is True  # убьют посреди — второй раз не начнём
         if file.endswith("b.m4a"):
             raise RuntimeError("битый файл")
         return sung(LINES)
