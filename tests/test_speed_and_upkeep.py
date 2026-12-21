@@ -374,6 +374,44 @@ def test_warming_the_home_page_downloads_nothing(monkeypatch):
     assert prefetched == [False]
 
 
+def test_the_mood_shelves_are_renewed_before_a_visit_has_to_wait(monkeypatch):
+    """П. 32: срок подборок вышел — считает прогрев, а не тот, кто открыл главную."""
+    clock = [10_000.0]
+    computed = []
+    monkeypatch.setattr(app_module.time, "time", lambda: clock[0])
+    monkeypatch.setattr(app_module.db, "db_query", lambda *a: [])
+    monkeypatch.setattr(app_module.library, "library_index", lambda: [])
+    monkeypatch.setattr(app_module.sonic, "engine_level", lambda: "off")
+    monkeypatch.setattr(app_module.shelves, "shelf_seed", lambda: "день")
+    monkeypatch.setattr(
+        app_module, "_compute_mood_shelves", lambda features: computed.append(clock[0]) or ["полка"]
+    )
+    monkeypatch.setattr(app_module, "_MOOD_CACHE", {"key": None, "at": 0.0, "value": None})
+    app_module._refresh_home()
+    for _ in range(40):  # час с небольшим
+        clock[0] += app_module.KEEP_HOME_SECONDS
+        app_module._refresh_home()
+        before = len(computed)
+        clock[0] += app_module.KEEP_HOME_SECONDS - 1  # заход прямо перед следующим кругом
+        assert app_module._mood_shelves([]) == ["полка"]
+        assert len(computed) == before, "считал сам заход"
+        clock[0] -= app_module.KEEP_HOME_SECONDS - 1
+    assert 5 <= len(computed) <= 10  # и не каждый круг
+
+
+def test_a_failed_refresh_does_not_stop_the_next_one(monkeypatch):
+    calls = []
+
+    def broken():
+        calls.append(1)
+        raise OSError("диск занят")
+
+    monkeypatch.setattr(app_module.library, "library_index", broken)
+    app_module._refresh_home()
+    app_module._refresh_home()
+    assert len(calls) == 2
+
+
 def test_the_analysis_stamp_is_read_from_an_index(tmp_path, monkeypatch):
     """MAX(analyzed_at) шёл по таблице целиком, вместе с блобами эмбеддингов."""
     monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "tasks.db")

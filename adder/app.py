@@ -199,7 +199,7 @@ async def lifespan(app: FastAPI):
     # фонотеки и полок (~6 с на ThinkPad). В фоне — запуск службы не ждёт.
     # В тестах — нет: фоновый поток спорил бы с их подменами фонотеки.
     if not runtime.under_test():
-        threading.Thread(target=_warm_home, name="warm-home", daemon=True).start()
+        threading.Thread(target=_keep_home_ready, name="warm-home", daemon=True).start()
 
     # Задачи, упавшие из-за ограничения YouTube, через час пробуют снова сами.
     threading.Thread(target=_auto_requeue_loop, name="auto-requeue", daemon=True).start()
@@ -2535,7 +2535,9 @@ _MOOD_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "value": None}
 _MOOD_CACHE_LOCK = threading.Lock()
 
 
-def _mood_shelves(features: list[dict]) -> list[dict]:
+def _mood_shelves(features: list[dict], ahead: float = 0.0) -> list[dict]:
+    """``ahead`` — считать устаревшим на столько секунд раньше: так прогрев
+    обновляет подборки до того, как их срок застанет человека."""
     # Номер пространства, а не подпись таблицы: новое звучание считается в фоне,
     # и полки по прежнему запомнились бы под новой подписью на все 15 минут.
     sound = None
@@ -2553,7 +2555,7 @@ def _mood_shelves(features: list[dict]) -> list[dict]:
         sound,
     )
     with _MOOD_CACHE_LOCK:
-        if _MOOD_CACHE["key"] == key and time.time() - _MOOD_CACHE["at"] < MOOD_CACHE_TTL:
+        if _MOOD_CACHE["key"] == key and time.time() - _MOOD_CACHE["at"] < MOOD_CACHE_TTL - ahead:
             return _MOOD_CACHE["value"]
     value = _compute_mood_shelves(features)
     with _MOOD_CACHE_LOCK:
@@ -2608,6 +2610,28 @@ def _warm_home() -> None:
         _home_payload(prefetch=False)
     except Exception:  # noqa: BLE001 — прогрев не обязателен, первая главная посчитает сама
         logger.info("Прогрев главной не вышел", exc_info=True, extra={"task_id": "system"})
+
+
+# Главная обычно отвечает за полсекунды, но первый за час-другой заход ждал и
+# 5, и 10 с: обход папки, срок подборок и пересборка звучания доставались ему
+# (ревью 20.12, п. 32). Дорогое считается здесь, раз в две минуты; лёгкое
+# (недавнее, счётчики) — как раньше, на каждый запрос, и потому свежее.
+KEEP_HOME_SECONDS = 120
+
+
+def _keep_home_ready() -> None:
+    _warm_home()
+    while not runtime.shutdown_event.wait(KEEP_HOME_SECONDS):
+        _refresh_home()
+
+
+def _refresh_home() -> None:
+    try:
+        library.library_index()
+        features = db.db_query("SELECT path, tempo, energy, brightness FROM audio_features")
+        _mood_shelves(features, ahead=2 * KEEP_HOME_SECONDS)
+    except Exception:  # noqa: BLE001 — не вышло сейчас — выйдет в следующий раз
+        logger.info("Главная заранее не посчиталась", exc_info=True, extra={"task_id": "system"})
 
 
 @app.get("/api/home")

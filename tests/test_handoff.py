@@ -112,3 +112,49 @@ def test_the_place_of_a_silent_device_is_not_counted_on(client, monkeypatch):
     report(client, LAPTOP, track=track, at=95)
     clock[0] += 20
     assert client.get("/api/now").json()["now"]["at"] == 99  # конец трека − 1 с
+
+
+def test_a_playing_track_is_not_written_down_every_ten_seconds(client, monkeypatch):
+    """П. 31: отчёт раз в 10 с, а в базу — только перемены и раз в SAVE_EVERY."""
+    from adder import handoff
+
+    clock = [1000.0]
+    monkeypatch.setattr(handoff.time, "time", lambda: clock[0])
+    saved = []
+    real = handoff._store
+    monkeypatch.setattr(handoff, "_store", lambda key, value: (saved.append(key), real(key, value)))
+    track = dict(TRACK, duration=300)
+    report(client, LAPTOP, claim=True, queue=QUEUE, track=track, at=30)
+    saved.clear()
+    for step in range(1, 7):  # минута игры
+        clock[0] += 10
+        report(client, LAPTOP, track=track, at=30 + 10 * step)
+        now = client.get("/api/now").json()["now"]
+        assert now["playing"] is True and now["at"] == 30 + 10 * step
+    assert len(saved) == 2
+
+    def writes(**kw):
+        saved.clear()
+        clock[0] += 1
+        report(client, LAPTOP, **{"track": track, "at": 91, **kw})
+        return len(saved)
+
+    assert writes() == 0
+    assert writes(at=200) == 1  # перемотал
+    assert client.get("/api/now").json()["now"]["at"] == 200
+    assert writes(at=201, track=dict(track, path="B/Singles/b.m4a")) == 1  # другой трек
+    assert writes(at=202, track=dict(track, path="B/Singles/b.m4a"), playing=False) == 1
+    assert client.get("/api/now").json()["now"]["playing"] is False
+    # Пауза — всегда: по ней «продолжить» встаёт ровно туда, где остановились.
+    assert writes(at=203, track=dict(track, path="B/Singles/b.m4a"), playing=False) == 1
+
+
+def test_repeated_reports_do_not_fill_the_journal(client, monkeypatch):
+    from adder import journal
+
+    seen = []
+    monkeypatch.setattr(journal, "record", lambda src, action, **kw: seen.append(action))
+    report(client, LAPTOP, claim=True, queue=QUEUE)
+    assert client.put("/api/now", json={"device": "x"}).status_code == 422
+    client.get("/api/now")
+    assert [a for a in seen if a.endswith("/api/now")] == ["PUT /api/now", "GET /api/now"]

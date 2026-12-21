@@ -11,6 +11,10 @@
 * Каждое устройство (браузер со своим ``device`` в localStorage) раз в
   несколько секунд шлёт ``report``: трек, место, играет ли. Очередь целиком —
   только когда она поменялась (её размер — до всей фонотеки).
+* Пишется не каждый отчёт (ревью 20.12, п. 31): место играющего трека досчитает
+  ``current``, поэтому в базу — перемены (трек, пауза, перемотка, очередь) и
+  раз в ``SAVE_EVERY`` секунд, что устройство живо. Спрашивает устройство
+  по-прежнему раз в 10 с: иначе «пауза» с телефона доходила бы за полминуты.
 * Хранится одна запись — последнего, кто сообщал. В базе (таблица
   ``settings``), чтобы пережить перезапуск службы.
 * «Чьё сейчас» (``owner``) — устройство, на котором последний раз нажали
@@ -56,6 +60,26 @@ def _store(key: str, value: dict) -> None:
         "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
         (key, json.dumps(value, ensure_ascii=False)),
     )
+
+
+# Играет дальше сам — в базу не чаще (втрое меньше SILENT_AFTER: один
+# потерянный отчёт не выдаёт играющее устройство за молчащее).
+SAVE_EVERY = 25
+# Место ушло от досчитанного дальше — перемотали или трек заикался.
+SEEK_SLACK = 3.0
+
+
+def _nothing_new(state: dict, fresh: dict) -> bool:
+    """Отчёт повторяет то, что ``current`` и так досчитает по прежней записи."""
+    if not fresh["playing"]:
+        return False
+    same = ("device", "label", "owner", "track", "index", "playing", "stamp")
+    if any(state.get(k) != fresh[k] for k in same):
+        return False
+    passed = fresh["updated"] - float(state.get("updated") or 0)
+    if not 0 <= passed < SAVE_EVERY:
+        return False
+    return abs(float(state.get("at") or 0) + passed - fresh["at"]) <= SEEK_SLACK
 
 
 def report(
@@ -104,21 +128,20 @@ def report(
                 # Очереди к этой метке нет — место без неё не сохранить; пусть
                 # устройство пришлёт очередь (need_queue).
                 return {"yield": False, "to": "", "need_queue": True}
-        _store(
-            STATE_KEY,
-            {
-                "device": device,
-                "label": label,
-                "owner": owner,
-                "owner_label": label,
-                "track": track,
-                "index": index,
-                "at": at,
-                "playing": playing,
-                "stamp": stamp,
-                "updated": now,
-            },
-        )
+        fresh = {
+            "device": device,
+            "label": label,
+            "owner": owner,
+            "owner_label": label,
+            "track": track,
+            "index": index,
+            "at": at,
+            "playing": playing,
+            "stamp": stamp,
+            "updated": now,
+        }
+        if queue is not None or not _nothing_new(state, fresh):
+            _store(STATE_KEY, fresh)
     return {"yield": False, "to": ""}
 
 

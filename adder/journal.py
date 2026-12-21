@@ -337,6 +337,9 @@ def install() -> None:
 _SECRET_PARAMS = {"sig", "token", "key", "exp", "expires"}
 # Удачные опросы сторожа — каждые 10 с, ничего не говорят (как _QuietHealth).
 _QUIET_PATHS = {"/health"}
+# «Играю, всё так же» раз в 10 с: 16 500 строк за 17 дней — чаще всего в журнале
+# (ревью 20.12, п. 31). Сами нажатия и смены треков страница пишет в /api/events.
+_QUIET_REQUESTS = {("PUT", "/api/now")}
 # Сама отправка журнала страницей — её содержимое и так в журнале.
 _SELF_PATHS = {"/api/events"}
 
@@ -392,7 +395,8 @@ class RequestJournal:
             raise
         finally:
             status = state["status"] or (500 if error else 0)
-            if not (path in _QUIET_PATHS and 200 <= status < 300):
+            quiet = path in _QUIET_PATHS or (scope.get("method"), path) in _QUIET_REQUESTS
+            if not (quiet and 200 <= status < 300):
                 headers = dict(scope.get("headers") or [])
                 device = headers.get(b"x-device", b"").decode("latin-1", "replace")[:64]
                 query_text, track = _clean_query(scope.get("query_string", b""))
