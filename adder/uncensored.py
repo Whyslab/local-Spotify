@@ -7,7 +7,11 @@
 владельца 14.12.2026); замена — как у «Починки»: тот же путь, теги и обложка
 прежние, старый звук — в ``repair.BACKUP_DIR``, её можно откатить.
 
-Итог сверки (``state.json``) только читается: решения лежат в своей таблице.
+Второй источник — твои же старые клипы (ревью 20.12, п. 10): 6 ноября их звук
+заменили студийным, а студийные бывают запиканными. ``scripts/old_clips.py``
+сравнил нынешний файл со старым; спорные идут в этот же список, «послушать».
+
+Итоги сверок (``state.json``) только читаются: решения лежат в своей таблице.
 """
 
 from __future__ import annotations
@@ -26,8 +30,12 @@ from . import config, db, repair, runtime
 logger = logging.getLogger(__name__)
 
 DATA = Path.home() / ".local" / "share" / "local-Spotify" / "fcensor-audit"
+# Сверка со старыми клипами: итог и отрывки свои, а сами клипы лежат там, куда
+# их сложила замена 6 ноября (их не удалять — это и есть «вернуть»).
+CLIPS_DATA = Path.home() / ".local" / "share" / "local-Spotify" / "clip-backups"
+OLD_CLIPS = Path.home() / ".local" / "share" / "local-Spotify" / "studio-audit" / "backup"
 BITRATE = "256k"  # как scripts/fcensor_audit.py: копии — MP3, путь трека — .m4a
-_cache: tuple[tuple[int, int], dict] | None = None
+_cache: dict[Path, tuple[tuple[int, int], dict]] = {}
 
 # Группы сверки, которые показываются в списке (ревью 20.12, п. 9): «готово» —
 # слово заглушено, а копия сверена; «перемонтирован» — то же, но запись сдвинута;
@@ -41,17 +49,16 @@ _all_lock = threading.Lock()
 _all: dict = {"running": False, "done": 0, "total": 0, "failed": [], "finished": None}
 
 
-def _state() -> dict:
-    """Итог сверки; нет файла или не читается — пусто."""
-    global _cache
-    file = DATA / "state.json"
+def _state(base: Path) -> dict:
+    """Итог сверки из папки ``base``; нет файла или не читается — пусто."""
+    file = base / "state.json"
     try:
         st = file.stat()
         key = (st.st_mtime_ns, st.st_size)
-        if _cache is None or _cache[0] != key:
+        if file not in _cache or _cache[file][0] != key:
             state = json.loads(file.read_text(encoding="utf-8"))
-            _cache = (key, state if isinstance(state, dict) else {})
-        return _cache[1]
+            _cache[file] = (key, state if isinstance(state, dict) else {})
+        return _cache[file][1]
     except (OSError, ValueError):
         return {}
 
@@ -66,29 +73,35 @@ def _waiting() -> dict[str, dict]:
     decided = {
         (r["path"], r["mark"]) for r in db.db_query("SELECT path, mark FROM uncensored_decisions")
     }
-    found = {}
-    for path, entry in sorted(_state().items(), key=lambda kv: kv[0].lower()):
-        if not isinstance(entry, dict) or entry.get("group") not in KINDS:
-            continue
-        stamp, clips = entry.get("stamp"), entry.get("clips")
-        if not (isinstance(stamp, list) and isinstance(clips, list) and clips):
-            continue  # послушать нечего — и решать не на чем
-        if not str(entry.get("id") or "").isdigit():
-            continue
-        try:
-            mark = _mark((config.LIBRARY / path).stat())
-        except OSError:
-            continue  # файла нет: его уже заменили или убрали
-        if mark != "-".join(str(n) for n in stamp[:2]):
-            continue
-        if (path, mark) in decided or not _copy(entry).is_file():
-            continue
-        found[path] = {**entry, "mark": mark, "kind": KINDS[entry["group"]]}
+    found: dict[str, dict] = {}
+    # Чистая копия точнее старого клипа: про один трек остаётся она.
+    for base in (CLIPS_DATA, DATA):
+        for path, entry in _state(base).items():
+            if not isinstance(entry, dict) or entry.get("group") not in KINDS:
+                continue
+            stamp, clips = entry.get("stamp"), entry.get("clips")
+            if not (isinstance(stamp, list) and isinstance(clips, list) and clips):
+                continue  # послушать нечего — и решать не на чем
+            if base == DATA and not str(entry.get("id") or "").isdigit():
+                continue
+            try:
+                mark = _mark((config.LIBRARY / path).stat())
+            except OSError:
+                continue  # файла нет: его уже заменили или убрали
+            if mark != "-".join(str(n) for n in stamp[:2]):
+                continue
+            copy = OLD_CLIPS / path if base == CLIPS_DATA else DATA / "keep" / f"{entry['id']}.mp3"
+            if (path, mark) in decided or not copy.is_file():
+                continue
+            found[path] = {
+                **entry,
+                "mark": mark,
+                "kind": KINDS[entry["group"]],
+                "base": base,
+                "copy": copy,
+            }
+    found = dict(sorted(found.items(), key=lambda kv: kv[0].lower()))
     return dict(sorted(found.items(), key=lambda kv: _ORDER[kv[1]["kind"]]))
-
-
-def _copy(entry: dict) -> Path:
-    return DATA / "keep" / f"{entry['id']}.mp3"
 
 
 def _entry(path: str) -> dict:
@@ -109,6 +122,7 @@ def listing() -> dict:
                 "why": entry.get("why") or "",
                 "clips": len(entry["clips"]),
                 "kind": entry["kind"],
+                "old_clip": entry["base"] == CLIPS_DATA,
             }
             for path, entry in _waiting().items()
         ],
@@ -174,10 +188,11 @@ def _replace_all(paths: list[str]) -> None:
 
 
 def clip(path: str, number: int) -> Path:
-    clips = _entry(path)["clips"]
+    entry = _entry(path)
+    clips = entry["clips"]
     if not 0 <= number < len(clips):
         raise repair.Refused("Нет такого отрывка")
-    file = DATA / "clips" / Path(str(clips[number])).name
+    file = entry["base"] / "clips" / Path(str(clips[number])).name
     if not file.is_file():
         raise repair.Refused("Отрывка уже нет")
     return file
@@ -202,6 +217,17 @@ def again(path: str) -> dict:
     return {"path": path, "waiting": path in _waiting()}
 
 
+def _encode(path: str, copy: Path, fresh: Path) -> None:
+    done = subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(copy), "-map", "0:a:0",
+         "-c:a", "aac", "-b:a", BITRATE, "-movflags", "+faststart", str(fresh)],
+        capture_output=True, timeout=600, stdin=subprocess.DEVNULL, env=runtime.child_env(),
+    )  # fmt: skip
+    if done.returncode != 0 or not fresh.is_file():
+        logger.warning("Чистая копия %s не перекодировалась: %s", path, done.stderr[-300:])
+        raise repair.Refused("Чистая копия не читается — трек не тронут")
+
+
 def replace(path: str) -> dict:
     """«Заменить»: чистая копия — на место этого файла."""
     from . import library
@@ -212,19 +238,20 @@ def replace(path: str) -> dict:
     work = Path(tempfile.mkdtemp(prefix="clean-", dir=repair.DIR))
     try:
         fresh = work / "new.m4a"
-        done = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", str(_copy(entry)), "-map", "0:a:0",
-             "-c:a", "aac", "-b:a", BITRATE, "-movflags", "+faststart", str(fresh)],
-            capture_output=True, timeout=600, stdin=subprocess.DEVNULL, env=runtime.child_env(),
-        )  # fmt: skip
-        if done.returncode != 0 or not fresh.is_file():
-            logger.warning("Чистая копия %s не перекодировалась: %s", path, done.stderr[-300:])
-            raise repair.Refused("Чистая копия не читается — трек не тронут")
+        old_clip = entry["base"] == CLIPS_DATA
+        if old_clip:
+            # Свой же прежний файл: как был, без перекодирования.
+            shutil.copy2(entry["copy"], fresh)
+            url = repair._source_of(fresh)
+        else:
+            _encode(path, entry["copy"], fresh)
+            url = f"https://music.yandex.ru/track/{entry['id']}"
         with repair._LOCK:
             _entry(path)  # пока кодировали, могли решить с другого устройства
-            repair.swap_for(path, fresh, f"https://music.yandex.ru/track/{entry['id']}", stamp)
+            repair.swap_for(path, fresh, url, stamp)
             _decide(path, entry["mark"], "replaced")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     logger.info("Без цензуры: %s — заменён", path)
-    return {"path": path, "replaced": True, "note": "Заменён: версия без цензуры"}
+    note = "Вернул твой прежний клип" if old_clip else "Заменён: версия без цензуры"
+    return {"path": path, "replaced": True, "note": note}

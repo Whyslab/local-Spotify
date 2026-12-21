@@ -64,7 +64,9 @@ def russian(line: str) -> bool:
 
 
 def clean_word(word: str) -> str:
-    return word.strip("(),.!?—–-«»\"'…:;[]")
+    # Первое слово целиком: у «кодеине（町の» скобка японская, strip её не знал.
+    found = re.search(r"\w[\w'’*-]*", word)
+    return found[0].rstrip("-'’") if found else ""
 
 
 def suspect_words(line: str) -> list[str]:

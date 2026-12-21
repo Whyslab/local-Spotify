@@ -114,6 +114,8 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
     from adder import uncensored
 
     monkeypatch.setattr(uncensored, "DATA", tmp_path / "fcensor-audit")
+    monkeypatch.setattr(uncensored, "CLIPS_DATA", tmp_path / "clip-backups")
+    monkeypatch.setattr(uncensored, "OLD_CLIPS", tmp_path / "old-clips")
     monkeypatch.setattr(repair, "_downloads", collections.deque())
     monkeypatch.setattr(repair, "_last_download", 0.0)
     monkeypatch.setattr(repair, "_banned_until", 0.0)

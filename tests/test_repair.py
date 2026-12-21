@@ -978,6 +978,57 @@ def test_replace_all_reports_a_track_that_failed_and_goes_on(audited):
     assert audited.read_bytes() == original
 
 
+@pytest.fixture()
+def old_clip(audited):
+    """Прежний клип того же трека, снятый 6 ноября (ревью 20.12, п. 10)."""
+    copy = uncensored.OLD_CLIPS / TRACK
+    copy.parent.mkdir(parents=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=300:duration=2"]
+        + ["-c:a", "aac", str(copy)],
+        check=True,
+    )
+    (uncensored.CLIPS_DATA / "clips").mkdir(parents=True)
+    (uncensored.CLIPS_DATA / "clips" / "b.mp3").write_bytes(b"old clip")
+    st = audited.stat()
+    entry = {"group": "listen", "stamp": [st.st_mtime_ns, st.st_size], "clips": ["b.mp3"],
+             "why": "сейчас тише", "title": "Champagne Squirt", "artist": "PHARAOH"}  # fmt: skip
+    (uncensored.CLIPS_DATA / "state.json").write_text(json.dumps({TRACK: entry}), encoding="utf-8")
+    return copy
+
+
+def test_a_clean_copy_wins_over_the_old_clip(old_clip):
+    items = uncensored.listing()["items"]
+    assert [(i["path"], i["kind"], i["old_clip"]) for i in items] == [(TRACK, "ready", False)]
+    assert uncensored.clip(TRACK, 0).read_bytes() == b"clip"
+
+
+def test_the_old_clip_comes_back_as_it_was_and_can_be_undone(old_clip, audited):
+    (uncensored.DATA / "state.json").unlink()
+    items = uncensored.listing()["items"]
+    assert [(i["path"], i["kind"], i["old_clip"]) for i in items] == [(TRACK, "listen", True)]
+    assert uncensored.clip(TRACK, 0).read_bytes() == b"old clip"
+    # «Заменить все» старые клипы не трогает: их решает ухо.
+    with pytest.raises(repair.Refused):
+        uncensored.replace_all()
+
+    before, wanted = repair._sound(audited), repair._sound(old_clip)
+    done = uncensored.replace(TRACK)
+
+    assert "прежний клип" in done["note"]
+    assert repair._sound(audited) == wanted  # тот же звук, без перекодирования
+    assert old_clip.is_file()  # сам бэкап 6 ноября остался на месте
+    assert _waiting() == []
+    repair.undo(TRACK)
+    assert repair._sound(audited) == before
+
+
+def test_no_old_clip_on_disk_means_nothing_to_offer(old_clip):
+    (uncensored.DATA / "state.json").unlink()
+    old_clip.unlink()
+    assert _waiting() == []
+
+
 def test_undo_and_uncensored_need_the_key(audited):
     client = TestClient(app_module.app)
     for method, url in (

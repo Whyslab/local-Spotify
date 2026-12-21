@@ -441,3 +441,11 @@ def test_muted_stays_in_the_list_when_the_search_could_not_be_queued(lib, monkey
     with pytest.raises(repair.Refused):
         ear.decide(TRACK, ear.MUTED)
     assert len(ear.listing()["items"]) == 1
+
+
+def test_a_word_is_cut_out_of_foreign_punctuation():
+    """«кодеине（町のどこかで» — слово показывалось вместе с японской строкой (21.12)."""
+    assert ear.clean_word("кодеине（町のどこかで") == "кодеине"
+    assert ear.clean_word("«косяк»,") == "косяк"
+    assert ear.clean_word("drug-dealer!") == "drug-dealer"
+    assert ear.clean_word("—") == ""
