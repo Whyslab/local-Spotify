@@ -1668,6 +1668,9 @@ def _studio_instead(
     return choice.song.url, choice.sent
 
 
+NO_LYRICS_YET = "студийная не сверена: синхронного текста пока нет"
+
+
 def _keep_clip_if_censored(
     tid: int,
     url: str,
@@ -1702,12 +1705,15 @@ def _keep_clip_if_censored(
     if synced is None:
         db.task_update(tid, warning=unchecked.format("каталог текстов не ответил"))
         return None, ("probe", "студийная не сверена: каталог текстов не ответил")
-    if not censor.drug_lines(synced):
+    if not synced:
+        # Ревью 20.12, п. 6: предупреждение жило только в карточке загрузки —
+        # теперь трек ждёт текста в «Настройках» и проверяется снова.
         db.task_update(
-            tid,
-            warning="Взята студийная версия вместо клипа"
-            + ("" if synced else " (синхронного текста нет — не сверена)"),
+            tid, warning="Взята студийная версия вместо клипа (синхронного текста нет — не сверена)"
         )
+        return None, ("probe", NO_LYRICS_YET)
+    if not censor.drug_lines(synced):
+        db.task_update(tid, warning="Взята студийная версия вместо клипа")
         return None, None
     if not censor.available():
         db.task_update(tid, warning=unchecked.format("нет numpy/scipy"))

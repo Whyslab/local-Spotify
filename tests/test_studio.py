@@ -370,6 +370,10 @@ def test_a_shared_clip_is_filed_as_the_studio_track(app, monkeypatch):
         task["warning"]
         == "Взята студийная версия вместо клипа (синхронного текста нет — не сверена)"
     )
+    # Ревью 20.12, п. 6: не сверено — ждёт текста в «Настройках», а не теряется.
+    from adder import repair
+
+    assert [i["path"] for i in repair.unchecked()] == [task["result_path"]]
     tags = MP4(config.LIBRARY / task["result_path"]).tags
     assert tags["----:com.apple.iTunes:SOURCE_URL"][0].decode() == watch("PLm8E_wyKZM")
 

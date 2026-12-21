@@ -1083,7 +1083,7 @@ let libraryHealthRunning = false;
 const serviceFailed = new Set();
 
 function loadServiceLists() {
-    libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks(); loadReplaced();
+    libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks(); loadReplaced(); loadUnchecked();
 }
 
 /* Строка видна, пока хоть один список не загрузился в последний раз: опрос

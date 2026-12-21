@@ -1020,6 +1020,7 @@ def test_undo_and_uncensored_need_the_key(audited):
         ("get", "/api/repairs/replaced"),
         ("post", "/api/repairs/drop-old-sound"),
         ("post", "/api/repairs/queue"),
+        ("get", "/api/repairs/unchecked"),
     ):
         answer = client.request(method, url, json={"path": TRACK} if method == "post" else None)
         assert answer.status_code == 401, url
@@ -1264,3 +1265,21 @@ def test_no_swearing_reuploads_go_to_clips_once(lib):
     )
     repair.keep(rel)  # «Оставить» — больше не предлагать
     assert repair.queue_no_swearing() == []
+
+
+def test_a_track_without_synced_lyrics_waits_and_is_listed(lib, monkeypatch):
+    """Ревью 20.12, п. 6: без текста по времени трек ложился без сверки, и
+    предупреждение оставалось только в карточке загрузки. Теперь он виден
+    в списке и проверяется снова, через сутки, а не забывается."""
+    monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: [])
+    repair.probe_later(TRACK, "студийная не сверена")
+    repair.process_one()
+    row = _row()
+    assert row["status"] == "probe" and row["next_at"] > time.time() + 23 * 3600
+    assert [i["path"] for i in repair.unchecked()] == [TRACK]
+    assert "текста пока нет" in repair.unchecked()[0]["why"]
+    # Текст появился, слов про наркотики нет — сверено, из списка ушёл.
+    db.db_exec("UPDATE repairs SET next_at = 0 WHERE path = ?", (TRACK,))
+    monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: CLEAN_LINES)
+    repair.process_one()
+    assert repair.unchecked() == []

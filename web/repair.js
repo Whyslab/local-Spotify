@@ -669,3 +669,49 @@ async function askCleanVersion(track) {
         setPlayerNote(`Ищу чистую версию «${title}» — найденное появится в «${playlist}».`);
     } catch (e) { setPlayerNote(humanError(e)); }
 }
+
+/* ---------------- Слова не сверены ----------------
+ * Ревью 20.12, п. 6: YouTube Music не ответил или у песни нет текста по
+ * времени — трек ложился без сверки, и предупреждение жило только в карточке
+ * загрузки. Здесь он виден, пока служба сама не сверит. */
+
+let uncheckedItems = [];
+
+async function loadUnchecked() {
+    if (!document.getElementById("serviceUnchecked")) return;
+    try {
+        const r = await fetch("/api/repairs/unchecked", { headers: headers(), cache: "no-store" });
+        if (!r.ok) { serviceLoadFailed("loadUnchecked"); return; }
+        serviceLoaded("loadUnchecked");
+        uncheckedItems = (await r.json()).items;
+    } catch (e) { serviceLoadFailed("loadUnchecked"); return; }
+    drawUnchecked();
+}
+
+function toggleUnchecked() {
+    const box = document.getElementById("uncheckedList");
+    box.hidden = !box.hidden;
+    drawUnchecked();
+}
+
+function drawUnchecked() {
+    const line = document.getElementById("serviceUnchecked");
+    const box = document.getElementById("uncheckedList");
+    const toggle = line.querySelector("button[aria-controls]");
+    line.hidden = !uncheckedItems.length;
+    line.querySelector("span").textContent =
+        `Слова не сверены: ${plural(uncheckedItems.length, "трек", "трека", "треков")} — проверю снова сам.`;
+    if (!uncheckedItems.length) box.hidden = true;
+    toggle.textContent = box.hidden ? "Показать" : "Свернуть";
+    toggle.setAttribute("aria-expanded", String(!box.hidden));
+    if (box.hidden) { box.replaceChildren(); return; }
+    const day = (at) => new Date(at * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+    const list = document.createElement("ul");
+    list.append(...uncheckedItems.map(item => {
+        const search = repairButton("Запикано", "ghost", () => askCleanVersion(item));
+        search.setAttribute("aria-label", "Запикано — найти чистую: " + item.title);
+        const when = item.next_at ? " · снова " + day(item.next_at) : "";
+        return soundCheckRow(item, item.why + when, search);
+    }));
+    box.replaceChildren(list);
+}

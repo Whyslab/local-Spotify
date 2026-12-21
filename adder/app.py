@@ -1572,6 +1572,12 @@ def repairs_retry(req: RepairRequest, authenticated: bool = Depends(verify_token
     return _repair_call(lambda: repair.retry(req.path))
 
 
+@app.get("/api/repairs/unchecked")
+def repairs_unchecked(authenticated: bool = Depends(verify_token)):
+    """Слова не сверены: служба ждёт текста и проверит сама."""
+    return {"items": repair.unchecked()}
+
+
 @app.get("/api/repairs/replaced")
 def repairs_replaced(authenticated: bool = Depends(verify_token)):
     """«Заменено»: что можно вернуть, и сколько места держит старый звук."""

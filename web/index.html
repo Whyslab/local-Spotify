@@ -501,6 +501,12 @@
           <button class="ghost" type="button" aria-expanded="false" aria-controls="replacedList" onclick="toggleReplaced()">Показать</button>
         </div>
         <div id="replacedList" class="sound-checks" hidden></div>
+        <!-- Слова не сверены: служба ждёт текста и проверит сама (ревью 20.12, п. 6). -->
+        <div id="serviceUnchecked" class="service-duplicates" hidden>
+          <span></span>
+          <button class="ghost" type="button" aria-expanded="false" aria-controls="uncheckedList" onclick="toggleUnchecked()">Показать</button>
+        </div>
+        <div id="uncheckedList" class="sound-checks" hidden></div>
         <div id="serviceDuplicates" class="service-duplicates" hidden>
           <span></span>
           <button class="ghost" type="button" onclick="openLibraryDuplicates()">Посмотреть</button>

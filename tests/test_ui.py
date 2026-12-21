@@ -9885,3 +9885,25 @@ def test_heard_censored_asks_the_service_to_find_a_clean_version(page):
     finally:
         page.unroute("**/api/repairs/queue")
         page.evaluate("closeToast()")
+
+
+def test_settings_list_tracks_whose_words_are_not_checked(page):
+    """Ревью 20.12, п. 6: предупреждение жило только в карточке загрузки."""
+    items = [{"path": QUIET_PATH, "title": "Quiet", "artist": "A",
+              "why": "синхронного текста пока нет", "next_at": 1797900000}]  # fmt: skip
+    page.route("**/api/repairs/unchecked", lambda route: route.fulfill(json={"items": items}))
+    try:
+        page.evaluate("switchView('viewService')")
+        line = page.locator("#serviceUnchecked")
+        line.wait_for(state="visible", timeout=5000)
+        assert "Слова не сверены: 1 трек" in line.inner_text()
+        line.get_by_role("button", name="Показать").click()
+        box = page.locator("#uncheckedList")
+        assert "синхронного текста пока нет" in box.inner_text()
+        assert box.get_by_role("button", name="Запикано — найти чистую: Quiet").count() == 1
+    finally:
+        page.unroute("**/api/repairs/unchecked")
+        page.evaluate(
+            "uncheckedItems = []; document.getElementById('uncheckedList').hidden = true;"
+            " drawUnchecked(); switchView('viewHome')"
+        )

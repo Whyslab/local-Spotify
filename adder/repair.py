@@ -79,6 +79,14 @@ _wake = threading.Event()
 class Retry(Exception):
     """Не вышло сейчас (YouTube Music или каталог текстов не ответили) — позже."""
 
+    delay = RETRY_SECONDS
+
+
+class NoLyricsYet(Retry):
+    """Синхронного текста у песни пока нет: появится — сверить (ревью 20.12, п. 6)."""
+
+    delay = 24 * 3600
+
 
 # ---------------------------------------------------------------------------
 # Строки таблицы
@@ -699,6 +707,8 @@ def _probe(row: dict) -> None:
     )
     if synced is None:
         raise Retry("каталог текстов не ответил")
+    if not synced:
+        raise NoLyricsYet("синхронного текста пока нет")
     lines = censor.drug_lines(synced)
     with _LOCK:
         if (_row(path) or {}).get("status") != "probe":
@@ -735,7 +745,7 @@ def process_one() -> bool:
             current = _row(path)
             if current and current["status"] in ("working", "probe"):
                 status = "probe" if current["status"] == "probe" else "queued"
-                _set(path, status=status, error=str(exc), next_at=time.time() + RETRY_SECONDS)
+                _set(path, status=status, error=str(exc), next_at=time.time() + exc.delay)
         return True
     except Exception as exc:  # noqa: BLE001 — один трек не должен глушить очередь
         logger.warning("Починка %s не удалась: %s", path, exc)
@@ -1168,6 +1178,27 @@ def undoable() -> list[str]:
         for r in rows
         if (BACKUP_DIR / r["copy"]).is_file() and (config.LIBRARY / r["path"]).is_file()
     ]
+
+
+def unchecked() -> list[dict]:
+    """Треки, у которых слова не сверены и служба ждёт текста (ревью 20.12, п. 6)."""
+    from . import library
+
+    out = []
+    for r in db.db_query("SELECT path, reason, error, next_at FROM repairs WHERE status = 'probe'"):
+        row = library.row_for(r["path"])
+        if row is None:
+            continue
+        out.append(
+            {
+                "path": r["path"],
+                "title": row.get("title") or Path(r["path"]).stem,
+                "artist": row.get("artist") or "",
+                "why": r["error"] or r["reason"] or "",
+                "next_at": r["next_at"],
+            }
+        )
+    return sorted(out, key=lambda i: (i["artist"].lower(), i["title"].lower()))
 
 
 def replaced() -> dict:
