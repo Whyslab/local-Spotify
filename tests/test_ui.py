@@ -167,9 +167,23 @@ def browser():
         instance.close()
 
 
+# Строки вне экрана браузер не раскладывает (content-visibility: auto, style.css),
+# и первый кадр списка он тоже застаёт пропущенным: на медленном CI inner_text
+# строки то и дело был пустым — половина случайных падений за ноябрь-декабрь
+# (ревью 20.12, п. 34). В тестах строки раскладываются всегда; кто проверяет
+# сам пропуск — @pytest.mark.rows_as_live.
+ROWS_LAID_OUT = """(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync("* { content-visibility: visible !important; }");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+})();"""
+
+
 @pytest.fixture()
-def page(server, browser):
+def page(server, browser, request):
     context = browser.new_context()
+    if request.node.get_closest_marker("rows_as_live") is None:
+        context.add_init_script(ROWS_LAID_OUT)
     context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
     context.add_init_script(CSP_WATCH)
     page = context.new_page()
@@ -544,6 +558,16 @@ def test_the_transition_choices_stand_one_per_line(page):
     )
     assert len(tops) == 4 and tops == sorted(tops) and len(set(tops)) == 4, tops
     page.evaluate("closeFadeMenu()")
+
+
+def test_rows_are_laid_out_in_tests(page):
+    """Страховка для остальных: лист ROWS_LAID_OUT дошёл до страницы."""
+    page.evaluate("switchView('viewLibrary')")
+    page.locator("#library .track").first.wait_for()
+    assert page.evaluate(
+        "[...document.querySelectorAll('#library, #library *')]"
+        ".every((n) => getComputedStyle(n).contentVisibility === 'visible')"
+    )
 
 
 def _why_no_text(locator):
@@ -1146,6 +1170,7 @@ def test_an_artist_shown_twice_keeps_its_photo_when_one_copy_leaves(page):
     assert shows, page.evaluate("[...coverUrls.keys()].filter((k) => k.includes('Twice'))")
 
 
+@pytest.mark.rows_as_live
 def test_library_rows_are_skipped_in_chunks(page):
     """content-visibility on each of 1417 rows: every scroll frame on the
     phone profile laid out and shaped the rows coming in, and the browser
@@ -2599,6 +2624,7 @@ def test_whole_library_download_and_resume(page):
     _controlled(page)
     _storage(page)
     page.evaluate("switchView('viewService')")
+    page.evaluate("document.getElementById('offlineCard').open = true")
     page.get_by_role("button", name="Вся фонотека на телефон").click()
     # The click only starts it: the checks before the first track take a moment.
     page.wait_for_function(
@@ -2759,6 +2785,7 @@ def test_quota_checked_before_start(page):
     room = int(min(sizes) * 1.1) + 10  # the smallest track fits, nothing else
     _storage(page, quota=room)
     page.evaluate("switchView('viewService')")
+    page.evaluate("document.getElementById('offlineCard').open = true")
     page.evaluate("downloadLibrary()")
     assert page.evaluate("offline.paths.size") == 0  # asked first, fetched nothing
     assert "не влезет" in page.locator("#offlineLibraryNote").inner_text()
@@ -2783,6 +2810,7 @@ def test_quota_error_stops_without_deleting(page):
         " return realPut.call(this, req, res); }; true"
     )
     page.evaluate("switchView('viewService')")
+    page.evaluate("document.getElementById('offlineCard').open = true")
     page.evaluate("downloadLibrary()")
     _library_done(page)
     assert set(page.evaluate("[...offline.paths]")) == {LOUD_PATH}
@@ -2814,6 +2842,7 @@ def test_storage_state_shown(page):
     _controlled(page)
     _storage(page, kept=False)
     page.evaluate("switchView('viewService')")
+    page.evaluate("document.getElementById('offlineCard').open = true")
     page.evaluate("renderOfflineCard()")
     kept = page.locator("#offlineKept")
     page.wait_for_function("document.getElementById('offlineKept').textContent.includes('Домой')")
@@ -7068,6 +7097,7 @@ def test_the_big_player_cover_fits_a_phone_on_its_side(page, size):
     assert art[2] >= 0 and art[3] <= size[1], art
 
 
+@pytest.mark.rows_as_live
 def test_a_long_playlist_is_drawn_whole_on_a_touch_phone(server, browser, page):
     # Видео 23.10: быстрая прокрутка Monday на айфоне — пустые полосы: строки,
     # которые браузер пропускал (content-visibility), iOS дорисовывала уже на

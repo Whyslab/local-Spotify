@@ -46,6 +46,9 @@ MARKS = {
 def pytest_configure(config):
     config.addinivalue_line("markers", "browser: интерфейс в настоящем браузере (Playwright)")
     config.addinivalue_line("markers", "sound: сборка переходов, минуты счёта")
+    config.addinivalue_line(
+        "markers", "rows_as_live: строки вне экрана пропускаются, как у человека (test_ui.py)"
+    )
 
 
 def pytest_collection_modifyitems(items):

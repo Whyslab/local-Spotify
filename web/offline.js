@@ -635,6 +635,8 @@ async function downloadLibrary(fitOnly = false) {
 function renderLibraryProgress(job) {
     const button = document.getElementById("offlineLibrary");
     if (!button) return;
+    /* Карточка в «Настройках» бывает свёрнута — ход виден и в её строке. */
+    document.getElementById("offlineBrief").textContent = `${job.done} из ${job.total}`;
     button.textContent = `Скачиваю ${job.done} из ${job.total} · стоп`;
     button.onclick = stopDownloading;
     button.disabled = false;
