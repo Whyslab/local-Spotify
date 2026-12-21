@@ -22,6 +22,8 @@ ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/boundaries.py" --workers 2 
 # Слышно ли слово (п. 2 ревью 20.12): ≈20 с на трек, пик 1,2 ГБ — после тех,
 # кто держит память, но до ReplayGain: её сбой останавливает всё после неё.
 ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/ear_check.py" --budget 30
+# Бегущие строки для текстов без времени (п. 28): та же модель, 1–3 мин на трек.
+ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/time_lyrics.py" --budget 20
 ExecStart="%REPO%/.venv/bin/python" "%REPO%/scripts/replaygain.py"
 # The home shelves are built from these measurements. Their own timer is 04:30,
 # an hour after this one, but after a night asleep both catch up at boot in no

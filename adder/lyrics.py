@@ -98,6 +98,10 @@ def first_voice(rel_path: str) -> float | None:
     """
     try:
         cached = json.loads(_key(rel_path).read_text(encoding="utf-8"))
+        # Время — с распознавания (lyrics_timing), а первую строку не расслышали:
+        # её время — догадка, и переход лёг бы на голос. Не знаем — так и скажем.
+        if not (cached.get("timing") or {"first": True}).get("first"):
+            return None
         times = [
             float(item["at"])
             for item in cached.get("synced") or []
