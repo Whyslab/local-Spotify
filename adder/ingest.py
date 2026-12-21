@@ -1635,9 +1635,12 @@ class AlreadyInLibrary(Exception):
         self.path = path
 
 
+STUDIO_SILENT = "YouTube Music не ответил — студийная не искалась"
+
+
 def _studio_instead(
     tid: int, url: str, meta: dict, artist: str, title: str
-) -> tuple[str, str] | None:
+) -> tuple[str, str] | str | None:
     """Ссылка на студийную запись вместо клипа и что было прислано («клип»,
     «чистая»), или None — качать присланное.
 
@@ -1652,7 +1655,10 @@ def _studio_instead(
         )
     except Exception as exc:  # noqa: BLE001 — подмена необязательна
         logger.info("Студийная версия не искалась: %s", exc, extra={"task_id": tid})
-        return None
+        # Ревью 20.12, п. 6: трек ложился без сверки и без следа — пусть ждёт
+        # проверки текста в фоне, как студийная без сверки.
+        db.task_update(tid, warning=STUDIO_SILENT + ", проверю позже")
+        return STUDIO_SILENT
     if choice is None:
         return None
     db.task_update(tid, warning=choice.note)
@@ -1802,7 +1808,8 @@ def download_to_temp(tid: int, url: str) -> Downloaded:
     # До проверки длины: клип на 9 минут даёт трек на 3. Ссылку, которую при
     # замене выбрал человек («твоя ссылка»), не подменяем (разбор 19.11.2026).
     instead = None if opts.get("keep") else _studio_instead(tid, url, meta, full_artist, meta_title)
-    source_url, sent = instead if instead else (None, "")
+    studio_silent = instead == STUDIO_SILENT
+    source_url, sent = instead if isinstance(instead, tuple) else (None, "")
     sent_meta = meta
     downloaded = None
     repair_hint: tuple[str, str] | None = None
@@ -1846,6 +1853,8 @@ def download_to_temp(tid: int, url: str) -> Downloaded:
         # ссылка» при замене: клипа под рукой нет, сверять не с чем. Проверка
         # текста — потом, в фоне (ответ владельца 19.11.2026).
         repair_hint = ("probe", "студийная без сверки с клипом")
+    elif not source_url and repair_hint is None and studio_silent:
+        repair_hint = ("probe", STUDIO_SILENT)
     # Задача со своим выбором («моя ссылка») может идти одновременно с обычной
     # задачей той же ссылки — у неё свои временные файлы.
     own = f"{meta['id']}_t{tid}" if opts else meta["id"]

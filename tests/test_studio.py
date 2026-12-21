@@ -899,3 +899,25 @@ def test_a_no_swearing_reupload_is_another_version_and_never_required():
     на такой ролик ищется обычная."""
     assert not studio.same_version("Грязный тип (БЕЗ МАТА)", "Грязный тип")
     assert studio.same_version("Грязный тип", "Грязный тип (БЕЗ МАТА)")
+
+
+def test_a_silent_youtube_music_leaves_the_track_waiting_for_a_check(app, monkeypatch):
+    """Ревью 20.12, п. 6: YouTube Music не ответил — клип ложился без сверки и
+    без следа. Теперь трек ждёт проверки текста в фоне."""
+    from adder import repair
+
+    def silent(*a, **k):
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr(studio, "for_link", silent)
+    youtube(
+        monkeypatch,
+        {"j1O0qKwqQEo": {"title": "SQWOZ BAB - TOKYO", "artist": "SQWOZ BAB", "track": "TOKYO",
+                         "duration": 161}},
+    )  # fmt: skip
+    task = run(watch("j1O0qKwqQEo"))
+    assert task["status"] == "done", task["error"]
+    assert ingest.STUDIO_SILENT in (task["warning"] or "")
+    row = db.db_query("SELECT status, reason FROM repairs WHERE path = ?", (task["result_path"],))
+    assert [(r["status"], r["reason"]) for r in row] == [("probe", ingest.STUDIO_SILENT)]
+    assert [i["path"] for i in repair.unchecked()] == [task["result_path"]]
