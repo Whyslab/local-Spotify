@@ -46,6 +46,7 @@ FLAGGED = "flagged"
 FAILED = "failed"
 ASKED = "asked"  # служба просит проверить вне очереди (новая замена)
 CHECKING = "checking"  # идёт сейчас; осталось после убитого процесса — до смены файла
+INTERRUPTED = "проверка дважды оборвалась на этом файле"
 SKIPPED = "skipped"  # ни один кусок не удалось проверить (длинный, короткий) — до смены файла
 # Решения человека ear_checks.decided
 HEARD = "heard"  # «слышно» — проверка ошиблась
@@ -163,7 +164,7 @@ def due(first: set[str] | None = None) -> list[dict]:
     Без записи в ear_checks: файл, которому нечего проверять, сегодня и завтра
     одинаково дёшево пропустить (чтение кэша текстов).
     """
-    known = {r["path"]: r for r in db.db_query("SELECT path, stamp, state FROM ear_checks")}
+    known = {r["path"]: r for r in db.db_query("SELECT path, stamp, state, error FROM ear_checks")}
     only_asked = first is not None and not first
     asked: list[dict] = []
     later: list[dict] = []
@@ -174,7 +175,10 @@ def due(first: set[str] | None = None) -> list[dict]:
         except OSError:
             continue
         seen = known.get(rel)
-        if seen and seen["stamp"] == now and seen["state"] != ASKED:
+        # Прерванную проверку (перезагрузка, предел службы) — ещё раз, но один:
+        # второй обрыв на том же файле — это он виноват (рецензия 21.12).
+        once_more = seen and seen["state"] == CHECKING and not seen["error"]
+        if seen and seen["stamp"] == now and seen["state"] != ASKED and not once_more:
             continue
         synced = synced_for(rel, row.get("duration"))
         if not groups(synced):
@@ -257,8 +261,10 @@ def mark_started(rel: str, file_stamp: str) -> None:
     """«Проверяется»: слова и решение прежние, пока не придёт итог."""
     db.db_exec(
         "INSERT INTO ear_checks(path, stamp, checked_at, state) VALUES(?, ?, ?, ?) "
-        "ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, state = excluded.state",
-        (rel, file_stamp, time.time(), CHECKING),
+        "ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, state = excluded.state, "
+        "error = CASE WHEN ear_checks.state = ? AND ear_checks.stamp = excluded.stamp "
+        "THEN ? ELSE NULL END",
+        (rel, file_stamp, time.time(), CHECKING, CHECKING, INTERRUPTED),
     )
 
 

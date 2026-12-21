@@ -410,7 +410,10 @@ def test_a_run_killed_mid_track_does_not_put_that_track_first_every_night(
     with pytest.raises(KeyboardInterrupt):
         script.main()
     assert ear.status(TRACK)["state"] == ear.CHECKING
-    assert ear.due() == []
+    assert [j["path"] for j in ear.due()] == [TRACK]  # один обрыв — ещё попытка
+    with pytest.raises(KeyboardInterrupt):
+        script.main()
+    assert ear.due() == []  # второй на том же файле — больше не мучаем
 
 
 def test_a_track_where_no_piece_could_be_heard_is_not_called_clean(lib, monkeypatch, tmp_path):

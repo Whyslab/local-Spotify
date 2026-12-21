@@ -875,7 +875,8 @@ async function watchEar(path, what) {
         if (!found.state) return;
         if (found.state === "asked" || found.state === "checking") continue;
         if (found.state !== "clean" && found.state !== "flagged") {
-            showNotice(`${what}: на слух проверю ночью.`);
+            /* failed, skipped: ночь этот же файл не перепроверит — не обещать. */
+            showNotice(`${what}: на слух проверить не вышло.`);
             return;
         }
         if (found.muted.length) {
