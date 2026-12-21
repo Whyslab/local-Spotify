@@ -888,3 +888,10 @@ def test_an_upload_added_directly_is_left_alone(app, monkeypatch):
 
     assert task["status"] == "done", task["error"]
     assert _repair_rows() == {}
+
+
+def test_a_no_swearing_reupload_is_another_version_and_never_required():
+    """Ревью 20.12, п. 7: «(БЕЗ МАТА)» не берётся вместо обычной, а по ссылке
+    на такой ролик ищется обычная."""
+    assert not studio.same_version("Грязный тип (БЕЗ МАТА)", "Грязный тип")
+    assert studio.same_version("Грязный тип", "Грязный тип (БЕЗ МАТА)")

@@ -70,7 +70,7 @@ _OTHER_VERSION = re.compile(
     r"\b(live|concert|концерт\w*|karaoke|караоке|cover|кавер|remix|ремикс|rmx|sped\s+up"
     r"|speed\s+up|slowed|reverb|nightcore|8d|instrumental|минус|acoustic\w*|акустик\w*"
     r"|bass\s+boosted|mashup|мэшап|radio\s+edit|clean|censored|version|версия|demo|демо"
-    r"|snippet|сниппет|extended|ремастер)\b",
+    r"|snippet|сниппет|extended|ремастер|без\s+мата)\b",
     re.IGNORECASE,
 )
 
@@ -272,7 +272,7 @@ def _other_versions(text: str) -> set[str]:
 
 # Слова, без которых запись остаётся той же: «Acoustic Version» и «Acoustic» —
 # одна версия, а «(Clean)» в названии файла — то, от чего и уходим.
-_NOT_REQUIRED = {"version", "версия", "clean", "censored"}
+_NOT_REQUIRED = {"version", "версия", "clean", "censored", "без мата"}
 _SAME_RECORDING = re.compile(
     r"\b(?:album|single|explicit|original|lp|main)\s+version\b", re.IGNORECASE
 )

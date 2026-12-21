@@ -31,6 +31,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -178,6 +179,28 @@ def _add_to_playlist(path: str) -> None:
         playlists.write(PLAYLIST, [*(e.path for e in current.entries), path], current.revision)
     else:
         playlists.create(PLAYLIST, [path])
+
+
+# «(БЕЗ МАТА)» в названии — перезалив с вырезанным матом (ревью 20.12, п. 7).
+_NO_SWEARING = re.compile(r"\bбез\s+мата\b", re.IGNORECASE)
+NO_SWEARING_REASON = "в названии «без мата» — ищу обычную версию"
+
+
+def queue_no_swearing() -> list[str]:
+    """Треки «(БЕЗ МАТА)» — в «Клипы», один раз: после «Оставить» строка в
+    таблице остаётся, и трек сюда больше не попадёт."""
+    from . import library
+
+    known = {r["path"] for r in db.db_query("SELECT path FROM repairs")}
+    found = [
+        row["path"]
+        for row in library.library_index()
+        if row["path"] not in known
+        and _NO_SWEARING.search(f"{row.get('title') or ''} {Path(row['path']).stem}")
+    ]
+    for path in found:
+        queue_auto(path, NO_SWEARING_REASON)
+    return found
 
 
 def refresh() -> None:
@@ -769,6 +792,7 @@ def _loop() -> None:
         try:
             if time.monotonic() - last_refresh >= POLL_SECONDS:
                 refresh()
+                queue_no_swearing()
                 last_refresh = time.monotonic()
             if _users_turn() or not process_one():
                 _wake.wait(POLL_SECONDS)

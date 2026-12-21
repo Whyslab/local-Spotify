@@ -1248,3 +1248,19 @@ def test_heard_censored_puts_the_track_into_clips_once(lib):
     assert TRACK in [e.path for e in playlists.read(repair.PLAYLIST).entries]
     with pytest.raises(repair.Refused, match="уже"):
         repair.ask_clean(TRACK)
+
+
+def test_no_swearing_reuploads_go_to_clips_once(lib):
+    """Ревью 20.12, п. 7: «(БЕЗ МАТА)» — перезалив с вырезанным матом."""
+    other = config.LIBRARY / "Платина/Singles/Грязный тип (Бомжи) (БЕЗ МАТА).m4a"
+    other.parent.mkdir(parents=True)
+    shutil.copy(lib, other)
+    library.invalidate_library_index()
+    rel = str(other.relative_to(config.LIBRARY))
+    assert repair.queue_no_swearing() == [rel]
+    assert rel in _klipy() and TRACK not in _klipy()
+    assert db.db_query("SELECT reason FROM repairs WHERE path = ?", (rel,))[0]["reason"] == (
+        repair.NO_SWEARING_REASON
+    )
+    repair.keep(rel)  # «Оставить» — больше не предлагать
+    assert repair.queue_no_swearing() == []
