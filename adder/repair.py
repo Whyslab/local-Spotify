@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import config, db, runtime
+from . import config, db, ear, runtime
 
 logger = logging.getLogger(__name__)
 
@@ -318,10 +318,24 @@ def _download_one(found, into: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
+# Версия длиннее — не трек: часовой «клип» (концерт, альбом одним видео) при
+# сравнении разворачивается в памяти целиком, 20 МБ на минуту (ревью 20.12, п. 33).
+VERSION_MAX_SECONDS = 15 * 60
+
+
+def too_long(seconds: float | None, reference: float | None) -> bool:
+    """Длина неизвестна — не отсев: её ещё раз спросит само скачивание."""
+    return seconds is not None and seconds > max(VERSION_MAX_SECONDS, (reference or 0) * 1.5)
+
+
 def choose(found: list, current_id: str, reference: float | None) -> list:
     """До MAX_CANDIDATES версий для скачивания: лучшая студийная (с «18+»
     первой), официальный клип, чужие загрузки длины студийной ±5 с."""
-    found = [f for f in found if f.video_id and f.video_id != current_id]
+    found = [
+        f
+        for f in found
+        if f.video_id and f.video_id != current_id and not too_long(f.duration, reference)
+    ]
     studios = sorted((f for f in found if f.kind == "studio"), key=lambda f: (not f.explicit,))
     clips = [f for f in found if f.kind == "clip"]
     uploads = [
@@ -769,6 +783,8 @@ def process_one() -> bool:
             and result.get("compared")
             and result.get("words_checked")
             and not result["problems"]
+            # Отличий нет, но слова не слышно: заглушено во всех версиях.
+            and not ear.muted_word(path)
         ):
             _set(path, status="kept", result=json.dumps(result, ensure_ascii=False), error=None)
             _drop_files(path)
@@ -865,6 +881,17 @@ def listing() -> dict:
                     "compared": result.get("compared", 0),
                 }
             )
+            if not item["problems"] and row["status"] == "ready":
+                word = ear.muted_word(path)
+                if word:
+                    item["problems"] = [
+                        {
+                            "kind": "ear",
+                            "text": f"На слух заглушено «{word['word']}» ({_clock(word['at'])})"
+                            " — чистой версии не нашлось",
+                            "at": word["at"],
+                        }
+                    ]
         items.append(item)
     return {
         "playlist": PLAYLIST,

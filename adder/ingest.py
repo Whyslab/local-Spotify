@@ -877,12 +877,21 @@ def _yt_download(url: str, vid: str) -> Path:
         "--no-playlist",
         "-o",
         str(runtime.TMP_DIR / f"{vid}.%(ext)s"),
-        url,
     ]
+    # Сюда приходят и без check_downloadable («Клипы», замена по ссылке): предел
+    # длины — ещё и у самого скачивания. «<=?» пропускает неизвестную длину.
+    limit = config.MAX_DURATION_MINUTES * 60
+    if limit:
+        command += ["--match-filters", f"!is_live & duration<=?{limit}"]
+    command.append(url)
 
     p = run_yt_dlp(command, timeout=600)
     if p.returncode != 0:
         raise YtDlpError(p.stderr)
+    if limit and "does not pass filter" in p.stdout:
+        raise RuntimeError(
+            f"Unsupported video: live or longer than MAX_DURATION_MINUTES={limit // 60}"
+        )
     target = runtime.TMP_DIR / f"{vid}.m4a"
     if not target.exists():
         # yt-dlp's own leftovers are never the result: a .part is an unfinished

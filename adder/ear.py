@@ -312,6 +312,22 @@ def listing() -> dict:
     return {"items": items, "checked": total[0]["n"] if total else 0, "last_run": last_run()}
 
 
+def muted_word(rel: str) -> dict | None:
+    """Первое слово, которого не слышно, — если проверяли этот самый файл и
+    человек не сказал «слышно». Для «Клипов» (ревью 20.12, п. 8): сравнение
+    версий молчит, когда слово заглушено во всех одинаково."""
+    rows = db.db_query("SELECT * FROM ear_checks WHERE path = ? AND state = ?", (rel, FLAGGED))
+    if not rows or rows[0]["decided"] == HEARD:
+        return None
+    try:
+        if rows[0]["stamp"] != stamp(config.LIBRARY / rel):
+            return None
+    except OSError:
+        return None
+    words = [w for w in json.loads(rows[0]["words"] or "[]") if strongly_muted(w)]
+    return {"word": clean_word(words[0]["w"]), "at": words[0]["at"]} if words else None
+
+
 def waiting() -> int:
     """Сколько ждут решения — для главной: без чтения тегов каждого трека."""
     rows = db.db_query(

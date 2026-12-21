@@ -78,6 +78,19 @@ def test_candidates_are_the_explicit_studio_a_clip_and_uploads_of_its_length():
     assert [c.video_id for c in chosen] == ["explicit", "clip", "near"]
 
 
+def test_an_hour_long_clip_is_never_downloaded():
+    """П. 33: такой «клип» при сравнении занял бы всю память."""
+    versions = [
+        found("album", "clip", 3600),
+        found("edge", "studio", repair.VERSION_MAX_SECONDS),
+        found("unknown", "clip", None),
+    ]
+    assert [c.video_id for c in repair.choose(versions, "", 200)] == ["edge", "unknown"]
+    # Сам трек длинный (микс на 40 минут) — его версии такой же длины годятся.
+    long = [found("mix", "studio", 2500), found("day", "clip", 4000)]
+    assert [c.video_id for c in repair.choose(long, "", 2400)] == ["mix"]
+
+
 def test_without_a_studio_two_uploads_are_taken():
     chosen = repair.choose(
         [found("u1", "upload", 230), found("u2", "upload", 231), found("c", "clip", 300)],
@@ -350,7 +363,8 @@ def test_a_replacement_by_link_takes_it_out_of_klipy(examined):
     assert _row()["status"] == "done"
 
 
-def test_an_auto_queued_track_found_fine_leaves_klipy_by_itself(lib, monkeypatch):
+def _same_everywhere(monkeypatch):
+    """Все найденные версии звучат как файл."""
     monkeypatch.setattr(studio, "candidates", lambda a, t: [found("stud", "studio", 1)])
     monkeypatch.setattr(repair, "_download", lambda cand, into: (
         into.mkdir(parents=True, exist_ok=True) or shutil.copy(FIXTURE, into / "stud.m4a")
@@ -360,12 +374,41 @@ def test_an_auto_queued_track_found_fine_leaves_klipy_by_itself(lib, monkeypatch
     monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: LINES)
     monkeypatch.setattr(repair, "_cut", lambda *a: True)
 
+
+def test_an_auto_queued_track_found_fine_leaves_klipy_by_itself(lib, monkeypatch):
+    _same_everywhere(monkeypatch)
     repair.queue_auto(TRACK, "проверь")
     assert _klipy() == [TRACK]
     repair.process_one()
 
     assert _klipy() == []
     assert _row()["status"] == "kept"
+
+
+def test_a_word_muted_in_every_version_is_not_all_right(lib, monkeypatch):
+    """П. 8: версии одинаковы — и одинаково заглушены. Раньше «Клипы» говорили
+    «проблем не нашлось» и сами убирали трек."""
+    from adder import ear
+
+    _same_everywhere(monkeypatch)
+    word = {"w": "дурь", "p": -5.0, "lm": -5.2, "context": 1.0, "heard": 0.2}
+    ear.record(TRACK, ear.stamp(lib), [{**word, "at": 61.0, "line": "Курим дурь"}])
+
+    repair.queue_auto(TRACK, "проверь")
+    repair.process_one()
+
+    assert _klipy() == [TRACK]
+    item = repair.listing()["items"][0]
+    assert item["status"] == "ready" and not item["better"]
+    assert [p["kind"] for p in item["problems"]] == ["ear"]
+    assert "«дурь» (1:01)" in item["problems"][0]["text"]
+    assert "чистой версии не нашлось" in item["problems"][0]["text"]
+
+    # «Слышно» — человек решил иначе; другой файл — проверка была не о нём.
+    db.db_exec("UPDATE ear_checks SET decided = ?", (ear.HEARD,))
+    assert repair.listing()["items"][0]["problems"] == []
+    db.db_exec("UPDATE ear_checks SET decided = NULL, stamp = '1:1'")
+    assert repair.listing()["items"][0]["problems"] == []
 
 
 def test_an_auto_queued_track_with_nothing_to_compare_stays(lib, monkeypatch):
