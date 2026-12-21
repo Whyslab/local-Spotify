@@ -828,6 +828,9 @@ def test_undo_refuses_a_path_outside_the_library(lib):
 def audited(lib):
     # «Заменить все» помнит ход в памяти модуля: прошлый тест не должен в нём остаться.
     uncensored._all.update(running=False, done=0, total=0, failed=[], finished=None)
+    # Другие тесты оставляют поднятым флаг остановки службы — «Заменить все»
+    # тогда честно встаёт на первом же треке.
+    runtime.shutdown_event.clear()
     for name in ("keep", "clips"):
         (uncensored.DATA / name).mkdir(parents=True)
     subprocess.run(
