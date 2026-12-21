@@ -140,3 +140,47 @@ def test_a_webp_cover_nothing_better_for_is_converted_to_jpeg(tmp_path, monkeypa
     cover = bytes(MP4(path)["covr"][0])
     assert ingest.image_format(cover) == "jpg"
     assert _audio_md5(path) == before, "the audio itself is never touched"
+
+
+def test_a_track_in_no_catalogue_takes_the_picture_of_its_video(tmp_path, monkeypatch):
+    """The middle square of the wide picture; no source link -- no cover."""
+    import subprocess
+
+    from mutagen.mp4 import MP4FreeForm
+
+    wide = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=128x72", "-frames:v", "1",
+         "-f", "mjpeg", "-"],
+        capture_output=True, check=True, stdin=subprocess.DEVNULL,
+    ).stdout  # fmt: skip
+    linked = track(tmp_path, "A", "From a video")
+    audio = MP4(linked)
+    audio["----:com.apple.iTunes:SOURCE_URL"] = [
+        MP4FreeForm(b"https://music.youtube.com/watch?v=Sm6uqLH5CnA&si=x")
+    ]
+    audio.save()
+    bare = track(tmp_path, "B", "No link")
+    asked = []
+    monkeypatch.setattr(ingest, "get_hd_cover", lambda artist, title: (None, None))
+    monkeypatch.setattr(enrich, "lookup", lambda artist, title: None)
+    monkeypatch.setattr(
+        ingest,
+        "fetch_cover_url",
+        lambda url: asked.append(url) or ((None, None) if "maxres" in url else (wide, "jpg")),
+    )
+
+    assert fix_covers.backfill(tmp_path, delay=0, sleep=lambda s: None) == (1, 1)
+
+    assert asked == [
+        "https://i.ytimg.com/vi/Sm6uqLH5CnA/maxresdefault.jpg",
+        "https://i.ytimg.com/vi/Sm6uqLH5CnA/hqdefault.jpg",
+    ]
+    cover = tmp_path / "cover.jpg"
+    cover.write_bytes(bytes(MP4(linked).tags["covr"][0]))
+    size = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0",
+         str(cover)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    assert size == "72,72"
+    assert "covr" not in MP4(bare).tags

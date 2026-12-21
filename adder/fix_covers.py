@@ -1,4 +1,4 @@
-"""Добивает обложки для всех треков без covr-тега: iTunes -> Deezer.
+"""Добивает обложки для всех треков без covr-тега: iTunes -> Deezer -> видео.
 
 Поиск обложки — тот же, что у службы при добавлении трека (ingest.get_hd_cover
 и Deezer через enrich), а не своя копия: копия уже разошлась с оригиналом и не
@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,8 +40,37 @@ def find_cover(artist: str, title: str):
     return None
 
 
-def as_jpeg(data: bytes) -> bytes | None:
-    """The same picture as a real JPEG (ffmpeg), or None if it cannot be read."""
+_VIDEO_ID = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/)([\w-]{11})(?![\w-])")
+# The player shows square covers; a video's picture is wide, with the cover in
+# the middle and bars or a blur at the sides.
+SQUARE = r"crop=min(iw\,ih):min(iw\,ih)"
+
+
+def video_cover(audio: MP4) -> tuple[bytes, str] | None:
+    """The middle square of the picture of the video the track came from.
+
+    Small artists are in neither catalogue (14 of 14 on 2026-12-21), while the
+    video they were added from nearly always shows the cover."""
+    source = ""
+    tags: dict = dict(audio.tags or {})
+    for key, value in tags.items():
+        if key.lower() == f"----:com.apple.itunes:{ingest.SOURCE_TAG}".lower() and value:
+            source = bytes(value[0]).decode("utf-8", "replace")
+    found = _VIDEO_ID.search(source)
+    if not found:
+        return None
+    for name in ("maxresdefault", "hqdefault"):
+        data, fmt = ingest.fetch_cover_url(f"https://i.ytimg.com/vi/{found[1]}/{name}.jpg")
+        square = as_jpeg(data, SQUARE) if data and fmt else None
+        if square:
+            return square, "jpg"
+    return None
+
+
+def as_jpeg(data: bytes, picture: str = "null") -> bytes | None:
+    """The same picture as a real JPEG (ffmpeg), or None if it cannot be read.
+
+    ``picture`` is an ffmpeg video filter: "null" keeps the picture as it is."""
     try:
         result = subprocess.run(
             [
@@ -55,6 +85,10 @@ def as_jpeg(data: bytes) -> bytes | None:
                 "pipe:0",
                 "-frames:v",
                 "1",
+                "-vf",
+                picture,
+                "-q:v",
+                "2",
                 "-f",
                 "mjpeg",
                 "pipe:1",
@@ -103,6 +137,8 @@ def backfill(library: Path, delay: float, sleep=time.sleep) -> tuple[int, int]:
         if not cover and old:
             converted = as_jpeg(old)
             cover = (converted, "jpg") if converted else None
+        if not cover:
+            cover = video_cover(audio)
         if cover:
             data, fmt = cover
             fmt_c = MP4Cover.FORMAT_PNG if fmt == "png" else MP4Cover.FORMAT_JPEG
