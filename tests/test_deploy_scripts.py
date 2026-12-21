@@ -5,6 +5,7 @@ venv) are stubs first on PATH; each logs its call. The scripts, backup.sh, the
 SQLite snapshot and the files on disk are the real ones.
 """
 
+import json
 import os
 import re
 import shutil
@@ -12,6 +13,8 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -274,3 +277,101 @@ def test_the_nightly_pass_measures_everything_the_player_relies_on():
     assert steps == ["analyze_audio", "embed_audio", "boundaries", "ear_check", "replaygain"]
     for step in steps:
         assert (REPO / "scripts" / f"{step}.py").is_file()
+
+
+# ---------------------------------------------------------------------------
+# deploy.sh: ждёт тишины, выкладывает, возвращает прежнее (ревью 20.12, п. 30)
+
+
+@pytest.fixture
+def live(sandbox):
+    """Живая папка — настоящий git: main выложен, work на одну правку впереди."""
+    repo = sandbox.repo
+
+    def git(*args):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        done = subprocess.run(
+            ["git", "-C", str(repo), *who, *args], capture_output=True, text=True, check=True
+        )
+        return done.stdout.strip()
+
+    (repo / ".gitignore").write_text(".venv\nadder/adder.db*\nadder/.env\nadder/snapshots\ntrash\n")
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-qm", "старое")
+    git("branch", "work")
+    git("checkout", "-q", "work")
+    (repo / "new.txt").write_text("новое\n")
+    git("add", "-A")
+    git("commit", "-qm", "новое")
+    git("checkout", "-q", "main")
+
+    def now_playing(playing, age=0.0):
+        state = json.dumps({"playing": playing, "updated": time.time() - age})
+        with sqlite3.connect(repo / "adder" / "adder.db") as con:
+            con.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+            con.execute("INSERT OR REPLACE INTO settings VALUES('handoff_now', ?)", (state,))
+
+    now_playing(False)
+    return types.SimpleNamespace(run=sandbox, repo=repo, git=git, now_playing=now_playing)
+
+
+def test_deploy_moves_to_the_new_code_and_restarts_once(live):
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 0, proc.stderr
+    assert (live.repo / "new.txt").exists()
+    assert live.git("rev-parse", "main") == live.git("rev-parse", "work")
+    assert calls.count("systemctl --user restart music-adder") == 1
+
+
+def test_deploy_puts_the_old_code_back_when_the_new_one_does_not_answer(live):
+    old = live.git("rev-parse", "main")
+    # /health отвечает, только когда новой правки в папке нет.
+    (live.repo.parent / "stubs" / "curl").write_text(
+        STUB + f'[[ -e "{live.repo}/new.txt" ]] && printf 503 || printf 200\n'
+    )
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1
+    assert f"работает прежняя {old[:7]}" in proc.stderr
+    assert live.git("rev-parse", "HEAD") == old and not (live.repo / "new.txt").exists()
+    assert live.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert calls.count("systemctl --user restart music-adder") == 2
+
+
+def test_deploy_says_when_the_old_code_does_not_answer_either(live):
+    proc, _ = live.run("deploy.sh", CURL_CODE="503")
+    assert proc.returncode == 1 and "нужна починка руками" in proc.stderr
+
+
+def test_deploy_does_not_cut_the_music(live):
+    live.now_playing(True)
+    proc, calls = live.run("deploy.sh", WAIT_MINUTES="1")
+    assert proc.returncode == 2 and "ничего не выложено" in proc.stderr
+    assert not (live.repo / "new.txt").exists()
+    assert calls.count("sleep 15") == 4 and not [c for c in calls if "restart" in c]
+
+    proc, _ = live.run("deploy.sh", "--now")
+    assert proc.returncode == 0 and (live.repo / "new.txt").exists()
+
+
+def test_a_player_silent_for_a_minute_does_not_hold_the_deploy(live):
+    live.now_playing(True, age=90)
+    proc, _ = live.run("deploy.sh")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_deploy_leaves_uncommitted_edits_alone(live):
+    (live.repo / "deploy" / "backup.sh").write_text("# правка руками\n")
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1 and "незакоммиченные" in proc.stderr
+    assert (live.repo / "deploy" / "backup.sh").read_text() == "# правка руками\n"
+    assert not [c for c in calls if "restart" in c]
+
+
+def test_deploy_refuses_a_branch_that_went_another_way(live):
+    (live.repo / "own.txt").write_text("x\n")
+    live.git("add", "own.txt")
+    live.git("commit", "-qm", "своё")
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 1 and not (live.repo / "new.txt").exists()
+    assert not [c for c in calls if "restart" in c]
