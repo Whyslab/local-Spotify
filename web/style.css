@@ -3651,7 +3651,10 @@ kbd {
 .sound-checks ul { margin: 0; padding: 0; list-style: none; }
 .sound-checks li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; content-visibility: auto; contain-intrinsic-size: auto 56px; }
 .sound-checks li + li { border-top: 1px solid var(--line, rgba(255, 255, 255, 0.12)); }
-.sound-checks li > div { min-width: 0; overflow-wrap: anywhere; }
+.sound-checks li { flex-wrap: wrap; }
+/* Текст берёт строку, кнопки уходят под него, если не влезают: три кнопки
+   «Послушай» на телефоне сжимали название в столбик по букве (снимок 21.12). */
+.sound-checks li > div { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
 .sound-checks small { display: block; color: var(--text-3); font-size: 13px; }
 .sound-checks .ghost { flex: none; min-height: 44px; }
 
