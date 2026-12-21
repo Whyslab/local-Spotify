@@ -241,7 +241,12 @@ def refresh() -> None:
                     _wake.set()
         for path, row in rows.items():
             if row["status"] in ACTIVE and path not in present:
-                db.db_exec("DELETE FROM repairs WHERE path = ?", (path,))
+                if row.get("reason") == NO_SWEARING_REASON:
+                    # Убрал руками трек «без мата» — это решение: queue_no_swearing
+                    # иначе вернул бы его на следующем же круге (рецензия 21.12).
+                    _set(path, status="kept")
+                else:
+                    db.db_exec("DELETE FROM repairs WHERE path = ?", (path,))
                 _drop_files(path)
 
 
@@ -519,20 +524,6 @@ def assess(
         and not best["scenes"]
         and (not words_wanted or covers_all(best))
     )
-    # Ревью 20.12, п. 8: у всех версий вырезано одно и то же — отличий нет, и
-    # трек считался чистым. Слова про наркотики в тексте есть, а слышно ли их,
-    # сверить не с чем: не «чисто», а «чистой не нашлось» — решает ухо. После
-    # ``better``: лучшей такая пометка версию не делает.
-    said = [w for line in synced for w in drug_hits(str(line.get("line") or ""))]
-    if words_checked and not problems and said:
-        problems.append(
-            {
-                "kind": "unclear",
-                "text": f"Чистой не нашлось: у всех версий одинаково, а в тексте «{said[0]}»"
-                " — проверь на слух",
-                "at": None,
-            }
-        )
     place = None
     if best is not None:
         first = min((p["at"] for p in problems if p.get("at") is not None), default=None)
@@ -1185,7 +1176,11 @@ def unchecked() -> list[dict]:
     from . import library
 
     out = []
-    for r in db.db_query("SELECT path, reason, error, next_at FROM repairs WHERE status = 'probe'"):
+    rows = db.db_query(
+        "SELECT path, reason, error, next_at FROM repairs WHERE status = 'probe' AND attempts < ?",
+        (MAX_ATTEMPTS,),
+    )
+    for r in rows:
         row = library.row_for(r["path"])
         if row is None:
             continue
@@ -1233,6 +1228,10 @@ def replaced() -> dict:
 def drop_old_sound() -> dict:
     """«Старый звук не нужен»: снятые версии стираются, «Вернуть» пропадает у
     всех замен. Только кнопкой, по решению владельца (ревью 20.12, п. 40)."""
+    from . import uncensored
+
+    if uncensored.all_status()["running"]:
+        raise Refused("Идёт «Заменить все» — старый звук нужен для «Вернуть»")
     with _LOCK:
         freed = replaced()["bytes"]
         if BACKUP_DIR.is_dir():

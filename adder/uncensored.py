@@ -32,7 +32,7 @@ _cache: tuple[tuple[int, int], dict] | None = None
 # Группы сверки, которые показываются в списке (ревью 20.12, п. 9): «готово» —
 # слово заглушено, а копия сверена; «перемонтирован» — то же, но запись сдвинута;
 # «послушать» — сверка не уверена, решает ухо. Порядок — как здесь.
-KINDS = {"censored": "ready", "censored-edit": "edit", "listen": "listen"}
+KINDS = {"censored": "ready", "censored-edit": "edit", "edited": "edit", "listen": "listen"}
 _ORDER = {kind: n for n, kind in enumerate(KINDS.values())}
 
 # «Заменить все» (ревью 20.12, п. 1): только «готово», по одному, в фоне.
@@ -137,7 +137,14 @@ def replace_all() -> dict:
         if _all["running"]:
             raise repair.Refused("Замена уже идёт")
         _all.update(running=True, done=0, total=len(ready), failed=[], finished=None)
-    threading.Thread(target=_replace_all, args=(ready,), name="uncensored-all", daemon=True).start()
+    try:
+        threading.Thread(
+            target=_replace_all, args=(ready,), name="uncensored-all", daemon=True
+        ).start()
+    except RuntimeError:
+        with _all_lock:
+            _all.update(running=False, finished=time.time())
+        raise
     return all_status()
 
 
@@ -149,7 +156,8 @@ def _replace_all(paths: list[str]) -> None:
             try:
                 replace(path)
             except repair.Refused as exc:
-                why = str(exc)
+                # Решили с другого устройства, пока шёл список, — не сбой.
+                why = "" if "уже нет" in str(exc) else str(exc)
             except Exception:
                 logger.exception("Без цензуры: %s не заменён", path)
                 why = "Сбой — трек не тронут"
