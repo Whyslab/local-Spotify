@@ -3614,7 +3614,10 @@ def test_an_album_page_lists_its_tracks_in_order(page, server):
     page.locator("#library .o-card").filter(has_text="Pair").click()
     page.wait_for_function("activeView === 'viewAlbum'")
     assert page.locator("#albumBody .o-col-title").inner_text() == "Pair"
-    assert page.locator("#albumBody .track-title").all_inner_texts() == ["One", "Two"]
+    # text_content, не inner_text: строки с content-visibility в медленном CI ещё не
+    # отрисованы, и inner_text у них пустой (CI 21.12).
+    titles = page.locator("#albumBody .track-title").all_text_contents()
+    assert [t.strip() for t in titles] == ["One", "Two"]
 
 
 def test_search_finds_artists_and_tracks_in_the_library(page):
@@ -9815,7 +9818,7 @@ def test_replaced_tracks_can_be_returned_later_and_old_sound_dropped_on_second_p
         assert "Заменено: 1 трек" in line.inner_text()
         line.get_by_role("button", name="Показать").click()
         box = page.locator("#replacedList")
-        assert "Quiet" in box.inner_text()
+        assert "Quiet" in box.text_content()
         assert box.get_by_role("button", name="Вернуть прежний звук: Quiet").count() == 1
         drop = box.get_by_role("button", name="Старый звук не нужен — стереть (383 МБ)")
         drop.click()
@@ -9859,8 +9862,14 @@ def test_the_player_offers_the_clean_version_of_the_playing_track(page):
         )
         page.locator("#toast").get_by_role("button", name="Заменить").dispatch_event("click")
         # Итог в записке сразу сменяет перезагрузка звука (здесь файла нет) — смотрим состояние.
-        page.wait_for_function(f"undoablePaths.has({QUIET_PATH!r})")
+        # Ждём сам запрос, а не undoablePaths: настоящий /api/repairs/undoable
+        # (замена тут подменена) в медленном CI успевал его перезаписать (CI 21.12).
+        for _ in range(50):
+            if sent:
+                break
+            page.wait_for_timeout(100)
         assert sent == [{"path": QUIET_PATH}]
+        page.wait_for_function("uncensoredItems.length === 0", timeout=5000)
         assert page.evaluate("uncensoredItems.length") == 0
         # Тот же трек ещё раз — уже не предлагается.
         page.evaluate(
@@ -9908,7 +9917,7 @@ def test_settings_list_tracks_whose_words_are_not_checked(page):
         assert "Слова не сверены: 1 трек" in line.inner_text()
         line.get_by_role("button", name="Показать").click()
         box = page.locator("#uncheckedList")
-        assert "синхронного текста пока нет" in box.inner_text()
+        assert "синхронного текста пока нет" in box.text_content()
         assert box.get_by_role("button", name="Запикано — найти чистую: Quiet").count() == 1
     finally:
         page.unroute("**/api/repairs/unchecked")
@@ -9938,7 +9947,7 @@ def test_settings_list_tracks_where_the_night_check_did_not_hear_the_word(page):
         assert "Послушай: 1 трек" in line.inner_text()
         line.get_by_role("button", name="Показать").click()
         box = page.locator("#earList")
-        assert "«дурь» на 0:15: Курим дурь до утра" in box.inner_text()
+        assert "«дурь» на 0:15: Курим дурь до утра" in box.text_content()
         page.evaluate(
             "window.__queued = null; const realQueue = playQueue;"
             " playQueue = (tracks, at, mode, source, options) => { window.__queued = [tracks[0].path, options.startAt]; }; 0"
