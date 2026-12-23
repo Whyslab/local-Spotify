@@ -412,6 +412,15 @@ def test_a_deploy_cut_by_a_reboot_still_knows_where_to_return(live):
     assert not (snapshots / "deploy.begun").exists()
 
 
+def test_an_install_by_hand_settles_a_cut_deploy(live):
+    """Оборванную выкладку доставили руками: метка увела бы следующий откат назад на две."""
+    begun = live.repo / "adder" / "snapshots" / "deploy.begun"
+    begun.parent.mkdir(exist_ok=True)
+    begun.write_text(live.git("rev-parse", "main") + "\n")
+    assert live.run("install.sh", CURL_CODE="503")[0].returncode == 1 and begun.exists()
+    assert live.run("install.sh")[0].returncode == 0 and not begun.exists()
+
+
 def test_a_dropped_connection_does_not_stop_the_deploy_halfway(live):
     """Связь рвётся в самом перезапуске: сигнал скрипту и закрытый вывод."""
     (live.repo.parent / "stubs" / "curl").write_text(

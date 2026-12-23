@@ -39,6 +39,7 @@ _SKIP_TEXT = -0.12
 _SKIP_HEARD = -0.06
 _WORD_SECONDS = 0.28  # сколько в среднем занимает слово до первого расслышанного
 _LINE_SECONDS = 3.0  # строка до первой расслышанной, если соседей не сравнить
+_TIGHT = 0.4  # во столько раз быстрее обычного ещё можно петь нерасслышанное
 _STEP = 0.05  # строки не встают в один миг
 
 # (слово, начало, конец)
@@ -149,6 +150,12 @@ def fit(lines: list[str], heard: Heard, duration: float) -> tuple[list[dict], di
         len(lines) - 2 - last
     ) > duration - float(at[last] or 0):
         return [], quality
+    # И в середине: пропущенный в записи куплет втиснулся бы в паузу между
+    # соседями и пролетел по экрану за секунды.
+    for k, n in itertools.pairwise(known):
+        room = float(at[n] or 0) - float(at[k] or 0)
+        if n - k > 2 and room < _TIGHT * usual * (n - k):
+            return [], quality
     out = [0.0] * len(lines)
     for i in range(len(lines)):
         mine = at[i]
@@ -222,14 +229,23 @@ def due() -> list[dict]:
                 "added": row.get("added") or 0,
                 "stamp": stamp,
                 "tries": tries,
+                "failed": float(timing.get("failed") or 0),
             }
         )
     # Уже обрывавшиеся — последними: не занимать начало каждой ночи.
-    return sorted(jobs, key=lambda job: (job["tries"], -job["added"]))
+    return sorted(jobs, key=lambda job: (job["tries"], job["failed"], -job["added"]))
 
 
-def _unfinished(tries: int) -> dict:
-    return {"v": VERSION, "at": time.time(), "ok": False, "unfinished": True, "tries": tries}
+def _unfinished(tries: int, failed: float = 0.0) -> dict:
+    now = time.time()
+    return {
+        "v": VERSION,
+        "at": now,
+        "ok": False,
+        "unfinished": True,
+        "tries": tries,
+        "failed": failed,
+    }
 
 
 def begin(job: dict) -> bool:
@@ -239,9 +255,10 @@ def begin(job: dict) -> bool:
 
 
 def forgive(jobs: list[dict]) -> None:
-    """Сбоит не трек, а само прослушивание — попытки этим трекам не считать."""
+    """Сбоит не трек, а само прослушивание — попытки этим трекам не считать.
+    Но в очереди они теперь последние: три битых файла закрыли бы её навсегда."""
     for job in jobs:
-        _note(job, _unfinished(job["tries"]), [])
+        _note(job, _unfinished(job["tries"], time.time()), [])
 
 
 def _note(job: dict, timing: dict, synced: list[dict]) -> bool:

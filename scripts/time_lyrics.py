@@ -47,7 +47,7 @@ def run(budget_minutes: float, model: Any) -> tuple[int, int, int]:
     """(проверено, со временем, осталось)."""
     until = time.monotonic() + budget_minutes * 60 if budget_minutes else float("inf")
     jobs = lyrics_timing.due()
-    done = timed = 0
+    done = timed = row = 0
     failed: list[dict] = []
     for job in jobs:
         if time.monotonic() >= until:
@@ -64,12 +64,13 @@ def run(budget_minutes: float, model: Any) -> tuple[int, int, int]:
             except Exception as exc:  # noqa: BLE001 — один битый файл не останавливает ночь
                 logger.warning("%s: %s", job["path"], exc)
                 failed.append(job)
-                if len(failed) >= BROKEN:
-                    lyrics_timing.forgive(failed)
+                row += 1
+                if row >= BROKEN:
+                    lyrics_timing.forgive(failed[-row:])
                     logger.warning("%s сбоя подряд — дело не в треках, хватит на сегодня", BROKEN)
                     break
                 continue
-            failed.clear()
+            row = 0
         result = lyrics_timing.apply(job, heard)
         done += 1
         if result:
@@ -79,6 +80,9 @@ def run(budget_minutes: float, model: Any) -> tuple[int, int, int]:
                 f" слов {result['words']:.0%}  {job['path']}",
                 flush=True,
             )
+    if not done:
+        # Не вышло ни с одним: новых за ночь бывает и один-два, до BROKEN не дойти.
+        lyrics_timing.forgive(failed)
     return done, timed, len(jobs) - done
 
 

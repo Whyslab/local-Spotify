@@ -179,6 +179,10 @@ def test_verses_that_are_not_in_the_recording_are_not_guessed():
     # Конец в четыре строки: место до конца трека есть — и его нет.
     assert len(lyrics_timing.fit(many, heard[: 26 * 3], 400)[0]) == 30
     assert lyrics_timing.fit(many, heard[: 26 * 3], 10 + 25 * 4 + 5)[0] == []
+    # Куплет из середины не спет: соседи стоят вплотную.
+    middle = heard[: 10 * 3] + [(w, s - 40, e - 40) for w, s, e in heard[20 * 3 :]]
+    assert lyrics_timing.fit(many, middle, 400)[0] == []
+    assert len(lyrics_timing.fit(many, heard[: 10 * 3] + heard[20 * 3 :], 400)[0]) == 30
     # И четыре строки в начале, а поют с самого начала трека.
     early = [(w, s - 55, e - 55) for w, s, e in heard[4 * 3 + 9 * 3 :]]
     assert lyrics_timing.fit(many[9:], early, 400)[0] == []
@@ -312,7 +316,7 @@ def test_the_night_goes_on_after_a_broken_file_and_stops_in_time(cache, script, 
     assert [Path(j["path"]).name for j in lyrics_timing.due()] == ["a.m4a", "b.m4a"]
     lyrics_timing.apply(lyrics_timing.due()[0], sung(LINES))
     assert [j["path"] for j in lyrics_timing.due()] == ["B/Singles/b.m4a"]
-    assert script.run(30, None) == (0, 0, 1)
+    lyrics_timing.begin(lyrics_timing.due()[0])  # вторая попытка — и хватит
     assert lyrics_timing.due() == []
 
     cache.put()
@@ -339,3 +343,32 @@ def test_a_broken_ffmpeg_does_not_write_off_the_library(cache, script, monkeypat
     assert len(lyrics_timing.due()) == 7
     monkeypatch.setattr(script, "listen", lambda *a: sung(LINES))
     assert script.run(30, None) == (7, 7, 0)
+
+
+def test_a_batch_of_broken_files_does_not_close_the_queue(cache, script, monkeypatch):
+    for i in range(3):
+        row = {**cache.rows[0], "path": f"N/Singles/bad{i}.m4a", "added": 10 + i}
+        cache.rows.append(row)
+        lyrics._write(row["path"], cache.get())
+        file = config.LIBRARY / row["path"]
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+
+    def listen(_model, file, _language):
+        if "bad" in file:
+            raise RuntimeError("битый файл")
+        return sung(LINES)
+
+    monkeypatch.setattr(script, "listen", listen)
+    assert script.run(30, None) == (0, 0, 4)
+    assert script.run(30, None)[:2] == (1, 1)
+
+
+def test_one_new_track_survives_weeks_of_broken_ffmpeg(cache, script, monkeypatch):
+    def broken(*_a):
+        raise OSError("ffmpeg")
+
+    monkeypatch.setattr(script, "listen", broken)
+    for _night in range(5):
+        assert script.run(30, None) == (0, 0, 1)
+    assert len(lyrics_timing.due()) == 1
