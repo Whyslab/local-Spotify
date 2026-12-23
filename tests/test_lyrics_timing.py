@@ -2,11 +2,13 @@
 
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from adder import config, ear, library, lyrics, lyrics_timing
+from adder import censor, config, ear, library, lyrics, lyrics_timing
 
 PATH = "A/Singles/a.m4a"
 LINES = [
@@ -40,6 +42,10 @@ def without(heard, *numbers):
 @pytest.fixture()
 def cache(tmp_path, monkeypatch):
     monkeypatch.setattr(lyrics, "CACHE_DIR", tmp_path / "lyrics")
+    monkeypatch.setattr(config, "LIBRARY", tmp_path / "lib")
+    sound = tmp_path / "lib" / PATH
+    sound.parent.mkdir(parents=True)
+    sound.write_bytes(b"sound")
     rows = [{"path": PATH, "artist": "A", "title": "a", "duration": 60.0, "added": 1}]
     monkeypatch.setattr(library, "library_index", lambda: rows)
 
@@ -51,7 +57,11 @@ def cache(tmp_path, monkeypatch):
         return json.loads(lyrics._key(PATH).read_text(encoding="utf-8"))
 
     put()
-    return type("Cache", (), {"put": staticmethod(put), "get": staticmethod(get), "rows": rows})
+    return type(
+        "Cache",
+        (),
+        {"put": staticmethod(put), "get": staticmethod(get), "rows": rows, "sound": sound},
+    )
 
 
 def test_every_line_gets_the_time_its_first_word_was_heard():
@@ -135,20 +145,93 @@ def test_a_track_is_listened_to_once(cache):
     assert len(lyrics_timing.due()) == 1
 
 
-def test_an_interrupted_track_is_not_started_every_night(cache):
+def test_an_interrupted_track_is_started_once_more_not_every_night(cache):
     (job,) = lyrics_timing.due()
-    lyrics_timing.begin(job)
+    assert lyrics_timing.begin(job) is True
+    (again,) = lyrics_timing.due()
+    lyrics_timing.begin(again)
     assert lyrics_timing.due() == []
-    assert lyrics_timing.apply(job, sung(LINES))["ok"] is True
+    assert lyrics_timing.apply(again, sung(LINES))["ok"] is True
+
+
+def test_a_text_chosen_by_hand_is_not_touched(cache):
+    """Свои пометки и пустые строки пропали бы: страница рисует строки со временем."""
+    (job,) = lyrics_timing.due()
+    cache.put(chosen=True)
+    assert lyrics_timing.due() == []
+    assert lyrics_timing.apply(job, sung(LINES)) is None and cache.get()["synced"] == []
+
+
+def test_times_of_the_old_sound_are_not_written_to_the_new(cache):
+    (job,) = lyrics_timing.due()
+    cache.sound.write_bytes(b"another sound")
+    assert lyrics_timing.apply(job, sung(LINES)) is None and cache.get()["synced"] == []
+    assert len(lyrics_timing.due()) == 1
+    cache.sound.unlink()
+    assert lyrics_timing.due() == [] and lyrics_timing.begin(job) is False
+
+
+def test_verses_that_are_not_in_the_recording_are_not_guessed():
+    many = [f"слово{i} строка{i} конец{i}" for i in range(30)]
+    heard = sung(many)
+    assert lyrics_timing.fit(many, heard[: 20 * 3], 400)[0] == []  # десять подряд в конце
+    assert lyrics_timing.fit(many, heard[10 * 3 :], 400)[0] == []  # и в начале
+    # Конец в четыре строки: место до конца трека есть — и его нет.
+    assert len(lyrics_timing.fit(many, heard[: 26 * 3], 400)[0]) == 30
+    assert lyrics_timing.fit(many, heard[: 26 * 3], 10 + 25 * 4 + 5)[0] == []
+    # И четыре строки в начале, а поют с самого начала трека.
+    early = [(w, s - 55, e - 55) for w, s, e in heard[4 * 3 + 9 * 3 :]]
+    assert lyrics_timing.fit(many[9:], early, 400)[0] == []
+
+
+def test_guessed_lines_do_not_accuse_the_track(cache):
+    words = [*LINES]
+    words[3] = "Кокаин знает куда идти"
+    cache.put(plain="\n".join(words))
+    (job,) = lyrics_timing.due()
+    lyrics_timing.apply(job, sung(words))
+    assert ear.groups(ear.synced_for(PATH, 60.0))
+    drugs = censor.drug_hits
+    assert censor.word_in_lines(cache.get()["synced"], 22, 25, drugs)
+    cache.put(plain="\n".join(words))
+    lyrics_timing.apply(job, without(sung(words), 3))
+    got = ear.synced_for(PATH, 60.0)
+    assert [i for i, s in enumerate(got) if s.get("guess")] == [3]
+    assert ear.groups(got) == [] and censor.word_in_lines(got, 22, 25, drugs) is None
+
+
+def test_a_mark_that_did_not_reach_the_disk_is_reported(cache, monkeypatch):
+    (job,) = lyrics_timing.due()
+    monkeypatch.setattr(lyrics, "_write", lambda rel, result: result)  # полный диск
+    assert lyrics_timing.begin(job) is False
+    assert lyrics_timing.apply(job, sung(LINES)) is None
+
+
+def test_the_cache_is_locked_between_processes(cache):
+    code = (
+        "import fcntl,sys\n"
+        "try: fcntl.flock(open(sys.argv[1], 'w'), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "except OSError: print('занято')\n"
+        "else: print('свободно')\n"
+    )
+    file = str(lyrics.CACHE_DIR / ".lock")
+
+    def other():
+        run = subprocess.run([sys.executable, "-c", code, file], capture_output=True, text=True)
+        return run.stdout.strip()
+
+    with lyrics._store_lock:
+        assert other() == "занято"
+    assert other() == "свободно"
 
 
 def test_the_times_reach_the_player_and_the_ear_check(cache):
-    cache.put(matched={"id": 5, "duration": 71.0}, chosen=True)
+    cache.put(matched={"id": 5, "duration": 71.0})
     (job,) = lyrics_timing.due()
     assert lyrics_timing.apply(job, sung(LINES))["ok"] is True
     got = lyrics.for_track(PATH)
     assert [s["line"] for s in got["synced"]] == LINES
-    assert got["chosen"] is True and got["matched"]["id"] == 5
+    assert got["matched"]["id"] == 5
     # Каталожная запись была длиннее, но время строк — уже этого файла.
     assert len(ear.synced_for(PATH, 60.0)) == len(LINES)
     assert lyrics_timing.due() == []
@@ -158,6 +241,7 @@ def test_a_guessed_first_line_is_not_called_the_start_of_the_voice(cache):
     """Переход «как диджей» кладёт новый трек до начала голоса: догадка — не начало."""
     (job,) = lyrics_timing.due()
     lyrics_timing.apply(job, sung(LINES))
+    assert not any("guess" in s for s in cache.get()["synced"])
     assert lyrics.first_voice(PATH) == pytest.approx(10)
     cache.put()
     lyrics_timing.apply(job, without(sung(LINES), 0))
@@ -202,6 +286,9 @@ def test_the_night_goes_on_after_a_broken_file_and_stops_in_time(cache, script, 
     cache.rows += [other, long]
     for row in (other, long):
         lyrics._write(row["path"], cache.get())
+        file = config.LIBRARY / row["path"]
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"x")
     asked = []
 
     def listen(model, file, language):
@@ -216,11 +303,39 @@ def test_the_night_goes_on_after_a_broken_file_and_stops_in_time(cache, script, 
     monkeypatch.setattr(script, "listen", listen)
     clock = [0.0]
     monkeypatch.setattr(script.time, "monotonic", lambda: clock[0])
-    assert script.run(30, None) == (3, 1, 0)
+    assert script.run(30, None) == (2, 1, 1)
     assert asked == ["b.m4a", "a.m4a"]  # свежие первыми; часовой не слушаем
     assert len(cache.get()["synced"]) == len(LINES)
+
+    # Битый файл — ещё одна попытка, после нового, хоть тот и старше.
+    cache.put()
+    assert [Path(j["path"]).name for j in lyrics_timing.due()] == ["a.m4a", "b.m4a"]
+    lyrics_timing.apply(lyrics_timing.due()[0], sung(LINES))
+    assert [j["path"] for j in lyrics_timing.due()] == ["B/Singles/b.m4a"]
+    assert script.run(30, None) == (0, 0, 1)
+    assert lyrics_timing.due() == []
 
     cache.put()
     monkeypatch.setattr(script, "listen", lambda *a: clock.__setitem__(0, clock[0] + 9999) or [])
     lyrics._write(other["path"], {**cache.get()})
     assert script.run(30, None) == (1, 0, 1)
+
+
+def test_a_broken_ffmpeg_does_not_write_off_the_library(cache, script, monkeypatch):
+    for i in range(6):
+        row = {**cache.rows[0], "path": f"N/Singles/{i}.m4a", "added": 10 + i}
+        cache.rows.append(row)
+        lyrics._write(row["path"], cache.get())
+        file = config.LIBRARY / row["path"]
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+
+    def broken(*_a):
+        raise OSError("ffmpeg")
+
+    monkeypatch.setattr(script, "listen", broken)
+    for _night in range(4):
+        assert script.run(30, None) == (0, 0, 7)
+    assert len(lyrics_timing.due()) == 7
+    monkeypatch.setattr(script, "listen", lambda *a: sung(LINES))
+    assert script.run(30, None) == (7, 7, 0)

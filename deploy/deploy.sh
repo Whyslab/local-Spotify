@@ -19,6 +19,9 @@ BRANCH="${1:-work}"
 STATE="$REPO/adder/snapshots"   # не в git
 LOG="$STATE/deploy.log"
 RESTARTED="$STATE/deploy.restarted"
+BEGUN="$STATE/deploy.begun"     # что было до неоконченной выкладки
+UNITS="$STATE/units"            # юниты, какими были до выкладки
+SYSTEMD="$HOME/.config/systemd/user"
 
 # Всё тело — в функции: перемотка меняет и этот файл, а bash читает его по ходу.
 main() {
@@ -50,30 +53,70 @@ main() {
   trap "{ kill -KILL $alive || :; wait $alive || :; wait $! || :; } 2> /dev/null" EXIT
   exec >> "$LOG" 2>&1
 
+  # Прошлую выкладку оборвала перезагрузка: код уже новый, но никто не
+  # проверил, встал ли он. Возвращать надо то, что было до неё.
+  local before
+  before="$(cat "$BEGUN" 2> /dev/null || :)"
+  if [[ -n "$before" && "$before" != "$OLD" ]] \
+    && git merge-base --is-ancestor "$before" "$OLD" 2> /dev/null; then
+    OLD="$before"
+  else
+    before=""
+    keep_units
+    printf '%s\n' "$OLD" > "$BEGUN"
+  fi
+
   git merge -q --ff-only "$NEW"
   echo "Выкладываю $(git log -1 --format='%h %s')"
   if install; then
+    rm -f "$BEGUN"
     echo "OK: выложено $(git rev-parse --short HEAD)"
     return 0
   fi
 
   if [[ "$OLD" == "$NEW" ]]; then
+    rm -f "$BEGUN"
     echo "ERROR: установка не прошла, а код тот же, что и был, — возвращать нечего." >&2
     exit 1
   fi
-  echo "Новая версия не встала — возвращаю ${OLD:0:7}" >&2
+  # Сначала вернуть, потом писать: на полном диске echo сам бы всё оборвал.
   git reset -q --keep "$OLD"
-  if [[ ! -e "$RESTARTED" ]]; then
+  rm -f "$BEGUN"
+  echo "Новая версия не встала — возвращаю ${OLD:0:7}" >&2 || :
+  if [[ ! -e "$RESTARTED" && -z "$before" ]]; then
     # До перезапуска не дошло: служба всё это время работала на прежнем коде.
+    # Но юниты install.sh уже мог записать новые — вернуть и их.
+    restore_units
     echo "ERROR: ${NEW:0:7} не выложена (причина выше); прежняя ${OLD:0:7} работает, её не трогали." >&2
   elif install; then
     echo "ERROR: ${NEW:0:7} не выложена; работает прежняя ${OLD:0:7}." >&2
   else
     echo "ERROR: ${NEW:0:7} не поднялась, и прежняя ${OLD:0:7} тоже — нужна починка руками." >&2
-    echo "Если прежней мешает новая база: systemctl --user stop music-adder, затем первую" >&2
-    echo "копию этой выкладки из $STATE/deploy скопировать на место $REPO/adder/adder.db" >&2
+    echo "Если прежней мешает новая база:" >&2
+    echo "  1. systemctl --user stop music-adder music-analysis music-shelves music-ear music-db-snapshot" >&2
+    echo "  2. убрать в сторону adder.db, adder.db-wal и adder.db-shm из $REPO/adder" >&2
+    echo "     (с оставшимся -wal база снова станет новой)" >&2
+    echo "  3. первую копию этой выкладки из $STATE/deploy положить как $REPO/adder/adder.db" >&2
+    echo "  4. systemctl --user start music-adder" >&2
   fi
   exit 1
+}
+
+keep_units() {
+  rm -rf "$UNITS"
+  mkdir -p "$UNITS"
+  local unit
+  for unit in "$SYSTEMD"/music-*.service "$SYSTEMD"/music-*.timer; do
+    [[ ! -f "$unit" ]] || cp -p "$unit" "$UNITS/"
+  done
+}
+
+restore_units() {
+  local unit
+  for unit in "$UNITS"/*; do
+    [[ ! -f "$unit" ]] || cp -p "$unit" "$SYSTEMD/" || :
+  done
+  systemctl --user daemon-reload || :
 }
 
 install() {

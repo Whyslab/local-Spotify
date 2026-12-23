@@ -271,7 +271,7 @@ def word_in_lines(synced: list[dict], start: float, end: float, find) -> str | N
     following = synced[1:] + [{"at": synced[-1]["at"] + LAST_LINE_SECONDS}] if synced else []
     a, b = start - LINE_SLACK, end + LINE_SLACK
     for line, nxt in zip(synced, following, strict=True):
-        words = find(line.get("line") or "")
+        words = [] if line.get("guess") else find(line.get("line") or "")
         if words and line["at"] < b and nxt["at"] > a:
             return words[0]
     return None

@@ -330,6 +330,7 @@ def test_deploy_moves_to_the_new_code_and_restarts_once(live):
     assert (live.repo / "new.txt").exists()
     assert live.git("rev-parse", "main") == live.git("rev-parse", "work")
     assert calls.count("systemctl --user restart music-adder") == 1
+    assert not (live.repo / "adder" / "snapshots" / "deploy.begun").exists()
 
 
 def test_deploy_puts_the_old_code_back_when_the_new_one_does_not_answer(live):
@@ -374,6 +375,41 @@ def test_deploy_that_stops_before_the_restart_leaves_the_service_alone(live):
     proc, calls = live.run("deploy.sh")
     assert proc.returncode == 1 and "её не трогали" in proc.stdout
     assert live.git("rev-parse", "HEAD") == old and not [c for c in calls if "restart" in c]
+
+
+def test_units_written_before_the_failure_are_put_back(live):
+    """install.sh записал новые юниты и упал до перезапуска: со старым кодом
+    ночью пошли бы новые (рецензия 23.12)."""
+    units = live.run.home / ".config" / "systemd" / "user"
+    assert live.run("install.sh")[0].returncode == 0
+    before = (units / "music-analysis.service").read_text()
+    live.git("checkout", "-q", "work")
+    with open(live.repo / "deploy" / "music-analysis.service.template", "a") as unit:
+        unit.write("# новый юнит\n")
+    live.git("commit", "-qam", "юнит")
+    live.git("checkout", "-q", "main")
+    (live.repo.parent / "stubs" / "systemctl").write_text(
+        STUB + '[[ " $* " != *" enable music-adder "* ]]\n'
+    )
+    proc, _ = live.run("deploy.sh")
+    assert proc.returncode == 1 and "её не трогали" in proc.stdout
+    assert (units / "music-analysis.service").read_text() == before
+
+
+def test_a_deploy_cut_by_a_reboot_still_knows_where_to_return(live):
+    """Перемотали и пропало питание: код уже новый, а встал ли он — неизвестно."""
+    old = live.git("rev-parse", "main")
+    snapshots = live.repo / "adder" / "snapshots"
+    snapshots.mkdir(exist_ok=True)
+    (snapshots / "deploy.begun").write_text(old + "\n")
+    live.git("merge", "-q", "--ff-only", "work")
+    (live.repo.parent / "stubs" / "curl").write_text(
+        STUB + f'[[ -e "{live.repo}/new.txt" ]] && printf 503 || printf 200\n'
+    )
+    proc, _ = live.run("deploy.sh")
+    assert proc.returncode == 1 and f"работает прежняя {old[:7]}" in proc.stdout
+    assert live.git("rev-parse", "HEAD") == old
+    assert not (snapshots / "deploy.begun").exists()
 
 
 def test_a_dropped_connection_does_not_stop_the_deploy_halfway(live):

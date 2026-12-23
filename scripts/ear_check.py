@@ -119,7 +119,7 @@ class Ear:
             spans: list[tuple[int, int, str, int]] = []
             for k in group:
                 line = synced[k]["line"]
-                suspects = set(ear.suspect_words(line))
+                suspects = set(ear.suspects_in(synced[k]))
                 for word in re.findall(r"\S+", line):
                     encoded = self.tok.encode(" " + word)
                     # Строка начинается за краем окна — её слово не прозвучит в куске.

@@ -13,6 +13,7 @@
 """
 
 import bisect
+import fcntl
 import hashlib
 import json
 import logging
@@ -20,6 +21,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from typing import IO
 
 import requests
 
@@ -394,7 +396,32 @@ def _result(data: dict, row: dict, source: str) -> dict:
     return result
 
 
-_store_lock = threading.Lock()
+class _StoreLock:
+    """Кэш текстов пишут два процесса: служба и ночное прослушивание
+    (scripts/time_lyrics.py). Замок в памяти второго не видит, поэтому ещё
+    замок на файле; не открылся (папка только для чтения) — хватит первого."""
+
+    def __init__(self) -> None:
+        self._threads = threading.Lock()
+        self._file: IO[str] | None = None
+
+    def __enter__(self) -> None:
+        self._threads.acquire()
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            self._file = open(CACHE_DIR / ".lock", "w")  # noqa: SIM115 -- закрывает __exit__
+            fcntl.flock(self._file, fcntl.LOCK_EX)
+        except OSError as exc:
+            logger.warning("lyrics: кэш без замка между процессами: %s", exc)
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        self._threads.release()
+
+
+_store_lock = _StoreLock()
 
 
 def _store(rel_path: str, result: dict) -> dict:
@@ -452,13 +479,14 @@ def forget(rel_path: str) -> None:
     (и его разметка по времени) может не подойти — спросить заново. Выбранное
     руками остаётся."""
     path = _key(rel_path)
-    try:
-        cached = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        cached = {}
-    if cached.get("chosen"):
-        return
-    path.unlink(missing_ok=True)
+    with _store_lock:
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cached = {}
+        if cached.get("chosen"):
+            return
+        path.unlink(missing_ok=True)
     _mark_search_dirty(rel_path)
 
 

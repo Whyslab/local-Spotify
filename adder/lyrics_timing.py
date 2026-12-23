@@ -5,6 +5,7 @@
 услышанное накладывается на настоящий текст: берётся только время, слова
 остаются из текста. Не расслышанные строки между расслышанными получают время
 по длине. Расслышано мало — текст остаётся как был, без времени.
+Текст, выбранный руками, не трогаем вовсе.
 
 Пороги подобраны 21.12 на 21 треке с известным временем (поэтому в жизни будет
 хуже): прошли 11, у них типичная ошибка строки 0,1–0,8 с, дальше 3 с — не
@@ -21,15 +22,17 @@ import re
 import statistics
 import time
 
-from . import library, lyrics
+from . import config, ear, library, lyrics
 
 LINES_MIN = 0.65  # доля строк, где расслышана хотя бы треть слов
 WORDS_MIN = 0.5  # доля расслышанных слов
 GAP_MAX = 12  # строк подряд без времени
+EDGE_MAX = 4  # то же в начале и в конце: там догадке не на что опереться
 LINE_HEARD = 0.34
 FEWEST_LINES = 6
 # Правила сменились — отказанные по старым переслушать.
 VERSION = 1
+TRIES = 2  # столько раз прослушивание может оборваться, прежде чем трек бросить
 
 _FUZZY = 0.65  # похожесть, с которой слова считаются одним («чё» и «чо»)
 _SKIP_TEXT = -0.12
@@ -128,6 +131,8 @@ def fit(lines: list[str], heard: Heard, duration: float) -> tuple[list[dict], di
         or quality["lines"] < LINES_MIN
         or quality["words"] < WORDS_MIN
         or gap > GAP_MAX
+        or known[0] > EDGE_MAX
+        or len(lines) - 1 - known[-1] > EDGE_MAX
     ):
         return [], quality
     # Сколько обычно длится строка в этой песне — для краёв, где соседа нет.
@@ -137,6 +142,13 @@ def fit(lines: list[str], heard: Heard, duration: float) -> tuple[list[dict], di
         if float(at[b] or 0) > float(at[a] or 0)
     ]
     usual = statistics.median(steps) if steps else _LINE_SECONDS
+    # Нерасслышанному концу не хватает места до конца трека — его здесь и нет
+    # (другая версия песни); с началом так же. Строка запаса — на неровный счёт.
+    first, last = known[0], known[-1]
+    if usual * (first - 1) > float(at[first] or 0) or usual * (
+        len(lines) - 2 - last
+    ) > duration - float(at[last] or 0):
+        return [], quality
     out = [0.0] * len(lines)
     for i in range(len(lines)):
         mine = at[i]
@@ -162,7 +174,13 @@ def fit(lines: list[str], heard: Heard, duration: float) -> tuple[list[dict], di
     for i in range(len(out) - 1, -1, -1):
         out[i] = high = max(min(out[i], high), 0.0)
         high -= _STEP
-    return [{"at": round(t, 2), "line": line} for t, line in zip(out, lines, strict=True)], quality
+    synced: list[dict] = [
+        {"at": round(t, 2), "line": line} for t, line in zip(out, lines, strict=True)
+    ]
+    for i, when_ in enumerate(at):
+        if when_ is None:
+            synced[i]["guess"] = True  # проверке на слух и сверке клипов не опора
+    return synced, quality
 
 
 def _cached(rel: str) -> dict | None:
@@ -180,11 +198,21 @@ def due() -> list[dict]:
         cached = _cached(row["path"])
         if not cached or not cached.get("found") or cached.get("synced"):
             continue
-        plain = str(cached.get("plain") or "")
-        if (cached.get("timing") or {}).get("v") == VERSION or not row.get("duration"):
+        if cached.get("chosen") or not row.get("duration"):
             continue
+        plain = str(cached.get("plain") or "")
+        timing = cached.get("timing") or {}
+        tries = 0
+        if timing.get("v") == VERSION:
+            tries = int(timing.get("tries") or 0)
+            if not timing.get("unfinished") or tries >= TRIES:
+                continue
         if len(text_lines(plain)) < FEWEST_LINES:
             continue
+        try:
+            stamp = ear.stamp(config.LIBRARY / row["path"])
+        except OSError:
+            continue  # файла нет — и слушать нечего
         jobs.append(
             {
                 "path": row["path"],
@@ -192,14 +220,28 @@ def due() -> list[dict]:
                 "language": language(plain),
                 "duration": float(row["duration"]),
                 "added": row.get("added") or 0,
+                "stamp": stamp,
+                "tries": tries,
             }
         )
-    return sorted(jobs, key=lambda job: -job["added"])
+    # Уже обрывавшиеся — последними: не занимать начало каждой ночи.
+    return sorted(jobs, key=lambda job: (job["tries"], -job["added"]))
 
 
-def begin(job: dict) -> None:
-    """Отметить «слушаем»: не дослушали — второй раз не начинать."""
-    _note(job, {"v": VERSION, "at": time.time(), "ok": False, "unfinished": True}, [])
+def _unfinished(tries: int) -> dict:
+    return {"v": VERSION, "at": time.time(), "ok": False, "unfinished": True, "tries": tries}
+
+
+def begin(job: dict) -> bool:
+    """Отметить «слушаем»: обрыв (память, перезагрузка) считается попыткой.
+    False — отметка не легла: слушать незачем, результат тоже не ляжет."""
+    return _note(job, _unfinished(job["tries"] + 1), [])
+
+
+def forgive(jobs: list[dict]) -> None:
+    """Сбоит не трек, а само прослушивание — попытки этим трекам не считать."""
+    for job in jobs:
+        _note(job, _unfinished(job["tries"]), [])
 
 
 def _note(job: dict, timing: dict, synced: list[dict]) -> bool:
@@ -207,13 +249,19 @@ def _note(job: dict, timing: dict, synced: list[dict]) -> bool:
         cached = _cached(job["path"])
         if not cached or cached.get("synced") or cached.get("plain") != job["plain"]:
             return False
+        try:
+            if cached.get("chosen") or ear.stamp(config.LIBRARY / job["path"]) != job["stamp"]:
+                return False  # звук заменили, пока слушали: время строк — прежнего
+        except OSError:
+            return False
         cached["timing"] = timing
         if synced:
             cached["synced"] = synced
             # Время — этого файла, а не записи из каталога (ear.synced_for сверяет).
             cached["matched"] = {**(cached.get("matched") or {}), "duration": job["duration"]}
         lyrics._write(job["path"], cached)
-    return True
+        # _write о полном диске только предупреждает.
+        return _cached(job["path"]) == cached
 
 
 def apply(job: dict, heard: Heard) -> dict | None:

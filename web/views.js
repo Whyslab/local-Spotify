@@ -1412,12 +1412,12 @@ function showServiceDuplicates(n) {
 
 /* Настройки открыли раньше главной — числа ещё нет. */
 async function loadServiceDuplicates() {
-    if (homeCache) { serviceLoaded("loadServiceDuplicates"); showServiceDuplicates(homeCache.duplicates); return; }
+    if (homeCache) { showServiceDuplicates(homeCache.duplicates); serviceLoaded("loadServiceDuplicates"); return; }
     try {
         const r = await fetch("/api/duplicates/library", { headers: headers() });
         if (!r.ok) { serviceLoadFailed("loadServiceDuplicates"); return; }
-        serviceLoaded("loadServiceDuplicates");
         showServiceDuplicates((await r.json()).length);
+        serviceLoaded("loadServiceDuplicates");
     } catch (e) { serviceLoadFailed("loadServiceDuplicates"); /* без сети — строки просто нет */ }
 }
 

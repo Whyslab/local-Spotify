@@ -285,7 +285,6 @@ async function loadUncensored() {
     try {
         const r = await fetch("/api/uncensored", { headers: headers(), cache: "no-store" });
         if (!r.ok) { serviceLoadFailed("loadUncensored"); return; }
-        serviceLoaded("loadUncensored");
         const data = await r.json();
         uncensoredItems = data.items;
         uncensoredAll = data.all || { running: false };
@@ -293,6 +292,7 @@ async function loadUncensored() {
     } catch (e) { serviceLoadFailed("loadUncensored"); return; /* без сети — что было, то и показано */ }
     uncensoredAt = Math.min(uncensoredAt, Math.max(uncensoredItems.length - 1, 0));
     drawUncensored();
+    serviceLoaded("loadUncensored");
 }
 
 function toggleUncensored() {
@@ -496,10 +496,10 @@ async function loadSoundChecks() {
     try {
         const r = await fetch("/api/sound", { headers: headers(), cache: "no-store" });
         if (!r.ok) { serviceLoadFailed("loadSoundChecks"); return; }
-        serviceLoaded("loadSoundChecks");
         soundChecks = await r.json();
     } catch (e) { serviceLoadFailed("loadSoundChecks"); return; /* без сети — что было, то и показано */ }
     drawSoundChecks();
+    serviceLoaded("loadSoundChecks");
 }
 
 function toggleSoundChecks() {
@@ -800,10 +800,10 @@ async function loadEar() {
     try {
         const r = await fetch("/api/ear", { headers: headers(), cache: "no-store" });
         if (!r.ok) { serviceLoadFailed("loadEar"); return; }
-        serviceLoaded("loadEar");
         earItems = (await r.json()).items;
     } catch (e) { serviceLoadFailed("loadEar"); return; }
     drawEar();
+    serviceLoaded("loadEar");
 }
 
 function toggleEar() {

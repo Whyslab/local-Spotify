@@ -76,6 +76,12 @@ def suspect_words(line: str) -> list[str]:
     return [w for w in re.findall(r"\S+", line) if drug_hits(clean_word(w))]
 
 
+def suspects_in(item: dict) -> list[str]:
+    """То же для строки из кэша. Время, угаданное между соседями
+    (lyrics_timing), — не опора: слова там может не быть и без заглушки."""
+    return [] if item.get("guess") else suspect_words(item["line"])
+
+
 def line_end(synced: list[dict], k: int) -> float:
     return float(synced[k + 1]["at"]) if k + 1 < len(synced) else float(synced[k]["at"]) + LAST_LINE
 
@@ -95,7 +101,7 @@ def groups(synced: list[dict]) -> list[list[int]]:
             j += 1
         group = list(range(i, j + 1))
         i = j + 1
-        if any(suspect_words(synced[k]["line"]) for k in group):
+        if any(suspects_in(synced[k]) for k in group):
             out.append(group)
     return out
 

@@ -27,6 +27,9 @@ from adder import config, lyrics_timing  # noqa: E402
 
 logger = logging.getLogger("time_lyrics")
 
+# Столько сбоев подряд — сломано прослушивание (ffmpeg, модель, диск), а не треки.
+BROKEN = 3
+
 
 def listen(model: Any, file: str, language: str) -> lyrics_timing.Heard:
     segments, _info = model.transcribe(
@@ -45,12 +48,14 @@ def run(budget_minutes: float, model: Any) -> tuple[int, int, int]:
     until = time.monotonic() + budget_minutes * 60 if budget_minutes else float("inf")
     jobs = lyrics_timing.due()
     done = timed = 0
+    failed: list[dict] = []
     for job in jobs:
         if time.monotonic() >= until:
             break
         # Сначала отметка: убитый по памяти процесс ничего не запишет, и тот же
         # трек вставал бы первым каждую ночь.
-        lyrics_timing.begin(job)
+        if not lyrics_timing.begin(job):
+            continue
         # Длиннее decode() обрезает — у конца времени не было бы.
         heard: lyrics_timing.Heard = []
         if job["duration"] <= ear_check.MAX_SECONDS:
@@ -58,6 +63,13 @@ def run(budget_minutes: float, model: Any) -> tuple[int, int, int]:
                 heard = listen(model, str(config.LIBRARY / job["path"]), job["language"])
             except Exception as exc:  # noqa: BLE001 — один битый файл не останавливает ночь
                 logger.warning("%s: %s", job["path"], exc)
+                failed.append(job)
+                if len(failed) >= BROKEN:
+                    lyrics_timing.forgive(failed)
+                    logger.warning("%s сбоя подряд — дело не в треках, хватит на сегодня", BROKEN)
+                    break
+                continue
+            failed.clear()
         result = lyrics_timing.apply(job, heard)
         done += 1
         if result:
