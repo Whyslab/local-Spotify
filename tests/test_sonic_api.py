@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import analysis, config, db, library, runtime, sonic, stats
+from adder import analysis, api_home, api_shuffle, config, db, library, runtime, sonic, stats  # noqa: E402
 
 DIM = 8
 
@@ -174,12 +174,11 @@ def test_blind_compares_new_and_old_and_counts_only_that(client):
 
 def test_home_moods_come_from_sound(client):
     # Сама полка «Под настроение»: остальная главная ходит в Deezer.
-    from adder import app as app_module
 
-    keys = {m["key"] for m in app_module._mood_shelves([])}
+    keys = {m["key"] for m in api_home._mood_shelves([])}
     assert not keys & {"sad", "happy", "hard"}  # без звучания — как раньше
     _store_sound()
-    moods = app_module._mood_shelves([])
+    moods = api_home._mood_shelves([])
     assert {m["key"] for m in moods} & {"sad", "happy", "hard"}
     for m in moods:
         paths = [t["path"] for t in m["tracks"]]
@@ -326,12 +325,11 @@ def test_queue_keeps_its_length_when_outside_only_fits_at_block_joints(client, m
 
 
 def test_top_up_never_leaves_the_playlist_and_keeps_the_label(client, monkeypatch):
-    from adder import app as app_module
     from adder import outside
 
     _store_sound()
     client.put("/api/settings", json={"outside_mix": "on"})
-    tracks = app_module._shuffle_tracks()
+    tracks = api_shuffle._shuffle_tracks()
     core = {t.path for t in tracks[:12]}
     found = [
         {"key": f"k{i}", "artist": f"Чужой{i}", "title": f"Песня{i}", "seed": "x"}
@@ -339,11 +337,11 @@ def test_top_up_never_leaves_the_playlist_and_keeps_the_label(client, monkeypatc
     ]
     monkeypatch.setattr(outside, "candidates", lambda *a, **k: list(found))
     monkeypatch.setattr(outside, "remember", lambda items: None)
-    app_module._ENGINE_USED.set(())  # тест зовёт напрямую, не из запроса
-    queue, payload = app_module._smart_queue(tracks, 30, core)
+    api_shuffle._ENGINE_USED.set(())  # тест зовёт напрямую, не из запроса
+    queue, payload = api_shuffle._smart_queue(tracks, 30, core)
     own = [e["path"] for e in payload if not e.get("external")]
     assert set(own) <= core
-    assert app_module._engine_used() == "sonic"
+    assert api_shuffle._engine_used() == "sonic"
 
 
 def test_turning_star_playlists_off_removes_them_and_keeps_own(client):
@@ -367,24 +365,23 @@ def test_a_deleted_star_playlist_is_remembered(client):
 
 def test_home_moods_are_computed_once_until_the_library_changes(client, monkeypatch):
     """«Под настроение» были 0,5 с при каждом открытии главной — теперь кэш."""
-    from adder import app as app_module
 
     calls = []
-    real = app_module._compute_mood_shelves
+    real = api_home._compute_mood_shelves
     monkeypatch.setattr(
-        app_module, "_compute_mood_shelves", lambda features: calls.append(1) or real(features)
+        api_home, "_compute_mood_shelves", lambda features: calls.append(1) or real(features)
     )
-    app_module._mood_shelves([])
-    app_module._mood_shelves([])
+    api_home._mood_shelves([])
+    api_home._mood_shelves([])
     assert len(calls) == 1
     library.invalidate_library_index()
-    app_module._mood_shelves([])
+    api_home._mood_shelves([])
     assert len(calls) == 2
     _store_sound()  # посчиталось звучание — полки другие
-    app_module._mood_shelves([])
+    api_home._mood_shelves([])
     assert len(calls) == 3
     client.put("/api/settings", json={"smart_engine": "classic"})
-    app_module._mood_shelves([])
+    api_home._mood_shelves([])
     assert len(calls) == 4
 
 
@@ -558,9 +555,9 @@ def test_home_moods_follow_the_rebuilt_space(client, monkeypatch):
         seen.append(SOUND[-1][0] in space)
         return []
 
-    monkeypatch.setattr(app_module, "_compute_mood_shelves", compute)
-    app_module._mood_shelves([])
-    app_module._mood_shelves([])
+    monkeypatch.setattr(api_home, "_compute_mood_shelves", compute)
+    api_home._mood_shelves([])
+    api_home._mood_shelves([])
     assert seen == [False]
     real, go = sonic._build_from_db, threading.Event()
 
@@ -570,9 +567,9 @@ def test_home_moods_follow_the_rebuilt_space(client, monkeypatch):
 
     monkeypatch.setattr(sonic, "_build_from_db", slow)
     _measure(*SOUND[-1], "2099-01-01 00:00:00")
-    app_module._mood_shelves([])  # новое ещё считается — прежние
+    api_home._mood_shelves([])  # новое ещё считается — прежние
     go.set()
     _settled()
-    app_module._mood_shelves([])
-    app_module._mood_shelves([])
+    api_home._mood_shelves([])
+    api_home._mood_shelves([])
     assert seen[-1] is True and seen.count(True) == 1

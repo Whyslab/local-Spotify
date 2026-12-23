@@ -3,7 +3,15 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, db, library, playlists, runtime
+from adder import (
+    api_stats,  # noqa: E402
+    config,
+    covers,
+    db,
+    library,
+    playlists,
+    runtime,
+)
 
 
 @pytest.fixture()
@@ -145,7 +153,7 @@ def test_a_play_sent_twice_is_recorded_once(client, monkeypatch):
     from adder import app as app_module
     from adder import listenbrainz
 
-    app_module._PLAYS_WINDOW.clear()
+    api_stats._PLAYS_WINDOW.clear()
     monkeypatch.setattr(app_module.config, "LISTENBRAINZ_TOKEN", "lb-token")
     monkeypatch.setattr(
         library, "library_index", lambda: [{"path": "A.m4a", "artist": "A", "title": "B"}]
@@ -174,10 +182,9 @@ def test_a_play_sent_twice_is_recorded_once(client, monkeypatch):
 
 def test_play_journal_is_rate_limited(client, monkeypatch):
     """The endpoint is open on the LAN and a played track cannot arrive 60x a minute."""
-    from adder import app as app_module
 
-    monkeypatch.setattr(app_module, "PLAYS_PER_MINUTE", 2)
-    app_module._PLAYS_WINDOW.clear()
+    monkeypatch.setattr(api_stats, "PLAYS_PER_MINUTE", 2)
+    api_stats._PLAYS_WINDOW.clear()
 
     body = {"path": "A.m4a", "played_seconds": 1.0}
     assert client.post("/api/plays", json=body).status_code == 200

@@ -9,7 +9,15 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, discography, outside, runtime, similar
+from adder import (
+    api_import,  # noqa: E402
+    config,
+    db,
+    discography,
+    outside,
+    runtime,
+    similar,
+)
 
 
 @pytest.fixture
@@ -302,7 +310,6 @@ def _entry(vid, title, channel, duration):
 
 
 def test_the_studio_recording_is_queued_with_its_album(client, monkeypatch):
-    from adder import app as app_module
 
     monkeypatch.setattr(
         outside,
@@ -315,26 +322,25 @@ def test_the_studio_recording_is_queued_with_its_album(client, monkeypatch):
     item = _track("Песня", 100)
     item["album"] = "555"
 
-    assert app_module._queue_artist_track(item) == "queued"
+    assert api_import._queue_artist_track(item) == "queued"
     task = db.db_query("SELECT url, album_hint FROM tasks ORDER BY id DESC LIMIT 1")[0]
     assert task["url"].endswith("good1")
     assert task["album_hint"] == "555"
     # Второй раз та же запись уже в работе — не дубль.
-    assert app_module._queue_artist_track(item) == "had"
+    assert api_import._queue_artist_track(item) == "had"
 
 
 def test_no_same_recording_is_missed_and_a_failed_search_waits(client, monkeypatch):
-    from adder import app as app_module
 
     monkeypatch.setattr(outside, "_search", lambda q: [_entry("x", "Песня", "Кто-то", 300)])
-    assert app_module._queue_artist_track(_track("Песня", 100)) == "missed"
+    assert api_import._queue_artist_track(_track("Песня", 100)) == "missed"
 
     def broken(q):
         raise RuntimeError("HTTP Error 429: Too Many Requests")
 
     monkeypatch.setattr(outside, "_search", broken)
     with pytest.raises(discography.TryLater):
-        app_module._queue_artist_track(_track("Песня", 100))
+        api_import._queue_artist_track(_track("Песня", 100))
     # После 429 тормозят все вызовы yt-dlp, как очередь загрузок.
     assert runtime.youtube_pause_left() > 0
 

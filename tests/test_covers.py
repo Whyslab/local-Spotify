@@ -13,7 +13,14 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from adder import config, covers, library, playlists, runtime
+from adder import (
+    api_library,  # noqa: E402
+    config,
+    covers,
+    library,
+    playlists,
+    runtime,
+)
 
 PNG = (
     b"\x89PNG\r\n\x1a\n"
@@ -463,14 +470,13 @@ def test_the_batch_leaves_ffmpeg_to_single_requests(client, monkeypatch):
 
 
 def test_the_batch_is_guarded(client):
-    from adder import app as app_module
 
     one, _two, _bare = _library_tracks()
     fresh = TestClient(client.app)
     assert fresh.post("/api/covers", json={"items": []}).status_code == 401
     for bad in (
         {"items": [{"path": one, "size": 0}]},
-        {"items": [{"path": one, "size": 96}] * (app_module.COVERS_MAX + 1)},
+        {"items": [{"path": one, "size": 96}] * (api_library.COVERS_MAX + 1)},
     ):
         assert client.post("/api/covers", json=bad).status_code == 422
 

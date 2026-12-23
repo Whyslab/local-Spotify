@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, outside, playlist_similar, sonic
+from adder import config, library, outside, playlist_similar, radio, sonic
 
 
 def row(path, artist, title=None):
@@ -124,13 +124,12 @@ def client(monkeypatch):
 
 
 def test_the_endpoint_answers_for_a_playlist_and_404_for_none(client, monkeypatch):
-    from adder import app as app_module
 
     assert client.get("/api/playlists/Нет такой/similar").status_code == 404
     client.post("/api/playlists", json={"name": "Проба"})
-    monkeypatch.setattr(app_module.library, "library_index", lambda: ROWS)
-    monkeypatch.setattr(app_module.sonic, "load_space", lambda rows: SPACE)
-    monkeypatch.setattr(app_module.radio, "recently_skipped", lambda: set())
+    monkeypatch.setattr(library, "library_index", lambda: ROWS)
+    monkeypatch.setattr(sonic, "load_space", lambda rows: SPACE)
+    monkeypatch.setattr(radio, "recently_skipped", lambda: set())
     from adder import playlists
 
     monkeypatch.setattr(
@@ -142,7 +141,7 @@ def test_the_endpoint_answers_for_a_playlist_and_404_for_none(client, monkeypatc
     )
     data = client.get("/api/playlists/Проба/similar").json()
     assert data["by"] == "sound" and data["tracks"][-1]["path"] == "far"
-    monkeypatch.setattr(app_module.playlist_similar, "from_outside", lambda m, r: 1 / 0)
+    monkeypatch.setattr(playlist_similar, "from_outside", lambda m, r: 1 / 0)
     assert client.get("/api/playlists/Проба/similar", params={"part": "new"}).json() == {
         "tracks": []
     }

@@ -7,7 +7,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, deck, library
+from adder import api_shuffle, api_stats, config, db, deck, library  # noqa: E402
 
 
 def _rows(artists: int = 12, per: int = 10, collabs: int = 6) -> list[dict]:
@@ -124,8 +124,8 @@ def client(monkeypatch):
     from adder import app as app_module
 
     # Здесь целые круги колоды за секунду — предел «60 в минуту» не про это.
-    monkeypatch.setattr(app_module, "PLAYS_PER_MINUTE", 10**6)
-    app_module._PLAYS_WINDOW.clear()
+    monkeypatch.setattr(api_stats, "PLAYS_PER_MINUTE", 10**6)
+    api_stats._PLAYS_WINDOW.clear()
     with TestClient(app_module.app) as test_client:
         test_client.headers.update({"Authorization": "Bearer test-secret"})
         test_client.rows = rows  # type: ignore[attr-defined]
@@ -760,15 +760,14 @@ def test_a_broken_mix_leaves_the_deck_alone():
 
 
 def test_the_library_mix_setting_and_where_it_applies(client):
-    from adder import app as app_module
 
     assert client.get("/api/settings").json()["library_mix"] is True
     weight = lambda p: 1.0  # noqa: E731
-    assert app_module._library_mix(deck.LIBRARY_KEY, MEMBERS, META, weight) is None
-    assert app_module._library_mix(PL, MEMBERS, META, weight) is not None
+    assert api_shuffle._library_mix(deck.LIBRARY_KEY, MEMBERS, META, weight) is None
+    assert api_shuffle._library_mix(PL, MEMBERS, META, weight) is not None
     r = client.put("/api/settings", json={"library_mix": False})
     assert r.status_code == 200 and r.json()["library_mix"] is False
-    assert app_module._library_mix(PL, MEMBERS, META, weight) is None
+    assert api_shuffle._library_mix(PL, MEMBERS, META, weight) is None
 
 
 def test_a_queue_shuffle_never_ends_the_shared_round():

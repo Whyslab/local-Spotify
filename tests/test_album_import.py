@@ -5,7 +5,14 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, enrich, runtime, sources
+from adder import (
+    api_import,  # noqa: E402
+    config,
+    db,
+    enrich,
+    runtime,
+    sources,
+)
 
 AUTH = {"Authorization": "Bearer test-secret"}
 
@@ -229,7 +236,6 @@ def test_the_album_is_on_the_task_before_a_worker_can_take_it(client, monkeypatc
 
 def test_a_retried_album_track_keeps_its_album(client):
     """Трек альбома, упавший на лимите YouTube, после повтора ложился в «Singles»."""
-    from adder import app as app_module
 
     tid = db.db_exec(
         "INSERT INTO tasks(url, status, error_type, album_hint, updated_at) VALUES(?, 'error', "
@@ -237,7 +243,7 @@ def test_a_retried_album_track_keeps_its_album(client):
         ("https://www.youtube.com/watch?v=abcdefghijk",),
     ).lastrowid
 
-    assert app_module.requeue_failed(auto=True) == [tid]
+    assert api_import.requeue_failed(auto=True) == [tid]
     assert db.db_query("SELECT album_hint FROM tasks WHERE id = ?", (tid,))[0]["album_hint"] == (
         "302127"
     )

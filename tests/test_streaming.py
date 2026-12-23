@@ -216,7 +216,7 @@ def test_fingerprinted_static_is_immutable_and_compressed(client):
 def test_index_fingerprints_cached_by_mtime(client, tmp_path, monkeypatch):
     """GET / read and hashed all seven linked files on every load (B22). A
     file is read again only when its mtime or size changed."""
-    from adder.app import static_stamp
+    from adder.http_layers import static_stamp
 
     reads = []
     real = Path.read_bytes

@@ -12,7 +12,18 @@ from pathlib import Path
 import pytest
 from mutagen.mp4 import MP4
 
-from adder import config, db, enrich, ingest, library, outside, runtime, sources, studio
+from adder import (
+    api_import,  # noqa: E402
+    config,
+    db,
+    enrich,
+    ingest,
+    library,
+    outside,
+    runtime,
+    sources,
+    studio,
+)
 from adder import queue as adder_queue
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tone.m4a"
@@ -651,7 +662,6 @@ def test_a_missing_new_track_never_trashes_the_old_one(app, monkeypatch):
 
 def test_a_task_path_holding_another_recording_is_not_trusted(app, monkeypatch):
     """Замена с тем же именем кладёт под путь задачи другую запись."""
-    from adder import app as app_module
 
     _two_tracks(monkeypatch)
     db.db_exec(
@@ -660,10 +670,10 @@ def test_a_task_path_holding_another_recording_is_not_trusted(app, monkeypatch):
     db.db_exec("DELETE FROM tasks WHERE url = ?", (watch("new"),))
     library.invalidate_library_index()
     # New.m4a помнит ссылку «new», а не «old».
-    assert app_module._already_have(watch("old")) == "A/Singles/Old.m4a"
+    assert api_import._already_have(watch("old")) == "A/Singles/Old.m4a"
     (config.LIBRARY / "A/Singles/Old.m4a").unlink()
     library.invalidate_library_index()
-    assert app_module._already_have(watch("old")) is None
+    assert api_import._already_have(watch("old")) is None
 
 
 def test_one_task_can_be_asked_for_by_id(app, monkeypatch):

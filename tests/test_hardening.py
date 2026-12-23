@@ -13,7 +13,17 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, enrich, ingest, library, playlists, runtime, signing
+from adder import (
+    config,
+    covers,
+    enrich,
+    http_layers,
+    ingest,
+    library,
+    playlists,
+    runtime,
+    signing,
+)
 
 
 @pytest.fixture()
@@ -134,29 +144,43 @@ def test_shuffle_size_is_clamped(client, monkeypatch):
     assert len(body["queue"]) == 1
 
 
-def test_every_route_but_the_public_few_needs_the_token(client):
-    """Новый адрес без verify_token — это дыра в домашней сети. Список тех,
-    кому можно без ключа, короткий и явный."""
+def _api_routes():
+    """Все маршруты службы. Подключённый маршрутизатор FastAPI держит в
+    app.routes одним предметом: обход без разворота видел бы только маршруты
+    самого app.py, и проверки ниже проходили бы впустую."""
     from fastapi.routing import APIRoute
 
     from adder import app as app_module
 
+    routes = [
+        inner
+        for route in app_module.app.routes
+        for inner in getattr(getattr(route, "original_router", None), "routes", [route])
+    ]
+    return [route for route in routes if isinstance(route, APIRoute)]
+
+
+def test_every_route_but_the_public_few_needs_the_token(client):
+    """Новый адрес без verify_token — это дыра в домашней сети. Список тех,
+    кому можно без ключа, короткий и явный."""
+
     # /sw.js is the offline worker: page code like /static/, no data in it.
     public = {"/api/stream", "/health", "/", "/sw.js"}
     open_routes = []
-    for route in app_module.app.routes:
-        if not isinstance(route, APIRoute) or route.path in public:
+    routes = _api_routes()
+    for route in routes:
+        if route.path in public:
             continue
         names = {dep.call.__name__ for dep in route.dependant.dependencies if dep.call}
         if "verify_token" not in names:
             open_routes.append(route.path)
     assert open_routes == []
+    assert len(routes) > 90, len(routes)
 
 
 def test_an_oversized_upload_is_refused_before_it_is_read(client, monkeypatch):
-    from adder import app as app_module
 
-    monkeypatch.setitem(app_module.BODY_LIMITS, "/api/import", 1000)
+    monkeypatch.setitem(http_layers.BODY_LIMITS, "/api/import", 1000)
     response = client.post(
         "/api/import", files={"files": ("a.mp3", b"x" * 5000, "audio/mpeg")}, headers=AUTH
     )
@@ -548,9 +572,7 @@ def test_a_json_body_is_capped_before_it_is_read(client, monkeypatch):
     and by the bytes as they come for a body sent in chunks."""
     from fastapi.testclient import TestClient
 
-    from adder import app as app_module
-
-    monkeypatch.setattr(app_module, "DEFAULT_BODY_LIMIT", 1000)
+    monkeypatch.setattr(http_layers, "DEFAULT_BODY_LIMIT", 1000)
     stranger = TestClient(client.app)
     big = b'{"items": [' + b"0," * 1000 + b"0]}"
 
@@ -588,14 +610,9 @@ def test_every_upload_route_has_its_own_body_limit():
     import inspect
 
     from fastapi import UploadFile
-    from fastapi.routing import APIRoute
-
-    from adder import app as app_module
 
     found = []
-    for route in app_module.app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in _api_routes():
         hints = inspect.signature(route.endpoint).parameters.values()
         if not any(
             UploadFile in (p.annotation, *getattr(p.annotation, "__args__", ())) for p in hints
@@ -604,8 +621,11 @@ def test_every_upload_route_has_its_own_body_limit():
         found.append(route.path)
         path = route.path.replace("{name}", "x").replace("{playlist}", "x")
         for method in route.methods:
-            limit = app_module.upload_limit(method, path)
-            assert limit is not None and limit > app_module.DEFAULT_BODY_LIMIT, (method, route.path)
+            limit = http_layers.upload_limit(method, path)
+            assert limit is not None and limit > http_layers.DEFAULT_BODY_LIMIT, (
+                method,
+                route.path,
+            )
     # import, replace-file, a playlist's cover, an artist's photo: a check that
     # found none (string annotations, say) would pass for nothing.
     assert len(found) >= 4, found
@@ -653,10 +673,9 @@ def test_install_opens_no_ports_and_leaves_navidrome_alone():
 
 def test_only_this_machine_and_tailscale_get_an_answer(monkeypatch):
     """02.12.2026: «слушать только через Tailscale» — домашней сети 403."""
-    from adder import app as app_module
 
     monkeypatch.setattr(config, "ALLOWED_NETWORKS", config.parse_nets(""))
-    allowed = app_module.OnlyAllowedNets.allowed
+    allowed = http_layers.OnlyAllowedNets.allowed
     for host in ("127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1", "::ffff:127.0.0.1"):
         assert allowed(host, ("127.0.0.1", 8787)), host
     for host in ("10.0.0.36", "192.168.1.20", "8.8.8.8", "::ffff:10.0.0.36", "fe80::1", "junk"):
@@ -670,8 +689,6 @@ def test_only_this_machine_and_tailscale_get_an_answer(monkeypatch):
 def test_the_lan_gets_403_before_anything_else(monkeypatch):
     import asyncio
     import ipaddress
-
-    from adder import app as app_module
 
     monkeypatch.setattr(config, "ALLOWED_NETWORKS", [ipaddress.ip_network("100.64.0.0/10")])
     reached = []
@@ -687,7 +704,7 @@ def test_the_lan_gets_403_before_anything_else(monkeypatch):
     async def receive():
         return {"type": "http.request", "body": b""}
 
-    guard = app_module.OnlyAllowedNets(inner)
+    guard = http_layers.OnlyAllowedNets(inner)
     scope = {
         "type": "http",
         "method": "GET",

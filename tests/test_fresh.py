@@ -4,7 +4,11 @@ import time
 
 import pytest
 
-from adder import db, taste
+from adder import (
+    api_shuffle,  # noqa: E402
+    db,
+    taste,
+)
 
 DAY = 86400
 NOW = 1_800_000_000.0
@@ -57,17 +61,16 @@ def test_play_history_counts_full_plays_and_the_last_one():
 
 
 def test_the_setting_switches_the_raise_off(monkeypatch):
-    from adder import app as app_module
 
     meta = {"new": _row("new", 1) | {"added": int(time.time() - DAY)}}
     monkeypatch.setattr(taste, "current_multipliers", lambda: {})
     assert taste.fresh_enabled() is True
-    assert app_module._taste_weight(meta)("new") == taste.NEW_BOOST
+    assert api_shuffle._taste_weight(meta)("new") == taste.NEW_BOOST
     taste.set_fresh_enabled(False)
-    assert app_module._taste_weight(meta)("new") == 1.0
+    assert api_shuffle._taste_weight(meta)("new") == 1.0
     # Без набора (старые вызовы) — только вкус.
     taste.set_fresh_enabled(True)
-    assert app_module._taste_weight()("new") == 1.0
+    assert api_shuffle._taste_weight()("new") == 1.0
 
 
 def test_a_skipped_new_track_is_not_raised():

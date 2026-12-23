@@ -8,7 +8,7 @@ library folder. The same service streams it to its own web player (playlists, ly
 shuffles, radio, DJ transitions, offline on the phone). (Navidrome/Subsonic support was removed on 2026-12-02; unused since 2026-11-24.) It runs as a systemd user unit on a home Linux
 machine; phones and laptops reach it only through Tailscale. It binds 0.0.0.0 (tailscale serve
 comes from 127.0.0.1, devices also hit the tailnet address directly), and `OnlyAllowedNets` in
-`app.py` answers 403 to anything outside `config.ALLOWED_NETS` (loopback + Tailscale ranges).
+`http_layers.py` answers 403 to anything outside `config.ALLOWED_NETS` (loopback + Tailscale ranges).
 
 Ingest flow: `POST /api/add` → SQLite task + in-memory queue → worker thread (`queue.process`) →
 `ingest.download_to_temp` (`yt-dlp -J`, then `yt-dlp -x --audio-format best` into `adder/tmp/` and
@@ -32,7 +32,10 @@ check has passed.
 
 ## Layout
 
-- `adder/app.py` — HTTP surface only; each concern lives in its own module
+- `adder/app.py` — start-up, settings, `/health`, the page; the routes live in `adder/api_*.py`
+  (HTTP surface only), request limits/CSP/static cache in `adder/http_layers.py`, the token check in
+  `adder/api_common.py`. A route calls another module's helper as `api_shuffle._stamp(...)`, never by
+  `from … import`, so tests can replace it
 - `adder/runtime.py` — process-wide state: paths (`TMP_DIR`, `DB_PATH`, `TRASH_DIR`, …), logging,
   `TASK_QUEUE`, `PROCESSING_URLS`, `shutdown_event`
 - `adder/config.py` — reads `adder/.env`; validates at import time (refuses an empty or

@@ -26,6 +26,8 @@ if PROJECT_ROOT not in sys.path:
 
 import pytest  # noqa: E402
 
+from adder import api_home  # noqa: E402
+
 # Playwright's WebKit build does not start on Arch (libvpx.so.9 is in neither
 # the repositories nor the AUR), so the iPhone-engine tests run in CI only,
 # where RUN_WEBKIT=1. Left out loudly, in the run's header, not skipped quietly.
@@ -141,9 +143,8 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
     monkeypatch.setattr(sources, "_search_in_process", lambda query, count: None)
     monkeypatch.setattr(sources, "_search_cache", {})
     # «Под настроение» главной кэшируются в процессе — каждому тесту свои.
-    from adder import app as app_module
 
-    monkeypatch.setitem(app_module._MOOD_CACHE, "key", None)
+    monkeypatch.setitem(api_home._MOOD_CACHE, "key", None)
     # И обход текстов в фоне — тоже сеть.
     from adder import lyrics
 

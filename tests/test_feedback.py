@@ -8,7 +8,18 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, deck, journal, library, outside, runtime, taste
+from adder import (  # noqa: E402
+    api_shuffle,
+    api_stats,
+    config,
+    db,
+    deck,
+    journal,
+    library,
+    outside,
+    runtime,
+    taste,
+)
 
 DAY = 86400.0
 ROWS = [
@@ -31,8 +42,8 @@ def client(monkeypatch):
     monkeypatch.setattr(library, "library_index", lambda: [dict(r) for r in ROWS])
     from adder import app as app_module
 
-    monkeypatch.setattr(app_module, "PLAYS_PER_MINUTE", 10**6)
-    app_module._PLAYS_WINDOW.clear()
+    monkeypatch.setattr(api_stats, "PLAYS_PER_MINUTE", 10**6)
+    api_stats._PLAYS_WINDOW.clear()
     deck.forget_leases()
     with TestClient(app_module.app) as test_client:
         test_client.headers.update(AUTH)
@@ -165,7 +176,6 @@ def test_feedback_needs_the_token_and_a_known_kind(client):
 
 
 def test_skips_reach_the_smart_queue_weights(client):
-    from adder import app as app_module
 
     path = ROWS[0]["path"]
     client.post(
@@ -178,7 +188,7 @@ def test_skips_reach_the_smart_queue_weights(client):
             "mode": "manual",
         },
     )
-    tracks = {t.path: t for t in app_module._shuffle_tracks()}
+    tracks = {t.path: t for t in api_shuffle._shuffle_tracks()}
     assert tracks[path].taste < 1.0
     assert tracks[ROWS[1]["path"]].taste == 1.0
 

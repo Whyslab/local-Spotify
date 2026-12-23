@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, db, ingest, runtime
+from adder import api_import, api_shuffle, api_stats, config, db, ingest, runtime
 from adder import queue as adder_queue
 
 
@@ -732,13 +732,13 @@ def test_equivalent_youtube_urls_are_not_added_twice(
 
     youtube_id = "CCHdMIEGaaM"
 
-    first = app_module.add(
-        app_module.AddRequest(links=[f"https://youtu.be/{youtube_id}"]),
+    first = api_import.add(
+        api_import.AddRequest(links=[f"https://youtu.be/{youtube_id}"]),
         authenticated=True,
     )
 
-    second = app_module.add(
-        app_module.AddRequest(links=[f"https://www.youtube.com/watch?v={youtube_id}"]),
+    second = api_import.add(
+        api_import.AddRequest(links=[f"https://www.youtube.com/watch?v={youtube_id}"]),
         authenticated=True,
     )
 
@@ -844,7 +844,7 @@ def test_a_failed_replacement_and_a_vanished_upload_are_left_alone(client, app_m
     _failed("https://www.youtube.com/watch?v=r", replace_of="A/Singles/B.m4a")
     _failed("file:" + "0" * 64)
 
-    assert app_module.requeue_failed() == []
+    assert api_import.requeue_failed() == []
 
 
 def test_rate_limited_tasks_come_back_by_themselves_after_an_hour(client, app_module):
@@ -857,7 +857,7 @@ def test_rate_limited_tasks_come_back_by_themselves_after_an_hour(client, app_mo
         "https://www.youtube.com/watch?v=tired", "rate_limited", minutes_ago=90, auto_requeues=3
     )
 
-    assert app_module.requeue_failed(auto=True) == [old]
+    assert api_import.requeue_failed(auto=True) == [old]
     row = db.db_query("SELECT status, auto_requeues FROM tasks WHERE id = ?", (old,))[0]
     assert row == {"status": "queued", "auto_requeues": 1}
     assert db.db_query("SELECT status FROM tasks WHERE id = ?", (tired,))[0]["status"] == "error"
@@ -869,7 +869,7 @@ def test_a_manual_retry_resets_the_automatic_count(client, app_module):
     runtime.PROCESSING_URLS.clear()
     tid = _failed("https://www.youtube.com/watch?v=x", "rate_limited", 90, auto_requeues=3)
 
-    assert app_module.requeue_failed() == [tid]
+    assert api_import.requeue_failed() == [tid]
     assert db.db_query("SELECT auto_requeues FROM tasks WHERE id = ?", (tid,))[0] == {
         "auto_requeues": 0
     }
@@ -903,7 +903,7 @@ def test_temp_files_and_old_plays_are_cleared_daily_not_only_at_start(app_module
     """Служба живёт неделями; уборка только при запуске копила их всё это время."""
     stale = _stale_temp_and_old_play()
     monkeypatch.setattr(app_module, "HOUSEKEEPING_SECONDS", 0)
-    monkeypatch.setattr(app_module, "requeue_failed", lambda auto: [])
+    monkeypatch.setattr(api_import, "requeue_failed", lambda auto: [])
     monkeypatch.setattr(runtime, "shutdown_event", _Ticks(1))
     runtime.PROCESSING_URLS.clear()
 
@@ -916,7 +916,7 @@ def test_temp_files_and_old_plays_are_cleared_daily_not_only_at_start(app_module
 def test_the_daily_cleanup_waits_while_something_is_being_added(app_module, monkeypatch):
     stale = _stale_temp_and_old_play()
     monkeypatch.setattr(app_module, "HOUSEKEEPING_SECONDS", 0)
-    monkeypatch.setattr(app_module, "requeue_failed", lambda auto: [])
+    monkeypatch.setattr(api_import, "requeue_failed", lambda auto: [])
     monkeypatch.setattr(runtime, "shutdown_event", _Ticks(1))
     monkeypatch.setattr(runtime, "PROCESSING_URLS", {"https://www.youtube.com/watch?v=x"})
 
@@ -1023,7 +1023,7 @@ def test_play_keeps_time_it_was_heard(client, app_module, monkeypatch):
 
     from adder import library, listenbrainz
 
-    monkeypatch.setattr(app_module, "_PLAYS_WINDOW", {})
+    monkeypatch.setattr(api_stats, "_PLAYS_WINDOW", {})
     monkeypatch.setattr(config, "PLAY_HISTORY_DAYS", 30)
     monkeypatch.setattr(config, "LISTENBRAINZ_TOKEN", "lb-token")
     monkeypatch.setattr(
@@ -1084,7 +1084,7 @@ def test_play_keeps_time_it_was_heard(client, app_module, monkeypatch):
 def test_a_play_says_whether_its_order_was_shuffled(client, app_module, monkeypatch):
     """Тасовка в плеере писалась «manual» — вместе с игрой подборки по порядку;
     теперь у прослушивания отдельное поле (разбор 19.11.2026)."""
-    monkeypatch.setattr(app_module, "_PLAYS_WINDOW", {})
+    monkeypatch.setattr(api_stats, "_PLAYS_WINDOW", {})
     monkeypatch.setattr(config, "LISTENBRAINZ_TOKEN", "")
     for shuffled in (True, False, None):
         body = {"path": "A/Singles/B.m4a", "played_seconds": 30, "duration": 200}
@@ -1106,7 +1106,7 @@ def test_an_outside_play_goes_to_its_own_journal_and_not_to_listenbrainz(
     врала), но в свой журнал: не в plays и не в ListenBrainz (решение 19.11.2026)."""
     from adder import listenbrainz, outside
 
-    monkeypatch.setattr(app_module, "_PLAYS_WINDOW", {})
+    monkeypatch.setattr(api_stats, "_PLAYS_WINDOW", {})
     monkeypatch.setattr(config, "LISTENBRAINZ_TOKEN", "lb-token")
     key = "ab" * 8
     monkeypatch.setattr(outside, "read_meta", lambda k: {"artist": "Чужой", "title": "Песня"})
@@ -1164,7 +1164,7 @@ def test_shuffle_recency_follows_when_heard_not_when_sent(client, app_module, mo
             f"VALUES(?, {played_at}, 200, 248, 0, 'manual')",
             (path,),
         )
-    rank = {t.path: t.last_play_rank for t in app_module._shuffle_tracks()}
+    rank = {t.path: t.last_play_rank for t in api_shuffle._shuffle_tracks()}
     assert rank == {"A/Singles/Today.m4a": 0, "B/Singles/Old.m4a": 1}
 
 

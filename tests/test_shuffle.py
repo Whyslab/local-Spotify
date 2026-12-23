@@ -3,7 +3,17 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, db, library, outside, playlists, runtime, shuffle
+from adder import (
+    api_shuffle,  # noqa: E402
+    config,
+    covers,
+    db,
+    library,
+    outside,
+    playlists,
+    runtime,
+    shuffle,
+)
 
 
 def track(path, artist, tempo=None, energy=0.5, rank=None, affinity=0.0):
@@ -583,13 +593,12 @@ def sound(monkeypatch):
     """Слепое сравнение с 19.11.2026 — новое умное против старого, и без
     звучания оно не начинается. Здесь проверяется сама механика сравнения:
     «новая» сторона — та же сборка по темпу с другим зерном."""
-    from adder import app as app_module
     from adder import sonic
 
     monkeypatch.setattr(
-        app_module, "_sonic_space", lambda pool, force=False: object() if force else None
+        api_shuffle, "_sonic_space", lambda pool, force=False: object() if force else None
     )
-    monkeypatch.setattr(app_module, "_sonic_lessons", lambda space: sonic.Lessons())
+    monkeypatch.setattr(api_shuffle, "_sonic_lessons", lambda space: sonic.Lessons())
     monkeypatch.setattr(
         sonic,
         "build_session",
@@ -620,7 +629,6 @@ def test_a_blind_trial_records_one_answer(client, sound):
 def test_blind_plays_keep_their_label_and_skips_reach_the_queue(client, sound):
     """A blind queue's plays are neither smart nor plain in the journal, and a
     skip is read back by the queue builder (plan 4c.4)."""
-    from adder import app as app_module
 
     path = client.post("/api/shuffle/blind", params={"size": 4}).json()["A"][0]["path"]
     response = client.post(
@@ -630,7 +638,7 @@ def test_blind_plays_keep_their_label_and_skips_reach_the_queue(client, sound):
     assert response.status_code == 200
     assert db.db_query("SELECT mode FROM plays WHERE path = ?", (path,))[0]["mode"] == "blind"
 
-    tracks = {t.path: t for t in app_module._shuffle_tracks()}
+    tracks = {t.path: t for t in api_shuffle._shuffle_tracks()}
     assert shuffle.taste_weight(tracks[path]) < 1.0
 
 

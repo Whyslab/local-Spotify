@@ -15,8 +15,20 @@ import time
 import httpx
 import pytest
 
+from adder import (
+    api_home,  # noqa: E402
+    config,
+    db,
+    lyrics,
+    outside,
+    runtime,
+    similar,
+    sonic,
+    sources,
+    thumbs,
+    transitions,
+)
 from adder import app as app_module
-from adder import config, db, lyrics, outside, runtime, similar, sonic, sources, thumbs, transitions
 
 # Настоящий поиск внутри процесса: conftest подменяет его в каждом тесте,
 # а этот файл импортируется раньше — тут он ещё свой.
@@ -368,9 +380,9 @@ def test_a_plan_vanishing_during_pruning_is_not_an_error(tmp_path, monkeypatch):
 
 def test_warming_the_home_page_downloads_nothing(monkeypatch):
     prefetched = []
-    monkeypatch.setattr(app_module.weekly, "prefetch", lambda tracks: prefetched.append(tracks))
-    monkeypatch.setattr(app_module, "_home_payload", lambda prefetch: prefetched.append(prefetch))
-    app_module._warm_home()
+    monkeypatch.setattr(api_home.weekly, "prefetch", lambda tracks: prefetched.append(tracks))
+    monkeypatch.setattr(api_home, "_home_payload", lambda prefetch: prefetched.append(prefetch))
+    api_home._warm_home()
     assert prefetched == [False]
 
 
@@ -384,18 +396,18 @@ def test_the_mood_shelves_are_renewed_before_a_visit_has_to_wait(monkeypatch):
     monkeypatch.setattr(app_module.sonic, "engine_level", lambda: "off")
     monkeypatch.setattr(app_module.shelves, "shelf_seed", lambda: "день")
     monkeypatch.setattr(
-        app_module, "_compute_mood_shelves", lambda features: computed.append(clock[0]) or ["полка"]
+        api_home, "_compute_mood_shelves", lambda features: computed.append(clock[0]) or ["полка"]
     )
-    monkeypatch.setattr(app_module, "_MOOD_CACHE", {"key": None, "at": 0.0, "value": None})
-    app_module._refresh_home()
+    monkeypatch.setattr(api_home, "_MOOD_CACHE", {"key": None, "at": 0.0, "value": None})
+    api_home._refresh_home()
     for _ in range(40):  # час с небольшим
-        clock[0] += app_module.KEEP_HOME_SECONDS
-        app_module._refresh_home()
+        clock[0] += api_home.KEEP_HOME_SECONDS
+        api_home._refresh_home()
         before = len(computed)
-        clock[0] += app_module.KEEP_HOME_SECONDS - 1  # заход прямо перед следующим кругом
-        assert app_module._mood_shelves([]) == ["полка"]
+        clock[0] += api_home.KEEP_HOME_SECONDS - 1  # заход прямо перед следующим кругом
+        assert api_home._mood_shelves([]) == ["полка"]
         assert len(computed) == before, "считал сам заход"
-        clock[0] -= app_module.KEEP_HOME_SECONDS - 1
+        clock[0] -= api_home.KEEP_HOME_SECONDS - 1
     assert 5 <= len(computed) <= 10  # и не каждый круг
 
 
@@ -407,8 +419,8 @@ def test_a_failed_refresh_does_not_stop_the_next_one(monkeypatch):
         raise OSError("диск занят")
 
     monkeypatch.setattr(app_module.library, "library_index", broken)
-    app_module._refresh_home()
-    app_module._refresh_home()
+    api_home._refresh_home()
+    api_home._refresh_home()
     assert len(calls) == 2
 
 

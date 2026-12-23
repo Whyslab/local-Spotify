@@ -835,8 +835,23 @@ document.addEventListener("keydown", (e) => {
 
 /* ---------------- «⋯» плеера ---------------- */
 
-/* Второй шаг меню плеера: чем слушаю. Меню остаётся на месте, меняются пункты. */
-function headphoneMenu(menu) {
+function placePlayerMenu(menu, button) {
+    const box = button.getBoundingClientRect();
+    const width = menu.offsetWidth;
+    menu.style.left = Math.round(Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))) + "px";
+    /* Внизу экрана меню встаёт над кнопкой, вверху — под ней. */
+    if (box.top > window.innerHeight / 2) {
+        menu.style.top = "auto";
+        menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
+    } else {
+        menu.style.top = Math.round(box.bottom + 6) + "px";
+    }
+    keepMenuInView(menu);
+}
+
+/* Второй шаг меню плеера: чем слушаю. Меню то же, меняются пункты — и место:
+ * длинное упиралось на телефоне в верх экрана, короткое должно быть у кнопки. */
+function headphoneMenu(menu, button) {
     const items = Object.entries(EQ_LABELS).map(([key, label]) => {
         const b = document.createElement("button");
         b.className = "row-menu-item";
@@ -856,7 +871,7 @@ function headphoneMenu(menu) {
     title.textContent = "Под какие наушники поправить звук";
     menu.replaceChildren(title, ...items);
     menu.setAttribute("aria-label", title.textContent);
-    keepMenuInView(menu);
+    placePlayerMenu(menu, button);
     (items.find((b) => b.getAttribute("aria-checked") === "true") || items[0]).focus({ preventScroll: true });
 }
 
@@ -891,7 +906,7 @@ function openPlayerMore(button) {
         if (typeof eqAvailable !== "function" || !eqAvailable()) return;
         const pick = item(`Наушники: ${EQ_LABELS[eq.choice]}…`, () => {});
         pick.setAttribute("aria-haspopup", "menu");
-        pick.onclick = () => headphoneMenu(menu);
+        pick.onclick = () => headphoneMenu(menu, button);
     };
     if (track && isOutside(track)) {
         item(keepLabel(track), () => keepOutside(track)).disabled = track.kept === "saving" || track.kept === "queued";
@@ -931,17 +946,7 @@ function openPlayerMore(button) {
     if (!menu.childElementCount) return;
     document.body.appendChild(menu);
 
-    const box = button.getBoundingClientRect();
-    const width = menu.offsetWidth;
-    menu.style.left = Math.round(Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))) + "px";
-    /* Внизу экрана меню встаёт над кнопкой, вверху — под ней. */
-    if (box.top > window.innerHeight / 2) {
-        menu.style.top = "auto";
-        menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
-    } else {
-        menu.style.top = Math.round(box.bottom + 6) + "px";
-    }
-    keepMenuInView(menu);
+    placePlayerMenu(menu, button);
     button.setAttribute("aria-expanded", "true");
     openMenu = { menu, button };
     document.addEventListener("keydown", menuKeydown, true);

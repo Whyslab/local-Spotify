@@ -5,7 +5,16 @@ import subprocess
 import pytest
 from fastapi.testclient import TestClient
 
-from adder import config, covers, ingest, library, playlists, runtime, sources
+from adder import (
+    api_import,  # noqa: E402
+    config,
+    covers,
+    ingest,
+    library,
+    playlists,
+    runtime,
+    sources,
+)
 
 
 def make_audio(path, seconds=2, title=None, artist=None):
@@ -475,8 +484,6 @@ def test_an_upload_is_written_and_queued_off_the_event_loop(client, env, monkeyp
     останавливали цикл событий — а с ним и отдачу музыки."""
     import asyncio
 
-    from adder import app as app_module
-
     on_loop = []
 
     def running_loop():
@@ -486,7 +493,7 @@ def test_an_upload_is_written_and_queued_off_the_event_loop(client, env, monkeyp
             return False
         return True
 
-    real_stash, real_queue = ingest.stash_upload, app_module._queue_source
+    real_stash, real_queue = ingest.stash_upload, api_import._queue_source
 
     def stash(*args, **kwargs):
         on_loop.append(("stash", running_loop()))
@@ -497,7 +504,7 @@ def test_an_upload_is_written_and_queued_off_the_event_loop(client, env, monkeyp
         return real_queue(*args, **kwargs)
 
     monkeypatch.setattr(ingest, "stash_upload", stash)
-    monkeypatch.setattr(app_module, "_queue_source", queue_source)
+    monkeypatch.setattr(api_import, "_queue_source", queue_source)
     make_audio(config.LIBRARY / "A" / "Singles" / "x.m4a")
     upload = make_audio(env / "u.mp3").read_bytes()
     other = make_audio(env / "v.mp3", seconds=3).read_bytes()

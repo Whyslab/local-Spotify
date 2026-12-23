@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -26,6 +27,7 @@ OWN_RUNTIME = True
 
 from adder import (  # noqa: E402
     analysis,
+    api_stats,  # noqa: E402
     config,
     covers,
     discography,
@@ -160,7 +162,7 @@ def server(tmp_path_factory):
     mp.setattr(lyrics, "CACHE_DIR", tmp / "lyrics")
     # Предел «60 событий плеера в минуту» — на весь сервер, а сервер здесь
     # один на модуль: события сотни тестов подряд упирались в 429 (CI плавал).
-    mp.setattr(app_module, "EVENTS_PER_MINUTE", 10**6)
+    mp.setattr(api_stats, "EVENTS_PER_MINUTE", 10**6)
     mp.setattr(lyrics, "start_backfill", lambda: None)
     mp.setattr(lyrics, "_ask", lambda *a, **k: {})
     mp.setattr(lyrics, "_search", lambda *a, **k: {})
@@ -239,9 +241,15 @@ def _open(server, browser, init: str = ""):
     return context, page, errors, plays, events
 
 
+# В CI два ядра на браузер, службу и сам звук: события приходят позже. Предел
+# ожидания там втрое больше — проверке это силы не убавляет, а случайные
+# падения «не дождались» были здесь (ревью 20.12, п. 34).
+PATIENCE = 3 if os.environ.get("CI") else 1
+
+
 def wait(page, expression, timeout=30.0):
     """Ожидание через evaluate: строгий CSP страницы не даёт Playwright eval."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout * PATIENCE
     while True:
         value = page.evaluate(expression)
         if value:
@@ -253,7 +261,7 @@ def wait(page, expression, timeout=30.0):
 
 def wait_event(page, events, name, timeout=5.0):
     """События запросов Playwright отдаёт Python не сразу — дождаться нужного."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout * PATIENCE
     while not any(e["event"] == name for e in events):
         if time.monotonic() > deadline:
             raise AssertionError(f"нет события {name}: {events}")
@@ -823,7 +831,9 @@ def test_the_lift_goes_through_the_transition_without_a_step(opened):
         })""",
         [swap - 0.14, swap, swap + 0.03, swap + 0.5],
     )
-    assert around[0] == pytest.approx(around[1], abs=1.0)
+    # Скачок без ведения громкости — 9 дБ; окна по 0,14 и 0,47 с сами
+    # расходятся до 1,2 дБ (CI 21.12), поэтому допуск 2.
+    assert around[0] == pytest.approx(around[1], abs=2.0)
     wait(page, "player.index === 1", timeout=20)
     wait(page, "mix.history.length && mix.history[0].heard", timeout=15)
     heard = page.evaluate("mix.history[0].heard")

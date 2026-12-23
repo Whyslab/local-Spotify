@@ -15,7 +15,15 @@ from pathlib import Path
 import pytest
 from mutagen.mp4 import MP4, MP4Cover
 
-from adder import config, db, enrich, ingest, library, runtime
+from adder import (
+    api_import,  # noqa: E402
+    config,
+    db,
+    enrich,
+    ingest,
+    library,
+    runtime,
+)
 from adder import queue as adder_queue
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tone.m4a"
@@ -337,9 +345,7 @@ def test_resubmitting_clears_an_old_warning(app):
         "INSERT INTO tasks(url, status, warning) VALUES('u', 'error', 'old')"
     ).lastrowid
 
-    from adder import app as app_module
-
-    app_module._reset_task(tid)
+    api_import._reset_task(tid)
 
     assert not _task(tid)["warning"]
 
@@ -486,7 +492,6 @@ def test_a_link_that_ended_as_a_duplicate_can_be_added_again_once_its_twin_is_go
     """«Дубликат» кончался готовой задачей без пути результата, и эту ссылку
     больше нельзя было добавить никогда — даже после удаления оставленного
     близнеца: ответ молча говорил «уже есть»."""
-    from adder import app as app_module
 
     youtube(app, monkeypatch, {"title": "A - B", "uploader": "x"})
     deezer(app, monkeypatch, None)
@@ -499,9 +504,9 @@ def test_a_link_that_ended_as_a_duplicate_can_be_added_again_once_its_twin_is_go
     assert library_files(app) == [Path("A/Singles/B.m4a")]
 
     assert task["result_path"] == "A/Singles/B.m4a"
-    assert not app_module._can_requeue(task)  # the twin is still there
+    assert not api_import._can_requeue(task)  # the twin is still there
     library.delete_track("A/Singles/B.m4a")
-    assert app_module._can_requeue(task)
+    assert api_import._can_requeue(task)
 
 
 def test_second_disc_is_not_written_as_2_of_1(app, monkeypatch):

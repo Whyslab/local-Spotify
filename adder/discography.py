@@ -332,7 +332,7 @@ _lock = threading.Lock()
 _wake = threading.Event()
 _thread: threading.Thread | None = None
 # Как поставить один трек: "queued", "had" или "missed"; TryLater — повторить
-# позже. Даёт app.py — там очередь задач и строгий поиск на YouTube.
+# позже. Даёт api_import.py — там очередь задач и строгий поиск на YouTube.
 QueueOne = Callable[[dict], str]
 
 # Через сколько повторить неудачный поиск и сколько раз пробовать. Пункт,

@@ -460,7 +460,9 @@ Found a vulnerability? Please open a private security advisory on the repository
 ```text
 local-Spotify/
 ├── adder/                                                               # Ingest, processing and the player's server
-│   ├── app.py                                                           # FastAPI app: the HTTP surface, nothing else
+│   ├── app.py, http_layers.py, api_common.py                            # FastAPI app: start-up, settings, the page; request layers; the token check
+│   ├── api_import.py, api_library.py, api_playlists.py                  # Routes: adding music; the library, lyrics and sound; playlists
+│   ├── api_shuffle.py, api_home.py, api_quality.py, api_stats.py        # Routes: shuffles and radio; the home page; repairs; the play journal
 │   ├── runtime.py, config.py, server.py                                 # Shared state, .env configuration, entry point (uvicorn)
 │   ├── db.py, queue.py                                                  # SQLite task table; background queue, retries, workers
 │   ├── ingest.py, sources.py, enrich.py                                 # From a link or a name to a tagged track in the library

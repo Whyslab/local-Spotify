@@ -34,12 +34,15 @@ OWN_RUNTIME = True
 
 from adder import (  # noqa: E402
     analysis,
+    api_library,
+    api_stats,
     config,
     covers,
     db,
     discography,
     enrich,
     handoff,
+    http_layers,
     ingest,
     library,
     listenbrainz,
@@ -117,7 +120,7 @@ def server(tmp_path_factory):
     mp.setattr(handoff, "current", lambda: None)
     # Предел «60 событий плеера в минуту» — на весь сервер, а сервер здесь
     # один на модуль: события сотни тестов подряд упирались в 429 (CI плавал).
-    mp.setattr(app_module, "EVENTS_PER_MINUTE", 10**6)
+    mp.setattr(api_stats, "EVENTS_PER_MINUTE", 10**6)
     mp.setattr(lyrics, "start_backfill", lambda: None)
     mp.setattr(lyrics, "_ask", lambda *a, **k: {})
     mp.setattr(lyrics, "_search", lambda *a, **k: {})
@@ -958,9 +961,8 @@ def test_only_a_wait_for_a_batch_gives_the_place_up(page):
 
 
 def test_the_page_and_the_service_agree_on_the_batch_size(page):
-    from adder import app as app_module
 
-    assert page.evaluate("COVERS_MAX") == app_module.COVERS_MAX
+    assert page.evaluate("COVERS_MAX") == api_library.COVERS_MAX
 
 
 def test_covers_fall_back_to_one_by_one(page):
@@ -3008,7 +3010,16 @@ def test_headphones_are_picked_in_the_player_menu(page):
         page.evaluate("window.eqAvailableWas = eqAvailable; eqAvailable = () => true")
         page.evaluate("openPlayerMore(document.getElementById('playerMore'))")
         menu = page.locator(".player-more-menu")
+        # A long menu on a phone is pushed up to the top of the screen; the short
+        # second step belongs next to the button again.
+        menu.evaluate("m => { m.style.bottom = 'auto'; m.style.top = '8px'; }")
         menu.get_by_role("menuitem", name="Наушники: без поправки").click()
+        gap = page.evaluate(
+            "document.getElementById('playerMore').getBoundingClientRect().top"
+            " - document.querySelector('.player-more-menu').offsetTop"
+            " - document.querySelector('.player-more-menu').offsetHeight"
+        )
+        assert 0 < gap < 12
         picks = menu.get_by_role("menuitemradio")
         assert picks.all_text_contents() == ["без поправки", "G435", "AirPods 5"]
         assert picks.nth(0).get_attribute("aria-checked") == "true"
@@ -7068,24 +7079,22 @@ def test_a_cold_start_on_a_slow_network_opens_the_saved_page_at_once(page):
     # сохранённую копию, а свежая ложится в хранилище для следующего раза.
     import time
 
-    from adder import app as app_module
-
     _controlled_by_worker(page)
     page.wait_for_function("caches.open('shell-v1').then(c => c.match('/')).then(Boolean)")
-    real = app_module.static_stamp
+    real = http_layers.static_stamp
 
     def slow(path):
         time.sleep(1.5)  # семь файлов — 10 с на ответ «/»
         return real(path)
 
-    app_module.static_stamp = slow
+    http_layers.static_stamp = slow
     try:
         started = time.monotonic()
         page.reload(wait_until="commit")
         page.wait_for_function("typeof switchView === 'function'", timeout=15000)
         assert time.monotonic() - started < 4
     finally:
-        app_module.static_stamp = real
+        http_layers.static_stamp = real
 
 
 @pytest.mark.parametrize("size", [(844, 390), (932, 430), (667, 375)])

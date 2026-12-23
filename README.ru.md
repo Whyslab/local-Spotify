@@ -460,7 +460,9 @@ CI (`.github/workflows/ci.yml`) на каждый push и pull request запу�
 ```text
 local-Spotify/
 ├── adder/                                                               # Сервис приёма, обработки и сервер плеера
-│   ├── app.py                                                           # FastAPI-приложение: только HTTP-слой
+│   ├── app.py, http_layers.py, api_common.py                            # FastAPI-приложение: запуск, настройки, страница; слои запросов; вход по ключу
+│   ├── api_import.py, api_library.py, api_playlists.py                  # Маршруты: добавление; фонотека, тексты и звук; подборки
+│   ├── api_shuffle.py, api_home.py, api_quality.py, api_stats.py        # Маршруты: перемешивания и радио; главная; починка; журнал
 │   ├── runtime.py, config.py, server.py                                 # Общее состояние, конфигурация из .env, точка входа (uvicorn)
 │   ├── db.py, queue.py                                                  # Таблица задач в SQLite; фоновая очередь, повторы, воркеры
 │   ├── ingest.py, sources.py, enrich.py                                 # От ссылки или названия до трека с тегами в библиотеке
