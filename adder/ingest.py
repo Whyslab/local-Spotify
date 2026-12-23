@@ -2662,7 +2662,7 @@ def ingest_temp_file(
             twin = str(duplicate.relative_to(config.LIBRARY))
             # Путь близнеца — результат задачи: без него готовая задача без
             # пути навсегда отказывала той же ссылке, даже когда близнеца
-            # удалили (см. app._can_requeue).
+            # удалили (см. api_import._can_requeue).
             with suppress(Exception):
                 db.task_update(tid, result_path=twin)
         elif replace_of is not None and _names_the_same_file(replace_of, base_target):

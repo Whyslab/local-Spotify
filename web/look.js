@@ -836,6 +836,8 @@ document.addEventListener("keydown", (e) => {
 /* ---------------- «⋯» плеера ---------------- */
 
 function placePlayerMenu(menu, button) {
+    /* Мерить с чистого листа: место первого шага сжало бы второй. */
+    Object.assign(menu.style, { left: "0px", top: "", bottom: "", maxHeight: "", overflowY: "" });
     const box = button.getBoundingClientRect();
     const width = menu.offsetWidth;
     menu.style.left = Math.round(Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))) + "px";

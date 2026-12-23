@@ -14,7 +14,7 @@ Restart=on-failure
 RestartSec=5
 
 # Send SIGTERM to the main process only. The workers terminate their own
-# yt-dlp/ffmpeg children via os.killpg (see terminate_process in adder/app.py),
+# yt-dlp/ffmpeg children via os.killpg (see terminate_process in adder/ingest.py),
 # so letting systemd signal the whole cgroup would kill those subprocesses
 # out from under the shutdown path instead of through it.
 KillMode=mixed

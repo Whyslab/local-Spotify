@@ -201,7 +201,7 @@ def external(rows: list[dict], want: int = 12, seed: int | None = None) -> list[
 
 
 def _moods(rows: list[dict], features: list[dict], limit: int, seed: int) -> list:
-    """Те же подборки, что на главной (app._mood_shelves): по звучанию, если
+    """Те же подборки, что на главной (api_home._mood_shelves): по звучанию, если
     выбрано умное по звуку и звучание посчитано, иначе — по темпу.
 
     Порядок — тем же движком, но без уроков пропусков и графа артистов: состав
@@ -219,7 +219,7 @@ def _moods(rows: list[dict], features: list[dict], limit: int, seed: int) -> lis
         except Exception:  # noqa: BLE001 — сломанное звучание: полки по темпу
             logger.exception("Звучание не загрузилось — полки по темпу")
     tracks = {t.path: t for t in shuffle.tracks_from_rows(rows, features, [], 12)}
-    # Тот же порог, что у главной (app._sonic_space): пока звучание посчитано
+    # Тот же порог, что у главной (api_shuffle._sonic_space): пока звучание посчитано
     # меньше чем у 80 % — полки по темпу и там, и тут.
     if space is not None and sonic.coverage(list(tracks.values()), space) < sonic.MIN_COVERAGE:
         space = None

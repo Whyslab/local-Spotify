@@ -3042,6 +3042,44 @@ def test_headphones_are_picked_in_the_player_menu(page):
         )
 
 
+@pytest.mark.parametrize(
+    ("width", "height", "top"), [(390, 844, 600), (844, 390, 100), (1266, 603, 540)]
+)
+def test_the_second_menu_step_is_placed_as_if_opened_anew(page, width, height, top):
+    """Рецензия 23.12: место и размер первого шага сжимали второй."""
+    before = page.viewport_size
+    open_library(page)
+    page.evaluate("path => playQueue([{path, title: 'Loud', artist: 'Loud Band'}], 0)", LOUD_PATH)
+    page.set_viewport_size({"width": width, "height": height})
+    try:
+        page.evaluate("window.eqAvailableWas = eqAvailable; eqAvailable = () => true")
+        second, anew, right = page.evaluate(
+            """top => {
+                const button = document.createElement('button');
+                button.id = 'menuProbe';
+                button.style.cssText = `position:fixed;right:16px;top:${top}px;width:44px;height:44px`;
+                document.body.appendChild(button);
+                openPlayerMore(button);
+                const menu = document.querySelector('.player-more-menu');
+                const box = () => [menu.offsetLeft, menu.offsetTop, menu.offsetWidth, menu.offsetHeight];
+                [...menu.children].find((b) => b.textContent.startsWith('Наушники')).click();
+                const second = box();
+                menu.removeAttribute('style');
+                placePlayerMenu(menu, button);
+                return [second, box(), button.getBoundingClientRect().right];
+            }""",
+            top,
+        )
+        assert second == anew
+        assert abs(second[0] + second[2] - right) <= 1
+    finally:
+        page.evaluate(
+            "closeTrackMenu(); document.getElementById('menuProbe').remove();"
+            " eqAvailable = window.eqAvailableWas"
+        )
+        page.set_viewport_size(before)
+
+
 def test_playlists_page_shows_the_moods_too(page):
     """Ревью 20.12, п. 25: две подборки, а ниже — пустой экран."""
     page.evaluate(

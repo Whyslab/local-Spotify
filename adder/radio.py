@@ -82,7 +82,7 @@ def station(seed_artist: str, need: int, tracks: list[shuffle.Track]) -> set[str
 
 # Своя часть порции: (подходящие, сколько, круг станции, за каким продолжать,
 # зерно, артист станции) → треки по порядку. Служба даёт новое умное
-# (app._radio_engine); по умолчанию — старое, по темпу.
+# (api_shuffle._radio_engine); по умолчанию — старое, по темпу.
 Engine = Callable[
     [list[shuffle.Track], int, "set[str] | None", "shuffle.Track | None", "int | None", str],
     list[shuffle.Track],
