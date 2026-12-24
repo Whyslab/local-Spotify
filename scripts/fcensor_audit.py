@@ -545,15 +545,14 @@ def audit_one(relative: str, path: Path, tags: dict, entry: Entry) -> dict:
             group, why = "other-length", f"у вас {clock(file_len)}, у них {clock(their_len)}"
         lag = compared.get("lag", 0.0)
         alike: list[tuple[float, float, float]] = []  # set for an edit: offsets by chunk
-        clip_offset = lag
+        clip_offset = 0.0  # what is left of the lag once an edit is laid onto the file
 
         def lag_at(t: float) -> float:
             return min(alike, key=lambda c: abs(c[0] - t))[1] if alike else lag
 
-        def clip_lag(_t: float) -> float:
-            return clip_offset
+        def clip_lag(t: float) -> float:
+            return lag_at(t) + clip_offset if alike else lag
 
-        theirs_for_clips = theirs
         if group == "other-mix":
             chunks = local_alignment(path, theirs)
             similar = [c for c in chunks if c[2] >= CHUNK_SAME]
@@ -561,8 +560,8 @@ def audit_one(relative: str, path: Path, tags: dict, entry: Entry) -> dict:
                 edited, alike = True, similar
                 lags = [c[1] for c in alike]
                 shift = f"перемонтирован (сдвиг {min(lags):+.2f}…{max(lags):+.2f} с)"
-                theirs_for_clips = warp(theirs, chunks, warped, file_len)
-                compared = {**censor.compare(path, theirs_for_clips), "edited": True}
+                laid = warp(theirs, chunks, warped, file_len)
+                compared = {**censor.compare(path, laid), "edited": True}
                 group, why = verdict(compared)
                 group, why = ("edited" if group != "muted" else "muted"), f"{shift}; {why}"
                 clip_offset = compared.get("lag", 0.0)
@@ -587,7 +586,9 @@ def audit_one(relative: str, path: Path, tags: dict, entry: Entry) -> dict:
                 group = "listen"
                 why += "; " + ("в тексте на этих местах мата нет" if synced else "текста нет")
         clips = (
-            make_clips(relative, path, theirs_for_clips, _hear_first(compared["spots"], clip_lag))
+            # From their file itself: the warped copy is 16 kHz mono, for comparing
+            # only -- cut from it, a good recording sounded like a telephone.
+            make_clips(relative, path, theirs, _hear_first(compared["spots"], clip_lag))
             if group in KEPT_GROUPS
             else []
         )

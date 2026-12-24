@@ -7,10 +7,13 @@ real shapes (fetched 29.11.2026).
 import argparse
 import importlib.util
 import json
+import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 spec = importlib.util.spec_from_file_location(
@@ -288,3 +291,68 @@ def test_apply_respects_what_was_decided_in_the_player(tmp_path, monkeypatch):
         state[name] = {"group": "censored", "id": str(number), "stamp": stamp}
     audit.apply(tmp_path, state, argparse.Namespace(skip=None, only=None, db=database))
     assert touched == ["other.m4a"]
+
+
+def test_the_excerpt_of_an_edit_keeps_the_sound_of_their_recording(tmp_path, monkeypatch):
+    """24.12.2026: отрывок «перемонтированной» песни резался из черновика для
+    сверки (16 кГц, моно) — чистая версия звучала как телефон."""
+    rate = 44100
+    rng = np.random.default_rng(7)
+    song = rng.normal(0, 0.1, (rate * 40, 2)).astype(np.float32)
+    envelope = np.repeat(rng.uniform(0.2, 1.0, 160), rate // 4)[: len(song), None]
+    song *= envelope.astype(np.float32)
+    # Их монтаж: со второй половины всё на 0,6 с позже.
+    gap = rng.normal(0, 0.05, (int(rate * 0.6), 2)).astype(np.float32)
+    theirs = np.concatenate([song[: rate * 20], gap, song[rate * 20 :]])
+
+    def write(path, sound):
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(rate), "-ac", "2",
+             "-i", "-", "-b:a", "320k", str(path)],
+            input=sound.tobytes(), check=True, timeout=60,
+        )  # fmt: skip
+        return path
+
+    mine = write(tmp_path / "mine.mp3", song)
+    source = write(tmp_path / "source.mp3", theirs)
+    monkeypatch.setattr(audit, "fetch", lambda _url, to: Path(shutil.copy2(source, to)))
+    spots = [(8.0, 8.5, "other"), (30.0, 30.5, "other")]
+    real = audit.censor.compare
+    first = []
+
+    def compare(path, other):
+        # Первая сверка — «другое сведение», вторая — уже по разложенной копии.
+        found = real(path, other)
+        first.append(1)
+        return {**found, "overall": 0.5 if len(first) == 1 else 0.9, "spots": spots}
+
+    monkeypatch.setattr(audit.censor, "compare", compare)
+    entry = audit.Entry(id="1", title="T", artists=["A"], seconds=40.0, audio="x", lyrics=None)
+    result = audit.audit_one(
+        "A/T.m4a", mine, {"duration": 40.0, "artist": "A", "title": "T"}, entry
+    )
+    assert result["group"] == "edited"
+    assert len(result["clips"]) == 2
+    for name in result["clips"]:
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(audit.CLIPS / name), "-f", "f32le",
+             "-ac", "2", "-ar", str(rate), "-"],
+            capture_output=True, check=True, timeout=60,
+        ).stdout  # fmt: skip
+        clip = np.frombuffer(raw, np.float32).reshape(-1, 2)
+        half = int(5.5 * rate)
+        yours, other = clip[: half - 4000], clip[half + int(0.6 * rate) :][: half - 4000]
+        n = min(len(yours), len(other))
+
+        def high(sound, n=n):
+            power = np.abs(np.fft.rfft(sound[:n, 0])) ** 2
+            hz = rate / n
+            return power[int(9000 / hz) : int(14000 / hz)].sum() / power.sum()
+
+        assert high(other) > 0.5 * high(yours)  # верх на месте
+        assert np.corrcoef(other[:, 0], other[:, 1])[0, 1] < 0.5  # и стерео
+        # То же место песни: иначе сравнивать нечего.
+        a, b = yours[:n].mean(1), other[:n].mean(1)
+        cross = np.fft.irfft(np.fft.rfft(a, 2 * n) * np.conj(np.fft.rfft(b, 2 * n)))
+        at = int(np.argmax(cross))
+        assert min(at, 2 * n - at) < 0.05 * rate
