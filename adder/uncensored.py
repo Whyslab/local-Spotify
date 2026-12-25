@@ -2,7 +2,7 @@
 
 ``scripts/fcensor_audit.py`` сверил фонотеку с базой F_ckCensor и сложил рядом
 с собой отрывки «ваш файл, пауза, чистая копия» и сами копии. Здесь это видно в
-плеере («Настройки» → «Фонотека»): по одному треку, с кнопками «Заменить» и
+плеере, на экране «Без цензуры» (adder/clean.py), с кнопками «Заменить» и
 «Оставить». Файл меняется только этой кнопкой и только у этого трека (решение
 владельца 14.12.2026); замена — как у «Починки»: тот же путь, теги и обложка
 прежние, старый звук — в ``repair.BACKUP_DIR``, её можно откатить.
@@ -21,7 +21,6 @@ import logging
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -42,11 +41,6 @@ _cache: dict[Path, tuple[tuple[int, int], dict]] = {}
 # «послушать» — сверка не уверена, решает ухо. Порядок — как здесь.
 KINDS = {"censored": "ready", "censored-edit": "edit", "edited": "edit", "listen": "listen"}
 _ORDER = {kind: n for n, kind in enumerate(KINDS.values())}
-
-# «Заменить все» (ревью 20.12, п. 1): только «готово», по одному, в фоне.
-# Решение владельца 20.12: файлы меняются только по кнопке, но можно все разом.
-_all_lock = threading.Lock()
-_all: dict = {"running": False, "done": 0, "total": 0, "failed": [], "finished": None}
 
 
 def _state(base: Path) -> dict:
@@ -126,65 +120,7 @@ def listing() -> dict:
             }
             for path, entry in _waiting().items()
         ],
-        "all": all_status(),
     }
-
-
-def counts() -> dict:
-    """Для главной: сколько готово к замене и сколько ждёт уха."""
-    waiting = _waiting().values()
-    ready = sum(1 for e in waiting if e["kind"] == "ready")
-    return {"ready": ready, "other": len(waiting) - ready, "all": all_status()}
-
-
-def all_status() -> dict:
-    with _all_lock:
-        return {**_all, "failed": list(_all["failed"])}
-
-
-def replace_all() -> dict:
-    """«Заменить все»: каждый «готовый» трек — как своей кнопкой «Заменить»."""
-    ready = [path for path, entry in _waiting().items() if entry["kind"] == "ready"]
-    if not ready:
-        raise repair.Refused("Готовых к замене треков нет")
-    with _all_lock:
-        if _all["running"]:
-            raise repair.Refused("Замена уже идёт")
-        _all.update(running=True, done=0, total=len(ready), failed=[], finished=None)
-    try:
-        threading.Thread(
-            target=_replace_all, args=(ready,), name="uncensored-all", daemon=True
-        ).start()
-    except RuntimeError:
-        with _all_lock:
-            _all.update(running=False, finished=time.time())
-        raise
-    return all_status()
-
-
-def _replace_all(paths: list[str]) -> None:
-    try:
-        for path in paths:
-            if runtime.shutdown_event.is_set():
-                break
-            try:
-                replace(path, ready_only=True)
-            except repair.Refused as exc:
-                # Решили с другого устройства, пока шёл список, — не сбой.
-                why = "" if "уже нет" in str(exc) else str(exc)
-            except Exception:
-                logger.exception("Без цензуры: %s не заменён", path)
-                why = "Сбой — трек не тронут"
-            else:
-                why = ""
-            with _all_lock:
-                _all["done"] += 1
-                if why:
-                    _all["failed"].append({"path": path, "why": why})
-    finally:
-        with _all_lock:
-            _all.update(running=False, finished=time.time())
-        logger.info("Без цензуры: заменить все — %s", all_status())
 
 
 def clip(path: str, number: int) -> Path:
@@ -231,7 +167,7 @@ def _encode(path: str, copy: Path, fresh: Path) -> None:
 def replace(path: str, ready_only: bool = False) -> dict:
     """«Заменить»: чистая копия — на место этого файла.
 
-    ``ready_only`` — для «Заменить все»: пока шёл список, чистую копию могли
+    ``ready_only`` — для «Исправить всё»: пока шёл список, чистую копию могли
     решить с другого устройства, и под тем же путём остался бы старый клип, —
     а он возвращается только своей кнопкой."""
     from . import library

@@ -456,21 +456,16 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
      * «дальше» ещё раз — тогда этот запуск устарел и не должен ни играть,
      * ни пропускать, ни рисовать. */
     const generation = ++player.generation;
-    player.resumeAt = 0;  // место из прошлого запуска — только для того трека
+    /* Место, с которого просили, — до успеха: не пришла ссылка (туннель ещё
+     * спит) — «Повторить» и сохранённая очередь не начнут трек с начала. */
+    player.resumeAt = options.startAt || 0;
     player.index = position;
     player.switching = true;
     player.reported = false;
     player.started = false;
     player.mixAdopted = false;
-    /* Метка для журнала — какой была очередь, когда трек включили: иначе
-     * переключение режима посреди трека приписывало его не той очереди. */
     const track = player.queue[position];
-    /* Добавленное руками — «manual» в любой очереди: такое пропускают реже,
-     * и оно приукрасило бы умную или обычную. */
-    player.playingMode = track && track.queued ? "manual" : player.queueMode;
-    player.playingDeck = player.deck && player.deck.key && track && !track.queued
-        ? { key: player.deck.key, round: player.deck.round } : null;
-    if (player.playingDeck) deckTick();
+    labelPlaying(track);
     /* Название и строка в списках — сразу, а не когда трек загрузится. Тест на айфоне 24.10:
      * ссылка шла около секунды, всё это время в мини-плеере висел прежний
      * трек, и второй свайп «назад» увёл ещё на один трек — человек видел,
@@ -526,6 +521,9 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         /* Файла больше нет (удалён или заменён на ноутбуке, пока трек ждал в
          * очереди) — тоже пропуск: раньше на нём вставала вся очередь. */
         const gone = e.status === 404;
+        /* 404 трека со стороны — «ещё не скачан», а не «пропал»: раньше плеер
+         * перебирал так всю «Подборку недели» за секунды и вставал (24.12). */
+        if (gone && isOutside(track)) return skipToReady(track, generation, skipped, direction, options);
         /* Нет ничего подряд — значит, нет фонотеки (диск не подключён), а не
          * треков: не перебирать всю подборку по одному запросу. */
         const tooManyGone = gone && skipped >= GONE_SKIPS_MAX;
@@ -543,14 +541,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
                 return played;
             }
         }
-        /* Прежний трек не должен звучать под новым названием: нажатие «играть»
-         * включило бы его снова. Без источника togglePlay пробует этот трек. */
-        player.pauseReason = "смена трека";
-        player.switching = false;
-        player.audio.pause();
-        player.audio.removeAttribute("src");
-        player.audio.load();
-        renderPlayer();
+        stopOnFailed(options);
         if (tooManyGone) setPlayerNote(`Подряд ${tracksWord(skipped + 1)} нет в фонотеке — остановлено`);
         else setPlayerNoteAction(humanError(e), "Повторить", () => { if (generation === player.generation) togglePlay(); });
         return false;
@@ -678,6 +669,62 @@ function trackStarted() {
     extendRadio();
     prefetchNextStream();
     prefetchNextArtwork();
+}
+
+/* Чем помечать прослушивание включённого трека: какой была очередь — иначе
+ * переключение режима посреди трека приписывало его не той. Добавленное руками —
+ * «manual» в любой: такое пропускают реже, и оно приукрасило бы умную или
+ * обычную. И сверка с колодой, если пора. Зовут playAt и mixAdopt. */
+function labelPlaying(track) {
+    player.playingMode = track && track.queued ? "manual" : player.queueMode;
+    player.playingDeck = player.deck && player.deck.key && track && !track.queued
+        ? { key: player.deck.key, round: player.deck.round } : null;
+    if (player.playingDeck) deckTick();
+}
+
+/* Включённый трек со стороны ещё не скачан: сразу к ближайшему по маршруту,
+ * который можно играть, — свой или уже скачанный. Нет такого — остановиться и
+ * сказать об этом: перебор остальных только жёг просьбы скачать. */
+async function skipToReady(track, generation, skipped, direction, options) {
+    requestOutside([outsideKey(track)]);
+    const step = direction < 0 ? -1 : 1;
+    const ahead = [];
+    for (let at = player.order.indexOf(player.index) + step; at >= 0 && at < player.order.length; at += step) {
+        ahead.push(at);
+    }
+    const entry = at => player.queue[player.order[at]];
+    const keys = ahead.map(entry).filter(isOutside).slice(0, 50).map(outsideKey);
+    let states = {};
+    try {
+        const r = keys.length
+            ? await fetchWithin("/api/outside/status?keys=" + keys.join(","), { headers: headers() }, STREAM_URL_TIMEOUT_MS)
+            : null;
+        if (r && r.ok) states = (await r.json()).status || {};
+    } catch (e) { /* не узнать — остаются свои треки */ }
+    if (generation !== player.generation) return false;
+    const name = trackNames(track).title;
+    const found = ahead.find(at => entry(at) && (!isOutside(entry(at)) || states[outsideKey(entry(at))] === "ready"));
+    if (found !== undefined && skipped < player.queue.length) {
+        player.orderAt = found;
+        const played = await playAt(player.order[found], skipped + 1, direction);
+        if (played) setPlayerNote(`«${name}» ещё скачивается — пропущен`);
+        return played;
+    }
+    stopOnFailed(options);
+    setPlayerNoteAction(`«${name}» ещё скачивается`, "Повторить", () => { if (generation === player.generation) togglePlay(); });
+    return false;
+}
+
+/* Трек не включился: прежний не должен звучать под новым названием — нажатие
+ * «играть» включило бы его снова. Без источника togglePlay пробует этот трек. */
+function stopOnFailed(options) {
+    player.pauseReason = "смена трека";
+    player.switching = false;
+    player.resumeAt = options.startAt || 0;
+    player.audio.pause();
+    player.audio.removeAttribute("src");
+    player.audio.load();
+    renderPlayer();
 }
 
 /* ---------------- Треки со стороны ----------------
@@ -2650,6 +2697,7 @@ function applySavedQueue(saved) {
     for (const t of saved.queue) if (t && t.kept && t.kept !== "queued") delete t.kept;
     newQueue(saved.queue);
     player.index = saved.index;
+    player.started = false;  // ещё не звучал: иначе playAt записал бы ему пропуск на 0,0 с
     player.shuffle = ["plain", "smart"].includes(saved.shuffle) ? saved.shuffle : false;
     player.repeat = ["all", "one"].includes(saved.repeat) ? saved.repeat : "off";
     player.queueMode = saved.queueMode || "manual";
@@ -2809,6 +2857,9 @@ function playQueue(tracks, startAt = 0, mode = "manual", source = null, options 
             if (ok === false) { player.shuffle = false; renderPlayerModes(); }
         });
     }
+    /* Обычное включено — тоже по колоде, а не случайно: иначе «Слушать» и
+     * нажатый трек играли уже сыгранное в этом круге (повторы 14 % против 1 %). */
+    if (player.shuffle === "plain" && mode === "manual" && !player.deck && deckable(source)) startDeck(source, true);
 }
 
 /* ---------------- Shuffling ---------------- */
@@ -2839,7 +2890,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
         if (!r || unreachableStatus(r.status)) { await shuffleDownloads(playlist, paths, say, ticket); return; }
         const data = await r.json().catch(() => ({}));
         if (ticket !== player.smartTicket) { say(""); return; }
-        if (!r.ok) { say(data.detail || ("Ошибка " + r.status)); return; }
+        if (!r.ok) { say(humanError(data.detail || ("Ошибка " + r.status))); return; }
         if (!data.queue.length) { say("Нечего играть."); return; }
 
         /* Эту очередь перемешал сервер — маршрут по ней прямой, и кнопка в
@@ -3452,11 +3503,13 @@ function renderNowPanel(track) {
 
             const f = data.features || {};
             const key = f.music_key ? f.music_key + (f.mode ? " " + f.mode : "") : null;
-            renderFacts([
+            const facts = [
                 [f.tempo ? Math.round(f.tempo) : null, "BPM"],
                 [key, "тональность"],
                 [energyWord(f.energy), "энергия"],
-            ]);
+            ];
+            /* Трек ещё не измеряли — три прочерка в ряд ничего не говорят. */
+            renderFacts(facts.some(([value]) => value !== null) ? facts : []);
         })
         .catch(() => { /* the panel simply stays without numbers */ });
 }
@@ -4030,15 +4083,24 @@ function markPlayingRow() {
 /* Последний ответ /api/playlists: из него строятся рельса слева и, на
  * телефоне, список в меню «Ещё». Своей страницы у подборок нет с 30.09.2026. */
 let knownPlaylists = [];
+/* Чем кончился последний запрос: пустой список без ответа — это «не
+ * загрузилось», а не «подборок нет». null — ответа ещё не было. */
+let playlistsLoaded = null;
 
 async function playlists() {
     try {
         const r = await fetch("/api/playlists", { headers: headers() });
-        if (!r.ok) return;
+        if (!r.ok) throw new Error("Ошибка " + r.status);
         knownPlaylists = favouritesFirst(await r.json());
+        playlistsLoaded = true;
         renderRail(knownPlaylists);
         favouritesListed(knownPlaylists);
-    } catch (e) { /* the next poll retries */ }
+    } catch (e) {
+        /* the next poll retries */
+        if (playlistsLoaded) return;
+        playlistsLoaded = false;
+        renderRail(knownPlaylists);
+    }
 }
 
 /* Те же подборки строками в рельсе — с обложкой.
@@ -4259,6 +4321,9 @@ function renderPlaylist() {
         tracksWord(pl.entries.length) + (seconds ? ", " + humanLength(seconds) : "")
         + (isAutoPlaylist(pl.name) ? " · " + AUTO_PLAYLIST_NOTE : "");
 
+    // Играть нечего — кнопки не обещают.
+    for (const play of document.querySelectorAll("#viewPlaylist .playlist-meta .o-capsule")) play.disabled = !pl.entries.length;
+
     const art = document.getElementById("playlistCover");
     art.replaceChildren();
     art.textContent = pl.name === FAVOURITES ? "♥" : pl.name.slice(0, 1).toUpperCase();
@@ -4286,8 +4351,7 @@ function renderPlaylist() {
     filterOpenPlaylist();
     markPlayingRow();
     renderPlaylistOffline();
-    /* «Починка» у «Клипов» (web/repair.js); у остальных прячется. */
-    if (typeof renderRepairs === "function") renderRepairs();
+    renderClipsNote();
     if (typeof renderPlaylistSimilar === "function") renderPlaylistSimilar(pl);
     markAppReady();
 }
@@ -5104,7 +5168,7 @@ async function sendReplacement(path, url, file, choice = {}, entry = null) {
             });
         }
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) { showNotice(data.detail || "Не удалось заменить"); return; }
+        if (!r.ok) { showNotice(humanError(data.detail || "Не удалось заменить")); return; }
         if (data.replaced_with) {
             /* Трек по ссылке уже был в фонотеке — он встал на место сразу. */
             await applyReplacement(was.path, data.replaced_with);
@@ -5670,7 +5734,7 @@ async function savePlaylist(paths, extra = []) {
             }
             return false;
         }
-        if (!r.ok) { setPlaylistNote(data.detail || ("Ошибка " + r.status)); return false; }
+        if (!r.ok) { setPlaylistNote(humanError(data.detail || ("Ошибка " + r.status))); return false; }
         // Записана версия, где отложенное уже учтено; правка, отложенная тем временем, остаётся.
         if (waiting) dropPendingEdit(pl.name, waiting.seq);
         rememberPlaylist(data);
@@ -5881,7 +5945,7 @@ function askNewPlaylist(button) {
     form.setAttribute("aria-label", "Новая подборка");
     const label = document.createElement("span");
     label.className = "row-menu-label";
-    label.textContent = "Новая подборка — станет файлом .m3u в фонотеке";
+    label.textContent = "Название новой подборки";
     const field = document.createElement("input");
     field.type = "text";
     field.className = "row-menu-input";
@@ -5938,7 +6002,7 @@ async function createPlaylist(name) {
         if (r.status === 409 || /already exists/i.test(String(data.detail || ""))) {
             return "Подборка с таким названием уже есть.";
         }
-        if (!r.ok) return data.detail || "Не удалось создать";
+        if (!r.ok) return humanError(data.detail || "Не удалось создать");
     } catch (e) {
         return "Не удалось создать: " + humanError(e);
     }
@@ -5969,6 +6033,7 @@ async function renamePlaylist() {
         }
         saveQueueSoon();
         moveViewSettings(pl.name, next);
+        moveOfflinePlaylist(pl.name, next);
         player.playlist = withPendingEdit(await r.json());
     } catch (e) {
         setPlaylistNote("Не удалось переименовать: " + humanError(e));
@@ -6071,7 +6136,7 @@ async function uploadCover(input) {
             method: "POST", headers: headers(), body,
         });
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) { setPlaylistNote(data.detail || "Не удалось загрузить обложку"); return; }
+        if (!r.ok) { setPlaylistNote(humanError(data.detail || "Не удалось загрузить обложку")); return; }
     } catch (e) {
         setPlaylistNote("Не удалось загрузить обложку: " + humanError(e));
         return;

@@ -106,6 +106,10 @@ def _outside_stays_offline(monkeypatch, tmp_path, request):
     from adder import studio
 
     monkeypatch.setattr(studio, "_search", lambda query, limit: None)
+    # Широкий поиск чистой записи (test_clean_search.py) — SoundCloud и YouTube.
+    from adder import clean_search
+
+    monkeypatch.setattr(clean_search, "versions", lambda *a, **k: [])
     monkeypatch.setattr(studio, "kind", lambda video_id: None)
     monkeypatch.setattr(studio, "describe", lambda video_id: None)
     # «Починка» («Клипы»): скачанные версии и бэкапы — в папку теста, а

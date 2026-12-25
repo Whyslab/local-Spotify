@@ -140,6 +140,33 @@ def test_an_unreadable_file_is_not_tried_every_ten_minutes(song, monkeypatch):
     assert leveling.fresh() == {}
 
 
+def test_a_missing_ffmpeg_does_not_switch_a_track_off_for_good(song, monkeypatch):
+    """Ревью 25.12: сбой запуска записывался как «кривой нет», и файл больше не меряли."""
+    with monkeypatch.context() as m:
+        m.setattr(leveling.subprocess, "run", _no_ffmpeg)
+        assert leveling.backfill() == (0, 1)
+    assert leveling.backfill() == (1, 0)
+    assert leveling.fresh()
+
+
+def _no_ffmpeg(*args, **kwargs):
+    raise FileNotFoundError("ffmpeg")
+
+
+def test_a_measurement_that_times_out_is_left_for_the_next_start(song, monkeypatch):
+    calls = []
+
+    def slow(command, **kwargs):
+        calls.append(command)
+        raise subprocess.TimeoutExpired(command, 120)
+
+    monkeypatch.setattr(leveling, "_slow", set())
+    monkeypatch.setattr(leveling.subprocess, "run", slow)
+    assert leveling.backfill() == (0, 1)
+    assert leveling.backfill() == (0, 0) and len(calls) == 1
+    assert not db.db_query("SELECT * FROM levels")
+
+
 def test_the_page_gets_the_curves_and_304_when_nothing_changed(song):
     leveling.backfill()
     client = TestClient(app)

@@ -32,10 +32,10 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from adder import ear, runtime  # noqa: E402
+from adder import notify as notifications  # noqa: E402
 
 MODELS = runtime.PROJECT / "models" / "whisper"
 LOCK = runtime.PROJECT / "ear-check.lock"
-NOTIFY = Path.home() / ".local" / "bin" / "sys-notify"
 RATE = 16000
 MAX_TOKENS = 215  # длиннее — модель режет окно, вероятности бессмысленны
 # Дальше не слушаем: часовой микс с текстом съел бы память службы (рецензия 21.12).
@@ -173,27 +173,12 @@ def morning_note(checked: int, flagged: int) -> str:
     return (
         f"Проверено {checked} {_plural(checked, 'трек', 'трека', 'треков')}, "
         f"{flagged} {_plural(flagged, 'похоже заглушён', 'похоже заглушены', 'похоже заглушены')}. "
-        "Список — в Настройках, «Послушай»."
+        "Чистые записи ищу сам — экран «Без цензуры»."
     )
 
 
 def notify(text: str) -> None:
-    if not NOTIFY.exists():
-        print("sys-notify нет — уведомление пропущено", flush=True)
-        return
-    subprocess.run(
-        [
-            str(NOTIFY),
-            "-a",
-            "local-Spotify",
-            "-i",
-            "audio-x-generic",
-            "Ночная проверка на слух",
-            text,
-        ],
-        timeout=30,
-        check=False,
-    )
+    notifications.night("Ночная проверка на слух", text)
 
 
 def main() -> int:
@@ -226,6 +211,10 @@ def main() -> int:
         return run(args)
 
 
+# Столько сбоев подряд — сломано прослушивание (как в time_lyrics.py), а не треки.
+BROKEN = 3
+
+
 def model_ready() -> bool:
     """Без пакета или модели — молча мимо, не сбой каждую ночь и каждую замену."""
     if importlib.util.find_spec("faster_whisper") is None:
@@ -250,6 +239,7 @@ def run(args: argparse.Namespace) -> int:
     started = time.monotonic()
     checked = flagged = 0
     done: set[str] = set()
+    failed: list[tuple[dict, dict | None, str]] = []  # подряд, ещё не записаны
     over = False
     while jobs and not over:
         for job in jobs:
@@ -260,13 +250,22 @@ def run(args: argparse.Namespace) -> int:
             done.add(job["path"])
             # Сначала «не закончена»: убитый по памяти процесс ничего не запишет,
             # и тот же трек вставал бы первым каждую ночь (рецензия 21.12).
+            before = ear.before_check(job["path"])
             ear.mark_started(job["path"], job["stamp"])
             try:
                 words, scored = model.score(job["file"], job["synced"])
             except Exception as exc:  # noqa: BLE001 — один битый файл не останавливает ночь
-                ear.record(job["path"], job["stamp"], [], error=str(exc)[:300])
+                failed.append((job, before, str(exc)[:300]))
                 print("ошибка", job["path"], repr(exc)[:200], flush=True)
+                if len(failed) >= BROKEN:
+                    print(f"{BROKEN} сбоя подряд — дело не в треках, хватит на сегодня", flush=True)
+                    over = True
+                    break
                 continue
+            # Этот прослушался — значит, те перед ним не вышли сами по себе.
+            for bad, _, error in failed:
+                ear.record(bad["path"], bad["stamp"], [], error=error)
+            failed.clear()
             checked += 1
             if ear.record(job["path"], job["stamp"], words, scored=scored):
                 flagged += 1
@@ -274,6 +273,13 @@ def run(args: argparse.Namespace) -> int:
         # Просьбы, пришедшие во время проверки: systemctl start идущей службы
         # ничего не делает, и они ждали бы следующей ночи (рецензия 21.12).
         jobs = [j for j in ear.due(set()) if j["path"] not in done]
+    for job, before, error in failed:
+        if len(failed) >= BROKEN:
+            ear.forgive(job["path"], before)
+        elif checked or (before and before["state"] == ear.CHECKING):
+            ear.record(job["path"], job["stamp"], [], error=error)
+        # Иначе не прослушался никто, а проверяли один-два: трек виноват или
+        # модель — неизвестно. Остаётся «проверяется», и следующая ночь попробует ещё раз.
     left = len([j for j in ear.due(set() if args.asked else None) if j["path"] not in done])
     ear.record_run(checked, flagged, left)
     if flagged and not args.asked:

@@ -55,9 +55,27 @@ def test_failed_track_is_reported_as_failure(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         sys, "argv", ["analyze_audio.py", "--library", str(library), "--db", str(db)]
     )
+    monkeypatch.setattr(module, "tell_new_failures", lambda failed, file: None)
 
     assert module.main() == 1
     assert "с ошибкой 1" in capsys.readouterr().out
+
+
+def test_a_new_failure_is_told_once(tmp_path, monkeypatch):
+    """В юните у шага «-», чтобы один трек не отменял всю ночь: о сбое говорит сам."""
+    from adder import notify
+
+    module = _load_script()
+    told: list[str] = []
+    monkeypatch.setattr(notify, "night", lambda title, text: told.append(text))
+    known = tmp_path / "analysis-failures.json"
+
+    module.tell_new_failures({"A/x.m4a": "не читается"}, known)
+    module.tell_new_failures({"A/x.m4a": "не читается"}, known)
+    assert len(told) == 1 and "A/x.m4a" in told[0]
+    module.tell_new_failures({}, known)  # починили — забыт
+    module.tell_new_failures({"A/x.m4a": "опять"}, known)
+    assert len(told) == 2
 
 
 def test_measured_track_is_stored_and_reported_ok(tmp_path, monkeypatch, capsys):

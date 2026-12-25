@@ -129,6 +129,23 @@ def track_failed(name: str, reason: str) -> None:
     _failed.add(f"{name}: {reason}")
 
 
+SYS_NOTIFY = Path.home() / ".local" / "bin" / "sys-notify"
+
+
+def night(title: str, text: str) -> None:
+    """Уведомление ночного скрипта — через очередь sys-notify: экран в это время
+    погашен, и показанное сразу никто бы не увидел."""
+    if not SYS_NOTIFY.exists():
+        print("sys-notify нет — уведомление пропущено", flush=True)
+        return
+    subprocess.run(
+        [str(SYS_NOTIFY), "-a", APP_NAME, "-i", ICON, title, text],
+        env=_environment(),
+        timeout=30,
+        check=False,
+    )
+
+
 def flush_now() -> None:
     """Show whatever is gathered without waiting (used at shutdown and in tests)."""
     for batch in (_added, _failed):

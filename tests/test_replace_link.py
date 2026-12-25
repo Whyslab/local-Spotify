@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from mutagen.mp4 import MP4
 
 from adder import config, db, enrich, ingest, library, runtime, studio
 from adder import queue as adder_queue
@@ -459,3 +460,79 @@ def test_names_are_kept_only_when_it_is_the_same_song():
     assert same("Песня (Remix)", "Песня (remix) [Official Video]", "X")
     assert not same("Song", "Song (Live)", "X")
     assert not same("Песня", "Песня [Акустика]", "X")
+
+
+def _run(client, **body):
+    response = client.post("/api/replace", json=body)
+    assert response.status_code == 200, response.text
+    tid = response.json()["task"]
+    url = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))[0]["url"]
+    while not runtime.TASK_QUEUE.empty():
+        runtime.TASK_QUEUE.get_nowait()
+        runtime.TASK_QUEUE.task_done()
+    adder_queue.process(tid, url)
+    library.invalidate_library_index()
+    return tid
+
+
+@pytest.fixture()
+def two_links(client, monkeypatch):
+    monkeypatch.setattr(
+        ingest,
+        "yt_meta",
+        lambda url: {"id": url.rsplit("=", 1)[-1], "title": "A - Song", "duration": 1},
+    )
+
+    def download(url, vid):
+        target = runtime.TMP_DIR / f"{vid}.m4a"
+        shutil.copy(FIXTURE, target)
+        audio = MP4(target)
+        audio["\xa9cmt"] = [vid]  # у каждой ссылки свои байты
+        audio.save()
+        return target
+
+    monkeypatch.setattr(ingest, "yt_download", download)
+    return client
+
+
+def _path_of(tid):
+    return db.db_query("SELECT result_path FROM tasks WHERE id = ?", (tid,))[0]["result_path"]
+
+
+def test_a_track_can_go_back_to_the_link_it_had_before(two_links):
+    """Ревью 25.12: замена A → B → A отвечала «уже качается — подожди» навсегда."""
+    now = _path_of(_run(two_links, path=OLD, url="https://youtu.be/linkAAAAAAA", choice="link"))
+    now = _path_of(_run(two_links, path=now, url="https://youtu.be/linkBBBBBBB", choice="link"))
+    now = _path_of(_run(two_links, path=now, url="https://youtu.be/linkAAAAAAA", choice="link"))
+    assert library.row_for(now)["source"].endswith("linkAAAAAAA")
+
+
+def test_a_replacement_cut_by_a_restart_is_finished_not_called_needless(two_links):
+    tid = _run(two_links, path=OLD, url="https://youtu.be/linkAAAAAAA", choice="link")
+    now = _path_of(tid)
+    url = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))[0]["url"]
+    # Файл уже на месте, а служба упала до отметок: задача вернулась в очередь.
+    db.db_exec("DELETE FROM replaced_in_place")
+    db.task_update(tid, status="queued", replace_of=now, replace_outcome=None, warning=None)
+    adder_queue.process(tid, url)
+    task = db.db_query("SELECT * FROM tasks WHERE id = ?", (tid,))[0]
+    assert (task["status"], task["replace_outcome"], task["warning"]) == ("done", 1, None)
+    assert db.db_query("SELECT path FROM replaced_in_place") == [{"path": now}]
+
+
+def test_a_link_already_in_the_library_leaves_klipy_too(two_links):
+    from adder import playlists, repair
+
+    now = _path_of(_run(two_links, path=OLD, url="https://youtu.be/linkAAAAAAA", choice="link"))
+    bad = "Другой/Singles/Клип.m4a"
+    (config.LIBRARY / bad).parent.mkdir(parents=True)
+    shutil.copy(FIXTURE, config.LIBRARY / bad)
+    library.invalidate_library_index()
+    playlists.create(repair.PLAYLIST, [bad])
+    response = two_links.post(
+        "/api/replace",
+        json={"path": bad, "url": "https://youtu.be/linkAAAAAAA", "choice": "link"},
+    )
+    assert response.json()["replaced_with"] == now
+    path = playlists.playlist_path(repair.PLAYLIST)
+    assert not path.exists() or not playlists.read(repair.PLAYLIST).entries

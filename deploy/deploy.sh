@@ -121,7 +121,20 @@ restore_units() {
 
 install() {
   rm -f "$RESTARTED"
+  packages || return 1
   RESTART_MARK="$RESTARTED" "$REPO/deploy/install.sh" 9>&-
+}
+
+# Список пакетов между версиями поменялся — поставить те, что нужны коду, который
+# сейчас в папке (и при возврате тоже). Без этого служба с новой зависимостью не
+# вставала, а с ленивым импортом вставала и ломалась позже.
+packages() {
+  local list
+  for list in adder/requirements.txt scripts/requirements-analysis.txt scripts/requirements-ear.txt; do
+    if [[ ! -f "$list" ]] || git diff --quiet "$OLD" "$NEW" -- "$list"; then continue; fi
+    echo "Пакеты: $list изменился — ставлю"
+    .venv/bin/pip install -q -c requirements-lock.txt -r "$list" 9>&- || return 1
+  done
 }
 
 # OLD — что выложено, NEW — что выкладывать; правки и чужая ветка — отказ.

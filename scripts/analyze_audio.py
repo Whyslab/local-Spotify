@@ -18,6 +18,7 @@ changed is never measured twice.
 
 import argparse
 import hashlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -315,12 +316,13 @@ def main() -> int:
         if args.limit and len(pending) >= args.limit:
             break
 
-    done = failed = 0
+    done = 0
+    failed: dict[str, str] = {}
     started = time.monotonic()
 
     for rel, digest, features, error in measure_all(pending, args.jobs):
         if error is not None:
-            failed += 1
+            failed[rel] = error[:200]
             print(f"  ✗ {rel}: {error[:90]}", flush=True)
             continue
 
@@ -348,21 +350,47 @@ def main() -> int:
         if done % 10 == 0:
             elapsed = time.monotonic() - started
             rate = done / elapsed if elapsed else 0
-            remaining = len(pending) - done - failed
+            remaining = len(pending) - done - len(failed)
             eta = remaining / rate if rate else 0
             print(
-                f"  {done} готово, {skipped} без изменений, {failed} с ошибкой, "
+                f"  {done} готово, {skipped} без изменений, {len(failed)} с ошибкой, "
                 f"осталось ~{remaining} (~{eta / 60:.0f} мин)",
                 flush=True,
             )
 
-    print(f"Итог: измерено {done}, пропущено {skipped}, с ошибкой {failed}", flush=True)
+    print(f"Итог: измерено {done}, пропущено {skipped}, с ошибкой {len(failed)}", flush=True)
     con.close()
     # A failed track has to reach the caller as a failure. Returning 0 here is
     # what hid the numba cache error above: the adder only logs when the exit
     # code is non-zero, so nine tracks went unmeasured without a single line in
     # the journal.
+    if not args.only and not args.limit:
+        tell_new_failures(failed, args.db.with_name("analysis-failures.json"))
     return 1 if failed else 0
+
+
+def tell_new_failures(failed: dict[str, str], known_file: Path) -> None:
+    """Уведомить о треках, которые не измерились впервые. Код возврата ночного
+    шага не останавливает следующие («-» в юните), и сам по себе не виден."""
+    try:
+        known = json.loads(known_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    fresh = [rel for rel in failed if rel not in known]
+    if failed != known:
+        try:
+            known_file.write_text(
+                json.dumps(failed, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+        except OSError as exc:
+            print(f"не запомнил сбои: {exc}", flush=True)
+    if fresh:
+        from adder import notify
+
+        notify.night(
+            "Ночной замер темпа и тональности",
+            f"Не измерилось: {len(fresh)}. Первый — {fresh[0]}",
+        )
 
 
 if __name__ == "__main__":

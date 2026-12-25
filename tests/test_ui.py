@@ -2950,15 +2950,26 @@ def test_retry_button_appears_only_with_failures(page):
     db.db_exec("DELETE FROM tasks WHERE url = 'https://www.youtube.com/watch?v=ui-failed'")
 
 
+def _clean(items, **more):
+    """Ответ /api/clean с этими строками."""
+    done = {"running": False, "done": 0, "total": 0, "failed": [], "finished": None}
+    return {"items": items, "unchecked": [], "replaced": {"items": [], "bytes": 0}, "all": done,
+            "auto": False, "last_check": None, **more}  # fmt: skip
+
+
+def _clean_item(path, title, state="ready", **more):
+    return {"path": path, "title": title, "artist": "<b>A</b>", "state": state, "from": "search",
+            "text": "Слово «дурь» заглушено на 0:26", "offer": "Верну слово.", "id": "word-1",
+            "listen": ["current", "candidate"] if state in ("ready", "choose") else [], "at": None,
+            "heard": False, "retry": False, "old": False, **more}  # fmt: skip
+
+
 def test_settings_start_with_what_waits_for_a_decision(page):
     """Ревью 20.12, п. 22: ffmpeg и путь к папке лежали вперемешку с важным."""
     sound = {"checked": 5, "total": 5, "bad": [], "fixed": []}
     page.route("**/api/sound", lambda route: route.fulfill(
         status=200, content_type="application/json", body=json.dumps(sound)))  # fmt: skip
-    for quiet in ("uncensored", "ear", "repairs/replaced", "repairs/unchecked"):
-        page.route(f"**/api/{quiet}", lambda route: route.fulfill(
-            status=200, content_type="application/json",
-            body=json.dumps({"items": [], "bytes": 0, "all": {"running": False}})))  # fmt: skip
+    page.route("**/api/clean", lambda route: route.fulfill(json=_clean([])))
     try:
         page.evaluate("showServiceDuplicates(0); switchView('viewService')")
         titles = page.locator("#viewService .settings-title").all_text_contents()
@@ -2971,14 +2982,14 @@ def test_settings_start_with_what_waits_for_a_decision(page):
         nothing = page.locator(".settings-nothing")
         nothing.wait_for(state="visible")
         # A list that did not load may hold something: no "all done" then.
-        page.route("**/api/ear", lambda route: route.fulfill(status=503, body="{}"))
-        page.evaluate("loadEar()")
+        page.unroute("**/api/clean")
+        page.route("**/api/clean", lambda route: route.fulfill(status=503, body="{}"))
+        page.evaluate("loadClean()")
         nothing.wait_for(state="hidden")
         assert page.locator("#serviceOffline").is_visible()
-        page.unroute("**/api/ear")
-        page.route("**/api/ear", lambda route: route.fulfill(
-            status=200, content_type="application/json", body='{"items": []}'))  # fmt: skip
-        page.evaluate("loadEar()")
+        page.unroute("**/api/clean")
+        page.route("**/api/clean", lambda route: route.fulfill(json=_clean([])))
+        page.evaluate("loadClean()")
         nothing.wait_for(state="visible")
         # Bad sound waits for the user: the same row moves up with its list.
         sound["bad"] = [{"path": LOUD_PATH, "title": "Loud", "artist": "Loud Band", "state": "old",
@@ -2996,8 +3007,8 @@ def test_settings_start_with_what_waits_for_a_decision(page):
         assert "ffmpeg" in page.locator("#health").inner_text()
         state.locator("summary").click()
     finally:
-        for quiet in ("sound", "uncensored", "ear", "repairs/replaced", "repairs/unchecked"):
-            page.unroute(f"**/api/{quiet}")
+        page.unroute("**/api/sound")
+        page.unroute("**/api/clean")
         page.evaluate("switchView('viewHome')")
 
 
@@ -3137,15 +3148,20 @@ def test_album_search_lists_choices_and_downloads_the_chosen_one(page):
 
     def import_album(route):
         imported.append(route.request.post_data_json)
-        route.fulfill(
+        route.fulfill(status=202, json={"job": "al1", "state": "running"})
+
+    page.route("**/api/import-album", import_album)
+    page.route(
+        "**/api/import-playlist/al1",
+        lambda route: route.fulfill(
             json={
+                "state": "done",
                 "read": 12,
                 "queued": 11,
                 "unmatched": [{"artist": "Radiohead", "title": "Lucky"}],
             }
-        )
-
-    page.route("**/api/import-album", import_album)
+        ),
+    )
     page.evaluate("switchView('viewAdd')")
     page.fill("#searchQuery", "radiohead ok computer")
     page.locator("#viewAdd").get_by_role("button", name="Альбом", exact=True).click()
@@ -7512,114 +7528,6 @@ def test_a_saved_copy_with_old_tags_gives_way_to_the_server(page):
 
 REPAIR_LOUD = "Loud Band/Singles/Loud.opus"
 REPAIR_QUIET = "Quiet Band/Singles/Quiet.m4a"
-REPAIR_ITEMS = [
-    {"path": REPAIR_LOUD, "status": "ready", "auto": False, "reason": "", "error": "",
-     "problems": [{"kind": "words", "text": "Заглушены слова: «Курим» (0:30)", "at": 30.0}],
-     "candidates": [{"video_id": "upl", "kind": "upload", "title": "Loud Band - Loud",
-                     "duration": 12, "muted": [], "unsure": [], "scenes": False}],
-     "best": "upl", "better": True, "place": {"at": 29.0, "candidate_at": 29.0},
-     "listen": {"current": True, "candidate": True}, "failed": [], "lyrics_note": ""},
-    {"path": REPAIR_QUIET, "status": "queued", "auto": True,
-     "reason": "студийная не сверена", "error": ""},
-]  # fmt: skip
-
-
-def _klipy_page(page, items):
-    """«Клипы» с двумя треками и ответом /api/repairs = ``items``."""
-    state = {"items": items, "sent": []}
-    klipy = {"name": "Клипы", "revision": "r1", "cover": False, "entries": [
-        {"index": 0, "path": REPAIR_LOUD, "title": "Loud", "artist": "Loud Band", "album": "",
-         "duration": 12},
-        {"index": 1, "path": REPAIR_QUIET, "title": "Quiet", "artist": "Quiet Band", "album": "",
-         "duration": 12}]}  # fmt: skip
-
-    def tracks(route):
-        route.fulfill(json=klipy)
-
-    def repairs(route):
-        route.fulfill(json={"playlist": "Клипы", "items": state["items"], "ready": 1, "working": 1})
-
-    def action(route):
-        state["sent"].append((route.request.url.rsplit("/", 1)[-1], route.request.post_data_json))
-        state["items"] = state["items"][1:]
-        route.fulfill(json={"path": REPAIR_LOUD, "kept": True})
-
-    page.route("**/api/playlists/%D0%9A%D0%BB%D0%B8%D0%BF%D1%8B/tracks", tracks)
-    page.route("**/api/repairs", repairs)
-    page.route("**/api/repairs/keep", action)
-    page.evaluate("openPlaylist('Клипы')")
-    page.wait_for_function("document.querySelectorAll('.repair-card').length > 0")
-    return state
-
-
-def _unroute_klipy(page):
-    page.unroute("**/api/playlists/%D0%9A%D0%BB%D0%B8%D0%BF%D1%8B/tracks")
-    page.unroute("**/api/repairs")
-    page.unroute("**/api/repairs/keep")
-
-
-def test_klipy_shows_a_repair_card_per_track(page):
-    _klipy_page(page, REPAIR_ITEMS)
-    try:
-        cards = page.locator(".repair-card")
-        assert cards.count() == 2
-        first = cards.nth(0).inner_text()
-        assert "Заглушены слова: «Курим» (0:30)" in first
-        assert "Лучшая версия: чужая загрузка «Loud Band - Loud» · 0:12" in first
-        for name in ("▶ Сейчас (0:29)", "▶ Кандидат", "Заменить", "Ссылка: вставить",
-                     "Оставить как есть"):  # fmt: skip
-            assert cards.nth(0).get_by_role("button", name=name).count() == 1, name
-        # On the buttons themselves -- short words: with «Вставить ссылку» each
-        # took a row of its own on the phone (review 20.12, item 21).
-        shown = cards.nth(0).locator("button").all_text_contents()
-        assert shown == ["▶ Сейчас", "▶ Кандидат", "Заменить", "Ссылка", "Оставить"]
-        second = cards.nth(1).inner_text()
-        assert "Положила служба: студийная не сверена" in second and "В очереди" in second
-        assert cards.nth(1).get_by_role("button", name="Заменить").count() == 0
-        grey = page.evaluate(
-            "(() => { const probe = document.createElement('button'); document.body.append(probe);"
-            " const plain = getComputedStyle(probe).backgroundColor; probe.remove();"
-            " return [...document.querySelectorAll('.repair-card button')]"
-            "  .filter(b => getComputedStyle(b).backgroundColor === plain).map(b => b.textContent); })()"
-        )
-        assert grey == []
-    finally:
-        _unroute_klipy(page)
-
-
-def test_keep_as_is_takes_the_card_away(page):
-    state = _klipy_page(page, REPAIR_ITEMS)
-    try:
-        page.locator(".repair-card").nth(0).get_by_role("button", name="Оставить как есть").click()
-        page.wait_for_function(
-            "document.getElementById('playerNote').textContent.includes('Оставлен как есть')"
-        )
-        page.wait_for_function("document.querySelectorAll('.repair-card').length === 1")
-        assert state["sent"] == [("keep", {"path": REPAIR_LOUD, "video_id": "upl"})]
-    finally:
-        _unroute_klipy(page)
-
-
-def test_paste_a_link_opens_replace_by_link_under_the_track(page):
-    _klipy_page(page, REPAIR_ITEMS)
-    try:
-        page.locator(".repair-card").nth(0).get_by_role("button", name="Ссылка").click()
-        form = page.locator(".row-menu-form")
-        form.wait_for()
-        assert form.get_by_role("button", name="Заменить по ссылке").count() == 1
-        page.keyboard.press("Escape")
-    finally:
-        _unroute_klipy(page)
-
-
-def test_repair_cards_are_only_on_klipy(page):
-    _klipy_page(page, REPAIR_ITEMS)
-    _unroute_klipy(page)
-    page.evaluate(
-        "player.playlist = {name: 'Другая', revision: 'r', entries: []}; renderPlaylist()"
-    )
-    page.wait_for_function("document.getElementById('playlistRepair').hidden")
-    assert page.locator(".repair-card").count() == 0
 
 
 def test_copies_the_server_named_as_replaced_skip_the_per_pass_limit(page):
@@ -8694,6 +8602,262 @@ def test_handoff_bar_continues_what_played_elsewhere(page, monkeypatch):
     assert answer["yield"] is True
 
 
+def test_taking_over_writes_down_what_played_here_and_no_ghost_skip(page):
+    """Ревью 25.12: «Продолжить» теряло прослушивание этого устройства и писало
+    новому треку пропуск на 0,0 с — он портил вкус и двигал колоду."""
+    sent = page.evaluate(
+        f"""async () => {{
+            const real = window.fetch, realPlayAt = playAt, sent = [];
+            window.fetch = (url, options) => {{
+                if (String(url).endsWith('/api/plays')) {{
+                    sent.push(JSON.parse(options.body));
+                    return Promise.resolve(new Response('{{}}', {{status: 200}}));
+                }}
+                return real(url, options);
+            }};
+            try {{
+                player.queue = [{LOUD}]; player.index = 0; buildOrder(0);
+                player.started = true; player.reported = false;
+                handoff.offer = {{
+                    now: {{ track: {QUIET}, index: 0, at: 7 }}, at: 7,
+                    saved: {{ v: 1, queue: [{QUIET}], index: 0 }},
+                }};
+                playAt = async () => {{ reportPlay(false); return true; }};
+                takeHandoff();
+                await new Promise(r => setTimeout(r, 200));
+            }} finally {{ window.fetch = real; playAt = realPlayAt; player.queue = []; player.index = -1; }}
+            return sent.map(b => b.path);
+        }}"""
+    )
+    assert sent == [LOUD_PATH]
+
+
+OUTSIDE_KEYS = [f"{n:016x}" for n in range(1, 26)]
+
+
+def _outside_queue(extra=""):
+    rows = ", ".join(
+        f"{{path: 'outside:{key}', title: 'Чужая {n}', artist: 'Кто-то', outside: true}}"
+        for n, key in enumerate(OUTSIDE_KEYS)
+    )
+    return f"[{rows}{extra}]"
+
+
+def test_next_onto_a_track_still_downloading_goes_to_the_nearest_ready_one(page):
+    """24.12: в «Подборке недели» дальше шли нескачанные, плеер за секунды перебрал
+    двадцать «пропавших» и встал с «нет в фонотеке»."""
+    asked, wanted = [], []
+    page.on("request", lambda r: asked.append(r.url) if "/api/stream-url" in r.url else None)
+    page.route(
+        "**/api/outside/prefetch",
+        lambda route: (
+            wanted.extend(route.request.post_data_json["keys"]),
+            route.fulfill(json={"status": {}}),
+        ),
+    )
+    page.route("**/api/outside/status*", lambda route: route.fulfill(json={"status": {}}), times=1)
+    try:
+        # Скачанных нет вовсе: остановка с понятным словом, а не перебор.
+        page.evaluate(f"playQueue({_outside_queue()}, 0, 'manual', {{kind: 'weekly'}}); true")
+        page.get_by_text("«Чужая 0» ещё скачивается").wait_for()
+        assert page.evaluate("player.index") == 0 and page.evaluate("player.switching") is False
+        # Сам трек и ссылка на следующий, взятая заранее, — а не вся очередь.
+        assert len({u for u in asked if "outside" in u}) <= 2, asked
+        assert set(wanted) == {OUTSIDE_KEYS[0]}
+
+        # Есть что играть — сразу туда.
+        page.evaluate(f"playQueue({_outside_queue(', ' + LOUD)}, 3, 'manual', {{kind: 'weekly'}})")
+        page.wait_for_function(
+            f"player.queue[player.index].path === '{LOUD_PATH}' && player.audio.currentTime > 0"
+        )
+        assert len({u for u in asked if "outside" in u}) <= 4, asked
+    finally:
+        page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+def test_a_failed_start_keeps_the_place_in_the_track(page):
+    """Ярлык открыт, туннель ещё спит: «играть» не вышло — «Повторить» начинало с нуля."""
+    page.route("**/api/stream-url*", lambda route: route.fulfill(status=503, body=""))
+    page.evaluate(
+        f"player.audio.removeAttribute('src'); player.queue = [{LOUD}]; player.index = 0;"
+        " buildOrder(0); player.resumeAt = 7; togglePlay(); true"
+    )
+    page.get_by_role("button", name="Повторить").wait_for()
+    assert page.evaluate("player.resumeAt") == 7
+    page.unroute("**/api/stream-url*")
+    page.evaluate("togglePlay(); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 7")
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+def test_a_playlist_put_on_while_shuffle_is_lit_goes_by_the_deck(page):
+    """Ревью 25.12: перемешивание уже горит, нажали «Слушать» — порядок был случайным,
+    и сыгранное в этом круге звучало снова (повторы 14 % против 1 % у колоды)."""
+    got = page.evaluate(
+        """async () => {
+            const realPlayAt = playAt, realFetch = fetchDeck, asked = [];
+            playAt = async (i) => { player.index = i; return true; };
+            fetchDeck = async (action, deck) => {
+                asked.push(deck.playlist);
+                return { key: 'playlist:Мои', round: 2, order: ['c', 'b'], next: null, left: 2, total: 4 };
+            };
+            try {
+                player.shuffle = 'plain';
+                const tracks = ['a', 'b', 'c', 'd'].map(p => ({ path: p, title: p }));
+                playQueue(tracks, 0, 'manual', { kind: 'playlist', name: 'Мои' });
+                await new Promise(r => setTimeout(r, 50));
+                const route = player.order.map(i => player.queue[i].path);
+                const deck = player.deck && player.deck.key;
+                playQueue(tracks, 0, 'manual', null);  // альбом: колоды у него нет
+                return { asked, route, deck, album: player.deck };
+            } finally { playAt = realPlayAt; fetchDeck = realFetch; setShuffle(false); player.queue = []; player.index = -1; }
+        }"""
+    )
+    # «d» уже сыгран в этом круге на другом устройстве.
+    assert got == {
+        "asked": ["Мои"],
+        "route": ["a", "c", "b"],
+        "deck": "playlist:Мои",
+        "album": None,
+    }
+
+
+def test_removing_one_downloaded_playlist_leaves_what_another_needs(page):
+    """Ревью 25.12: трек из двух скачанных подборок стирался вместе с первой убранной."""
+    entries = {
+        "Обе": [{"path": LOUD_PATH, "title": "Loud"}, {"path": QUIET_PATH, "title": "Quiet"}],
+        "Одна": [{"path": LOUD_PATH, "title": "Loud"}],
+    }
+    for name, rows in entries.items():
+        playlists.create(name, [row["path"] for row in rows])
+    _controlled(page)
+    put = "async ([name, entries]) => { player.playlist = {name, entries}; await FN(); }"
+    try:
+        for name, rows in entries.items():
+            page.evaluate(put.replace("FN", "downloadPlaylist"), [name, rows])
+        page.evaluate(put.replace("FN", "removePlaylistDownloads"), ["Обе", entries["Обе"]])
+        assert page.evaluate(f"[isDownloaded('{LOUD_PATH}'), isDownloaded('{QUIET_PATH}')]") == [
+            True,
+            False,
+        ]
+        page.get_by_text("есть и в «Одна»").wait_for()
+        page.evaluate(put.replace("FN", "removePlaylistDownloads"), ["Одна", entries["Одна"]])
+        assert page.evaluate(f"isDownloaded('{LOUD_PATH}')") is False
+    finally:
+        page.evaluate("player.playlist = null; removeAllDownloads()")
+        for name in entries:
+            playlists.playlist_path(name).unlink()
+
+
+def test_the_reason_of_a_failed_download_is_on_the_screen(page):
+    """Причина ошибки и предупреждение о похожем треке лежали в строке, но
+    стиль прятал их целиком: загрузка не удалась — и ни слова почему."""
+    page.evaluate(
+        """() => {
+            switchView("viewAdd");
+            const why = "Видео недоступно в этой стране, а чистой версии у правообладателя нет и не было";
+            const row = trackRow({ title: "Песня", artist: "Кто-то", status: "error", error: why,
+                                   warning: "похоже на Кто-то/Singles/Песня.m4a" });
+            row.id = "failedRow";
+            document.getElementById("viewAdd").append(row);
+        }"""
+    )
+    lines = page.locator("#failedRow .track-album")
+    assert lines.count() == 2
+    assert lines.nth(0).is_visible() and lines.nth(1).is_visible()
+    assert page.evaluate(
+        "(() => { const e = document.querySelector('#failedRow .track-why');"
+        " return e.scrollWidth <= e.clientWidth + 1; })()"
+    ), "причина обрезана"
+
+
+def test_server_words_reach_the_screen_in_russian(page):
+    said = page.evaluate(
+        """() => ["Queue full. Current: 50, Max: 50", "Invalid YouTube URL: nope", "Too long",
+                  "Something nobody translated", "Уже по-русски"].map((t) => humanError(t))"""
+    )
+    assert said[0].startswith("Очередь загрузок полна")
+    assert said[1] == "Это не ссылка на видео YouTube"
+    assert said[2] == "Слишком длинно"
+    assert said[3] == "Не получилось — попробуй ещё раз"
+    assert said[4] == "Уже по-русски"
+
+
+def test_the_player_menu_takes_the_room_it_has(page):
+    """Предел 520 точек от списка подборок прятал нижние пункты «⋯» плеера,
+    хотя места на экране хватало."""
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    fits = page.evaluate(
+        """() => {
+            const menu = document.createElement("div");
+            menu.className = "row-menu more-menu";
+            for (let i = 0; i < 18; i++) {
+                const b = document.createElement("button");
+                b.className = "row-menu-item";
+                b.textContent = "Пункт " + i;
+                menu.append(b);
+            }
+            const from = document.createElement("button");
+            from.style.cssText = "position:fixed;left:600px;bottom:20px;width:44px;height:44px";
+            document.body.append(menu, from);
+            placePlayerMenu(menu, from);
+            const box = menu.getBoundingClientRect();
+            const out = [menu.scrollHeight <= menu.clientHeight + 1, box.top >= 0,
+                         menu.scrollHeight];
+            menu.remove(); from.remove();
+            return out;
+        }"""
+    )
+    assert fits[2] > 520, "меню слишком короткое, чтобы что-то проверить"
+    assert fits[:2] == [True, True], fits
+
+
+def test_no_answer_is_not_shown_as_no_music(page):
+    """Сервер не ответил, а показывать нечего: «Подборок пока нет» и пустая
+    «Фонотека» читались как пропажа музыки."""
+    broken = lambda route: route.fulfill(status=503, body="{}")  # noqa: E731
+    page.route("**/api/playlists", broken)
+    page.route("**/api/library?*", broken)
+    try:
+        page.evaluate(
+            """async () => {
+                knownPlaylists = []; playlistsLoaded = null;
+                switchView("viewPlaylists");
+                await playlists();
+            }"""
+        )
+        text = page.locator("#playlistsBody").text_content()
+        assert "не загрузились" in text and "пока нет" not in text
+        page.evaluate(
+            """async () => {
+                switchView("viewLibrary");
+                document.getElementById("library").replaceChildren();
+                caches.open(API_CACHE).then((c) => c.keys().then((k) => k.forEach((r) => c.delete(r))));
+                librarySignature = "";
+                await library();
+            }"""
+        )
+        page.wait_for_function("!document.getElementById('libraryEmpty').hidden")
+        assert "не загрузилась" in page.locator("#libraryEmpty").text_content()
+    finally:
+        page.unroute("**/api/playlists")
+        page.unroute("**/api/library?*")
+    page.locator("#libraryEmpty button").click()
+    page.wait_for_selector("#library .track")
+    page.evaluate("playlists()")
+
+
+def test_a_library_row_plays_from_the_keyboard(page):
+    open_library(page)
+    page.wait_for_selector("#library .track")
+    page.evaluate(
+        "() => { window.pressed = 0; const r = document.querySelector('#library .track'); r.play = () => { window.pressed++; }; r.focus(); }"
+    )
+    page.keyboard.press("Enter")
+    assert page.evaluate("window.pressed") == 1
+    assert page.evaluate("document.activeElement.matches('#library .track')")
+
+
 def test_handoff_bar_can_be_dismissed(page, monkeypatch):
     monkeypatch.setattr(handoff, "current", REAL_HANDOFF_CURRENT)
     loud = {"path": "Loud Band/Singles/Loud.opus", "artist": "Loud Band", "title": "Loud"}
@@ -8814,7 +8978,7 @@ def test_similar_tracks_under_a_playlist_are_offered_and_added(page, server):
     # Перерисовка той же подборки не спрашивает заново.
     page.evaluate("renderPlaylist()")
     assert len(asked) == 2
-    page.get_by_role("button", name="Добавить «Quiet» в подборку").click()
+    page.get_by_role("button", name="Добавить «Quiet» в подборку", exact=True).click()
     page.wait_for_function(
         "fetch('/api/playlists/' + encodeURIComponent('Похожая') + '/tracks', {headers: headers()})"
         ".then(r => r.json()).then(p => p.entries[0].path === 'Quiet/Singles/Quiet.m4a')"
@@ -9756,96 +9920,6 @@ def test_undo_of_a_replacement_asks_first_and_then_says_so(page):
         page.evaluate("undoablePaths = new Set(); closeToast(); true")
 
 
-def test_uncensored_tracks_are_decided_one_by_one(page):
-    items = [
-        {"path": path, "title": title, "artist": "<b>A</b>", "why": "у вас тише: 0:26", "clips": 2}
-        for path, title in ((QUIET_PATH, "Quiet"), (LOUD_PATH, "Loud"), ("x/Нет.m4a", "Третий"))
-    ]
-    seen = []
-    _json_route(page, "**/api/uncensored", {"items": items})
-    _json_route(page, "**/api/uncensored/*", {"ok": True}, seen)
-    # Отрывок следующего трека звучит сам (п. 11) — это не решение.
-    page.route("**/api/uncensored/listen*", lambda route: route.fulfill(status=404))
-    card = page.locator("#uncensoredCard")
-    try:
-        page.evaluate("switchView('viewService')")
-        page.locator("#serviceUncensored >> text=Послушать").click()
-        assert "3 трека" in page.locator("#serviceUncensored").inner_text()
-        assert "1 из 3" in card.inner_text() and "<b>A</b>" in card.inner_text()
-        assert card.locator("text=▶ Отрывок").count() == 2
-        card.locator("text=Следующий").click()
-        assert "Loud" in card.inner_text() and seen == []
-        card.locator("text=Оставить мою").click()
-        page.wait_for_function(
-            "document.getElementById('uncensoredCard').innerText.includes('2 из 2')"
-        )
-        assert seen == [("uncensored/keep", {"path": LOUD_PATH})]
-        assert page.evaluate(
-            "document.getElementById('uncensoredCard').contains(document.activeElement)"
-        )
-        card.locator("text=Следующий").click()
-        card.locator("text=Заменить").click()
-        page.wait_for_function("playerNote.textContent.includes('без цензуры')")
-        assert seen[-1] == ("uncensored/replace", {"path": QUIET_PATH})
-        # Отказ службы: трек остаётся, причина — в карточке.
-        page.unroute("**/api/uncensored/*")
-        page.unroute("**/api/uncensored/listen*")
-        page.route(
-            "**/api/uncensored/*",
-            lambda route: route.fulfill(
-                status=409, content_type="application/json", body='{"detail": "Отрывка уже нет"}'
-            ),
-        )
-        card.locator("text=Заменить").click()
-        # Сначала там «Заменяю…»: ждать надо именно причину.
-        card.locator(".repair-note", has_text="Отрывка уже нет").wait_for()
-        assert card.locator("text=Заменить").is_enabled()
-        page.evaluate("uncensoredItems = []; drawUncensored()")
-        assert card.is_hidden()
-        assert "разобраны" in page.locator("#serviceUncensored").inner_text()
-    finally:
-        page.unroute("**/api/uncensored")
-        page.unroute("**/api/uncensored/*")
-        page.evaluate(
-            "uncensoredItems = []; undoablePaths = new Set(); closeToast();"
-            "document.getElementById('uncensoredCard').hidden = true; drawUncensored(); switchView('viewHome')"
-        )
-
-
-def test_a_held_enter_decides_only_one_uncensored_track(page):
-    """Рецензия 17.12: фокус вставал на «Заменить» следующего трека, и
-    удержанная клавиша заменяла их подряд."""
-    seen = []
-    items = [
-        {"path": f"{n}.m4a", "title": n, "artist": "A", "why": "x", "clips": 0} for n in "abcd"
-    ]
-    _json_route(page, "**/api/uncensored", {"items": items})
-    _json_route(page, "**/api/uncensored/*", {"ok": True}, seen)
-    # Отрывок следующего трека звучит сам (п. 11) — это не решение.
-    page.route("**/api/uncensored/listen*", lambda route: route.fulfill(status=404))
-    try:
-        page.evaluate("switchView('viewService')")
-        page.locator("#serviceUncensored >> text=Послушать").click()
-        card = page.locator("#uncensoredCard")
-        card.locator("text=Заменить").focus()
-        for _ in range(8):
-            page.keyboard.down("Enter")
-            page.wait_for_timeout(60)
-        page.keyboard.up("Enter")
-        page.wait_for_timeout(200)
-        assert seen == [("uncensored/replace", {"path": "a.m4a"})]
-        assert page.evaluate("document.activeElement.matches('#uncensoredCard .repair-card')")
-    finally:
-        page.unroute("**/api/uncensored")
-        page.unroute("**/api/uncensored/*")
-        page.unroute("**/api/uncensored/listen*")
-        page.evaluate(
-            "uncensoredItems = []; undoablePaths = new Set(); closeToast();"
-            "document.getElementById('uncensoredCard').hidden = true; drawUncensored();"
-            "switchView('viewHome')"
-        )
-
-
 def test_reloading_the_playing_track_takes_the_new_files_gain(page):
     """Ревью 20.12, п. 14: после замены играющего трека новая версия звучала с
     поправкой ReplayGain старого файла, пока трек не включат заново."""
@@ -9864,31 +9938,6 @@ def test_reloading_the_playing_track_takes_the_new_files_gain(page):
     page.wait_for_function("player.trackGain === -3")
     page.evaluate("reloadCurrentSource()")
     page.wait_for_function("player.trackGain === -9.5", timeout=5000)
-
-
-def test_listen_comes_back_when_the_last_uncensored_decision_is_undone(page):
-    """Ревью 20.12, п. 16: разобрал последний трек, нажал «Отменить» — трек
-    вернулся в список, а кнопки «Послушать» не было до перезагрузки."""
-    item = {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "тише: 0:26", "clips": 2}
-    # Настройки сами спрашивают список: служба уже вернула трек после «Отменить».
-    _json_route(page, "**/api/uncensored", {"items": [item]})
-    try:
-        page.evaluate("switchView('viewService')")
-        page.wait_for_function("uncensoredItems.length === 1")
-        page.evaluate(
-            "document.getElementById('uncensoredCard').hidden = false; drawUncensored();"
-            " uncensoredItems = []; drawUncensored();"  # последний разобран
-            f" uncensoredItems = [{json.dumps(item)}]; drawUncensored();"  # «Отменить»
-        )
-        toggle = page.locator("#serviceUncensored button[aria-controls]")
-        toggle.wait_for(state="visible", timeout=3000)
-        assert toggle.inner_text() == "Послушать"
-    finally:
-        page.unroute("**/api/uncensored")
-        page.evaluate(
-            "uncensoredItems = []; document.getElementById('uncensoredCard').hidden = true;"
-            " drawUncensored(); switchView('viewHome')"
-        )
 
 
 def test_settings_say_when_a_list_did_not_load_and_retry(page):
@@ -9916,258 +9965,6 @@ def test_settings_say_when_a_list_did_not_load_and_retry(page):
         page.evaluate('switchView("viewHome")')
 
 
-def test_replace_all_ready_clean_versions_and_show_the_rest_with_a_mark(page):
-    """Ревью 20.12, п. 1 и 9: «Заменить все» берёт только сверенные, а
-    «послушать самому» показаны в том же списке со своей пометкой."""
-    items = [
-        {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "у вас тише: 0:26",
-         "clips": 1, "kind": "ready"},
-        {"path": "x/Ухо.m4a", "title": "Ухо", "artist": "B", "why": "отличается в 3 местах",
-         "clips": 1, "kind": "listen"},
-    ]  # fmt: skip
-    state = {"all": {"running": False, "done": 0, "total": 0, "failed": []}}
-    sent = []
-
-    def listing(route):
-        route.fulfill(json={"items": items, "all": state["all"]})
-
-    def replace_all(route):
-        sent.append(route.request.url)
-        state["all"] = {"running": True, "done": 0, "total": 1, "failed": []}
-        route.fulfill(json=state["all"])
-
-    page.route("**/api/uncensored", listing)
-    page.route("**/api/uncensored/replace-all", replace_all)
-    try:
-        page.evaluate("switchView('viewService')")
-        line = page.locator("#serviceUncensored")
-        all_button = line.locator(".uncensored-all")
-        all_button.wait_for(state="visible", timeout=5000)
-        assert all_button.inner_text() == "Заменить все готовые (1)"
-        assert "1 готовы к замене" in line.inner_text()
-        line.get_by_role("button", name="Послушать").click()
-        card = page.locator("#uncensoredCard")
-        assert "чистая версия сверена" in card.inner_text()
-        card.get_by_role("button", name="Следующий").click()
-        assert "решает ухо" in card.inner_text()
-        all_button.click()
-        page.wait_for_function("uncensoredAll.running === true")
-        assert len(sent) == 1
-        assert all_button.is_disabled() and "Заменяю" in line.inner_text()
-        # Закончилось: итог в записке, кнопка уходит — готовых больше нет.
-        items.pop(0)
-        state["all"] = {"running": False, "done": 1, "total": 1, "failed": []}
-        page.wait_for_function(
-            "document.getElementById('playerNote').textContent.includes('заменено 1')",
-            timeout=10000,
-        )
-        assert all_button.is_hidden()
-    finally:
-        page.unroute("**/api/uncensored")
-        page.unroute("**/api/uncensored/replace-all")
-        page.evaluate(
-            "clearInterval(uncensoredPoll); uncensoredItems = []; uncensoredAll = {running: false};"
-            " document.getElementById('uncensoredCard').hidden = true; drawUncensored();"
-            " closeToast(); switchView('viewHome')"
-        )
-
-
-def test_home_offers_to_replace_the_ready_clean_versions(page):
-    """Ревью 20.12, п. 1: экран лежал внизу «Настроек» — теперь карточка на главной."""
-    # Одним вызовом: настоящая главная, догрузившись, перерисовала бы свою.
-    text, label, gone = page.evaluate(
-        """() => {
-            renderLabHome({moods: [], uncensored: {ready: 44, other: 79,
-                all: {running: false, done: 0, total: 0, failed: []}}});
-            refreshHomeUncensored();
-            const section = [...document.querySelectorAll("#homeBody .o-section")]
-                .find((s) => s.textContent.includes("Без цензуры"));
-            const out = [section ? section.innerText : "",
-                section ? section.querySelector("#homeUncensoredAll").innerText : ""];
-            renderLabHome({moods: [], uncensored: {ready: 0, other: 79, all: {}}});
-            out.push(![...document.querySelectorAll("#homeBody .o-section")]
-                .some((s) => s.textContent.includes("Без цензуры")));
-            return out;
-        }"""
-    )
-    assert "44 треков" in text
-    assert label == "Заменить все (44)"
-    assert gone
-
-
-def test_replaced_tracks_can_be_returned_later_and_old_sound_dropped_on_second_press(page):
-    """Ревью 20.12, п. 15 и 40: «Вернуть» — не 12 секунд, а в списке; старый
-    звук стирается только вторым нажатием."""
-    listing = {"items": [{"path": QUIET_PATH, "title": "Quiet", "artist": "A", "at": 1797800000}],
-               "bytes": 383 * 1048576}  # fmt: skip
-    sent = []
-    page.route("**/api/repairs/replaced", lambda route: route.fulfill(json=listing))
-
-    def post(route):
-        sent.append(route.request.url.rsplit("/", 1)[-1])
-        listing["items"] = []
-        route.fulfill(
-            json={"freed": 383 * 1048576} if "drop" in route.request.url else {"ok": True}
-        )
-
-    page.route("**/api/repairs/drop-old-sound", post)
-    page.route("**/api/repairs/undo", post)
-    try:
-        page.evaluate("switchView('viewService')")
-        line = page.locator("#serviceReplaced")
-        line.wait_for(state="visible", timeout=5000)
-        assert "Заменено: 1 трек" in line.inner_text()
-        line.get_by_role("button", name="Показать").click()
-        box = page.locator("#replacedList")
-        assert "Quiet" in box.text_content()
-        assert box.get_by_role("button", name="Вернуть прежний звук: Quiet").count() == 1
-        drop = box.get_by_role("button", name="Старый звук не нужен — стереть (383 МБ)")
-        drop.click()
-        assert sent == []  # первое нажатие только спрашивает
-        box.get_by_role("button", name="Точно? Вернуть будет нельзя — стереть").click()
-        page.wait_for_function(
-            "document.getElementById('playerNote').textContent.includes('освободилось 383 МБ')"
-        )
-        assert sent == ["drop-old-sound"]
-        line.wait_for(state="hidden")
-    finally:
-        for url in ("replaced", "drop-old-sound", "undo"):
-            page.unroute("**/api/repairs/" + url)
-        page.evaluate(
-            "replacedState = {items: [], bytes: 0}; document.getElementById('replacedList').hidden = true;"
-            " drawReplaced(); closeToast(); switchView('viewHome')"
-        )
-
-
-def test_the_player_offers_the_clean_version_of_the_playing_track(page):
-    """Ревью 20.12, п. 4: играет трек с готовой чистой версией — сразу видно
-    где заглушено и кнопка «Заменить», один раз за загрузку."""
-    sent = []
-
-    def replace(route):
-        sent.append(route.request.post_data_json)
-        route.fulfill(json={"ok": True})
-
-    page.route("**/api/uncensored/replace", replace)
-    page.route("**/api/uncensored", lambda route: route.fulfill(json={"items": [item], "all": {}}))
-    item = {"path": QUIET_PATH, "title": "Quiet", "artist": "A", "why": "у вас тише: 0:26, 1:10",
-            "clips": 1, "kind": "ready"}  # fmt: skip
-    try:
-        page.evaluate(
-            f"uncensoredItems = [{json.dumps(item)}]; offeredClean.clear();"
-            f" playQueue([{{path: {QUIET_PATH!r}, title: 'Quiet', artist: 'A', duration: 30}}], 0);"
-            " player.audio.pause()"
-        )
-        page.wait_for_function(
-            "document.getElementById('playerNote').textContent.includes('заглушено слово на 0:26, 1:10')"
-        )
-        page.locator("#toast").get_by_role("button", name="Заменить").dispatch_event("click")
-        # Итог в записке сразу сменяет перезагрузка звука (здесь файла нет) — смотрим состояние.
-        # Ждём сам запрос, а не undoablePaths: настоящий /api/repairs/undoable
-        # (замена тут подменена) в медленном CI успевал его перезаписать (CI 21.12).
-        for _ in range(50):
-            if sent:
-                break
-            page.wait_for_timeout(100)
-        assert sent == [{"path": QUIET_PATH}]
-        page.wait_for_function("uncensoredItems.length === 0", timeout=5000)
-        assert page.evaluate("uncensoredItems.length") == 0
-        # Тот же трек ещё раз — уже не предлагается.
-        page.evaluate(
-            f"uncensoredItems = [{json.dumps(item)}]; renderedTrack = null; renderPlayer()"
-        )
-        assert "заглушено" not in page.locator("#playerNote").inner_text()
-    finally:
-        page.unroute("**/api/uncensored/replace")
-        page.unroute("**/api/uncensored")
-        page.evaluate(
-            "uncensoredItems = []; offeredClean.clear(); undoablePaths = new Set(); closeToast()"
-        )
-
-
-def test_heard_censored_asks_the_service_to_find_a_clean_version(page):
-    """Ревью 20.12, п. 3: одно нажатие в меню трека вместо поиска ссылки."""
-    sent = []
-
-    def queue(route):
-        sent.append(route.request.post_data_json)
-        route.fulfill(json={"path": QUIET_PATH, "playlist": "Клипы"})
-
-    page.route("**/api/repairs/queue", queue)
-    try:
-        page.evaluate(
-            f"uncensoredItems = []; askCleanVersion({{path: {QUIET_PATH!r}, title: 'Quiet', artist: 'A'}})"
-        )
-        page.wait_for_function("playerNote.textContent.includes('появится в «Клипы»')")
-        assert sent == [{"path": QUIET_PATH}]
-        assert "Ищу чистую версию «Quiet»" in page.locator("#playerNote").inner_text()
-    finally:
-        page.unroute("**/api/repairs/queue")
-        page.evaluate("closeToast()")
-
-
-def test_settings_list_tracks_whose_words_are_not_checked(page):
-    """Ревью 20.12, п. 6: предупреждение жило только в карточке загрузки."""
-    items = [{"path": QUIET_PATH, "title": "Quiet", "artist": "A",
-              "why": "синхронного текста пока нет", "next_at": 1797900000}]  # fmt: skip
-    page.route("**/api/repairs/unchecked", lambda route: route.fulfill(json={"items": items}))
-    try:
-        page.evaluate("switchView('viewService')")
-        line = page.locator("#serviceUnchecked")
-        line.wait_for(state="visible", timeout=5000)
-        assert "Слова не сверены: 1 трек" in line.inner_text()
-        line.get_by_role("button", name="Показать").click()
-        box = page.locator("#uncheckedList")
-        assert "синхронного текста пока нет" in box.text_content()
-        assert box.get_by_role("button", name="Запикано — найти чистую: Quiet").count() == 1
-    finally:
-        page.unroute("**/api/repairs/unchecked")
-        page.evaluate(
-            "uncheckedItems = []; document.getElementById('uncheckedList').hidden = true;"
-            " drawUnchecked(); switchView('viewHome')"
-        )
-
-
-def test_settings_list_tracks_where_the_night_check_did_not_hear_the_word(page):
-    """Ревью 20.12, п. 2: «Послушай» — слушать с места, решить кнопкой."""
-    items = [{"path": QUIET_PATH, "title": "Quiet", "artist": "A", "checked_at": 1797900000,
-              "words": [{"word": "дурь", "at": 15.1, "line": "Курим дурь до утра"}]}]  # fmt: skip
-    decided = []
-
-    def decide(route):
-        decided.append(route.request.post_data_json)
-        items.clear()
-        route.fulfill(json={"path": QUIET_PATH, "decided": "heard"})
-
-    page.route("**/api/ear", lambda route: route.fulfill(json={"items": items}))
-    page.route("**/api/ear/decide", decide)
-    try:
-        page.evaluate("switchView('viewService')")
-        line = page.locator("#serviceEar")
-        line.wait_for(state="visible", timeout=5000)
-        assert "Послушай: 1 трек" in line.inner_text()
-        line.get_by_role("button", name="Показать").click()
-        box = page.locator("#earList")
-        assert "«дурь» на 0:15: Курим дурь до утра" in box.text_content()
-        page.evaluate(
-            "window.__queued = null; const realQueue = playQueue;"
-            " playQueue = (tracks, at, mode, source, options) => { window.__queued = [tracks[0].path, options.startAt]; }; 0"
-        )
-        box.get_by_role("button", name="Слушать с 0:12: Quiet").click()
-        assert page.evaluate("window.__queued")[1] == pytest.approx(12.1)
-        box.get_by_role("button", name="Слово слышно, проверка ошиблась: Quiet").click()
-        line.wait_for(state="hidden", timeout=5000)
-        assert decided == [{"path": QUIET_PATH, "verdict": "heard"}]
-    finally:
-        page.unroute("**/api/ear/decide")
-        page.unroute("**/api/ear")
-        page.evaluate(
-            "earItems = []; document.getElementById('earList').hidden = true;"
-            " drawEar(); switchView('viewHome')"
-        )
-        page.reload()
-
-
 def test_a_replacement_by_link_tells_whether_the_word_is_heard(page):
     """Ревью 20.12, п. 29: ответ проверки на слух — следом за «Заменено»."""
     answers = [{"path": QUIET_PATH, "state": "asked"},
@@ -10190,58 +9987,314 @@ def test_a_replacement_by_link_tells_whether_the_word_is_heard(page):
         page.unroute("**/api/ear/track*")
 
 
-def test_uncensored_tracks_are_decided_with_one_key_and_the_next_one_plays(page):
-    """Ревью 20.12, п. 11: решение одной клавишей, следующий звучит сам."""
-    items = [
-        {
-            "path": path,
-            "title": title,
-            "artist": "A",
-            "why": "тише: 0:26",
-            "clips": 1,
-            "kind": "ready",
-        }
-        for path, title in ((QUIET_PATH, "Quiet"), (LOUD_PATH, "Loud"))
-    ]
-    seen, heard = [], []
-    _json_route(page, "**/api/uncensored", {"items": items})
-    _json_route(page, "**/api/uncensored/keep", {"ok": True}, seen)
+# ---------------------------------------------------------------------------
+# «Без цензуры»: один экран вместо пяти списков (web/clean.js)
+# ---------------------------------------------------------------------------
 
-    def clip(route):
-        heard.append(route.request.url)
+
+@pytest.fixture()
+def clean_screen(page):
+    """Служба экрана понарошку: ``state["answer"]`` — что вернёт /api/clean;
+    решённый трек уходит из списка, как у настоящей."""
+    state = {"answer": _clean([]), "sent": [], "heard": [], "refuse": ""}
+
+    def decide(route):
+        what = route.request.url.rsplit("/", 1)[-1]
+        path = (route.request.post_data_json or {}).get("path")
+        state["sent"].append((what, path))
+        if state["refuse"]:
+            route.fulfill(status=409, json={"detail": state["refuse"]})
+            return
+        if what in ("replace", "keep", "heard"):
+            answer = state["answer"]
+            for name in ("items", "unchecked"):
+                answer[name] = [i for i in answer[name] if i["path"] != path]
+        if what == "replace-all":
+            state["answer"]["all"] = {"running": True, "done": 0, "total": 1, "failed": []}
+            route.fulfill(json=state["answer"]["all"])
+        elif what == "drop-old-sound":
+            state["answer"]["replaced"] = {"items": [], "bytes": 0}
+            route.fulfill(json={"freed": 383 * 1048576})
+        else:
+            route.fulfill(json={"path": path, "note": "Слово вернулось"})
+
+    def listen(route):
+        state["heard"].append(route.request.url)
         route.fulfill(status=404)
 
-    page.route("**/api/uncensored/listen*", clip)
-    card = page.locator("#uncensoredCard")
+    page.route("**/api/clean", lambda route: route.fulfill(json=state["answer"]))
+    page.route("**/api/clean/*", decide)
+    page.route("**/api/clean/listen*", listen)
+    page.evaluate("clean = null; cleanDrawn = ''; true")
+    yield state
+    for url in ("**/api/clean", "**/api/clean/*", "**/api/clean/listen*"):
+        page.unroute(url)
+    page.evaluate(
+        "clearTimeout(cleanTimer); clean = null; cleanFocus = ''; offeredClean.clear();"
+        " undoablePaths = new Set(); closeTrackMenu(); closeToast(); switchView('viewHome')"
+    )
+
+
+def _open_clean(page, state, items, **more):
+    state["answer"] = _clean(items, **more)
+    page.evaluate("openClean()")
+    page.wait_for_selector("#cleanBody .clean-head")
+
+
+def _names(page):
+    return page.locator("#cleanBody .clean-row b").all_text_contents()
+
+
+def test_everything_censored_is_on_one_screen_in_order(page, clean_screen):
+    items = [
+        _clean_item(QUIET_PATH, "Готов"),
+        _clean_item("b.m4a", "Реши", "choose"),
+        _clean_item("c.m4a", "Нет такой", "none", at=22.0, heard=True, retry=True),
+        _clean_item("d.m4a", "Ищется", "search"),
+    ]
+    _open_clean(page, clean_screen, items)
+    assert page.locator("#cleanBody h2").all_text_contents() == [
+        "Можно исправить",
+        "Послушай и реши",
+        "Не нашлось",
+        "Ищу",
+    ]
+    assert _names(page) == ["Готов", "Реши", "Нет такой", "Ищется"]
+    rows = page.locator(".clean-row")
+    assert rows.nth(0).locator("button").all_text_contents() == [
+        "Сейчас",
+        "Станет",
+        "Исправить",
+        "Ссылка",
+        "Оставить",
+    ]
+    assert rows.nth(2).locator("button").all_text_contents() == [
+        "Место",
+        "Искать снова",
+        "Слышно",
+        "Ссылка",
+        "Оставить",
+    ]
+    assert rows.nth(3).locator("button").all_text_contents() == ["Ссылка", "Оставить"]
+    assert "<b>A</b>" in rows.nth(0).inner_text()  # имена — только текстом
+    assert page.locator(".clean-all").inner_text() == "Исправить"
+    small = page.evaluate(
+        "[...document.querySelectorAll('#viewClean button, #viewClean summary')]"
+        ".filter(b => { const r = b.getBoundingClientRect(); return r.height && r.height < 44; }).length"
+    )
+    assert small == 0
+
+
+def test_a_decision_takes_the_row_away_and_can_be_taken_back(page, clean_screen):
+    _open_clean(
+        page, clean_screen, [_clean_item(QUIET_PATH, "Quiet"), _clean_item(LOUD_PATH, "Loud")]
+    )
+    page.locator(".clean-row").nth(1).get_by_role("button", name="Оставить как есть").click()
+    page.wait_for_function("document.querySelectorAll('.clean-row').length === 1")
+    page.locator("#toast").get_by_role("button", name="Отменить").dispatch_event("click")
+    page.wait_for_function("!document.querySelector('#toast .toast-action')", timeout=5000)
+    page.locator(".clean-row").get_by_role("button", name="Исправить").click()
+    page.wait_for_function("document.querySelectorAll('.clean-row').length === 0")
+    assert clean_screen["sent"][:3] == [
+        ("keep", LOUD_PATH),
+        ("again", LOUD_PATH),
+        ("replace", QUIET_PATH),
+    ]
+    assert "не нашлось" in page.locator(".clean-summary").inner_text()
+
+
+def test_a_refusal_leaves_the_row_with_the_reason(page, clean_screen):
+    clean_screen["refuse"] = "Отрывка уже нет"
+    _open_clean(page, clean_screen, [_clean_item(QUIET_PATH, "Quiet")])
+    fix = page.locator(".clean-row").get_by_role("button", name="Исправить")
+    fix.click()
+    page.locator(".clean-note", has_text="Отрывка уже нет").wait_for()
+    assert fix.is_enabled() and _names(page) == ["Quiet"]
+
+
+def test_fix_all_shows_progress_and_the_outcome(page, clean_screen):
+    items = [_clean_item(QUIET_PATH, "Quiet"), _clean_item(LOUD_PATH, "Loud")]
+    _open_clean(page, clean_screen, [*items, _clean_item("x.m4a", "Ухо", "choose")])
+    fix = page.locator(".clean-all")
+    assert fix.inner_text() == "Исправить всё (2)"
+    fix.click()
+    page.wait_for_selector("#cleanBody progress")
+    assert fix.is_disabled() and "Исправляю: 0 из 1" in page.locator(".clean-summary").inner_text()
+    done = {"running": False, "done": 2, "total": 2, "failed": [{"path": "q", "why": "сбой"}]}
+    clean_screen["answer"] = _clean([_clean_item("x.m4a", "Ухо", "choose")], all=done)
+    page.wait_for_function(
+        "playerNote.textContent.includes('исправлено 1') && playerNote.textContent.includes('не вышло 1')",
+        timeout=10000,
+    )
+    assert _names(page) == ["Ухо"] and page.locator(".clean-all").count() == 0
+    assert clean_screen["sent"] == [("replace-all", "")]
+
+
+def test_keys_decide_one_track_and_the_next_one_plays(page, clean_screen):
+    """R, K, N, пробел; удержанная клавиша не решает за следующий трек."""
+    _open_clean(page, clean_screen, [_clean_item(f"{n}.m4a", n) for n in "abcd"])
+    page.locator(".clean-row").nth(0).focus()
+    for _ in range(6):
+        page.keyboard.down("k")
+        page.wait_for_timeout(60)
+    page.keyboard.up("k")
+    page.wait_for_function("document.querySelectorAll('.clean-row').length === 3")
+    assert clean_screen["sent"] == [("keep", "a.m4a")]
+    focused = "document.activeElement.dataset.cleanPath"
+    page.wait_for_function(f"{focused} === 'b.m4a'")
+    for _ in range(50):  # следующий зазвучал сам
+        if clean_screen["heard"]:
+            break
+        page.wait_for_timeout(50)
+    assert "path=b.m4a&which=current" in clean_screen["heard"][0]
+    page.evaluate(
+        "window.__was = togglePlay; window.__n = 0; togglePlay = () => { window.__n++; }; true"
+    )
     try:
-        page.evaluate("switchView('viewService')")
-        page.locator("#serviceUncensored button[aria-controls]").click()
-        page.evaluate("focusUncensored(false)")
-        page.keyboard.press("k")
-        page.wait_for_function(
-            "document.getElementById('uncensoredCard').innerText.includes('1 из 1')"
-        )
-        assert seen == [("uncensored/keep", {"path": QUIET_PATH})]
-        assert "Loud" in card.inner_text()
-        for _ in range(50):  # следующий трек зазвучал сам — запрос его отрывка
-            if any("Loud" in h for h in heard):
-                break
-            page.wait_for_timeout(100)
-        assert any("Loud" in h for h in heard)
-        # Пробел — отрывок, а не «играть» плеера.
-        page.evaluate(
-            "window.__toggles = 0; const realToggle = togglePlay;"
-            " togglePlay = (...a) => { window.__toggles += 1; return realToggle(...a); };"
-            " focusUncensored(false)"
-        )
         page.keyboard.press(" ")
-        page.wait_for_timeout(300)
-        assert page.evaluate("window.__toggles") == 0
+        page.wait_for_function("true")
+        for _ in range(50):
+            if len(clean_screen["heard"]) > 1:
+                break
+            page.wait_for_timeout(50)
+        assert "which=candidate" in clean_screen["heard"][1]  # второй пробел — «станет»
+        assert page.evaluate("window.__n") == 0
     finally:
-        page.unroute("**/api/uncensored")
-        page.unroute("**/api/uncensored/*")
-        page.unroute("**/api/uncensored/listen*")
-        page.evaluate(
-            "uncensoredItems = []; closeToast();"
-            "document.getElementById('uncensoredCard').hidden = true; drawUncensored(); switchView('viewHome')"
-        )
+        page.evaluate("togglePlay = window.__was; true")
+    page.keyboard.press("n")
+    assert page.evaluate(focused) == "c.m4a"
+    page.evaluate(  # та же клавиша, что R, в русской раскладке
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'к', bubbles: true}))"
+    )
+    page.wait_for_function("document.querySelectorAll('.clean-row').length === 2")
+    assert clean_screen["sent"][-1] == ("replace", "c.m4a")
+
+
+def test_a_poll_does_not_break_an_open_link_form(page, clean_screen):
+    items = [_clean_item(QUIET_PATH, "Quiet", "none")]
+    _open_clean(page, clean_screen, items)
+    page.locator(".clean-row").get_by_role("button", name="Ссылка").click()
+    form = page.locator(".row-menu-form")
+    form.wait_for()
+    form.locator("input[type=url]").fill("https://youtu.be/abc")
+    clean_screen["answer"] = _clean([*items, _clean_item("b.m4a", "Новый")])
+    page.evaluate("loadClean()")
+    assert form.locator("input[type=url]").input_value() == "https://youtu.be/abc"
+    page.keyboard.press("Escape")
+    page.evaluate("loadClean()")
+    page.wait_for_function("document.querySelectorAll('.clean-row').length === 2")
+
+
+def test_the_word_that_was_not_heard_can_be_played_and_confirmed(page, clean_screen):
+    _open_clean(page, clean_screen, [_clean_item(QUIET_PATH, "Q", "none", at=15.1, heard=True)])
+    page.evaluate(
+        "window.__was = playQueue; playQueue = (t, at, m, s, o) => { window.__from = o.startAt; }; true"
+    )
+    try:
+        page.get_by_role("button", name="Место: слушать с 0:12").click()
+        assert page.evaluate("window.__from") == pytest.approx(12.1)
+    finally:
+        page.evaluate("playQueue = window.__was; true")
+    page.get_by_role("button", name="Слышно: проверка ошиблась").click()
+    page.wait_for_function("document.querySelectorAll('.clean-row').length === 0")
+    assert clean_screen["sent"] == [("heard", QUIET_PATH)]
+
+
+def test_replaced_tracks_come_back_and_old_sound_goes_on_the_second_press(page, clean_screen):
+    old = {"items": [{"path": QUIET_PATH, "title": "Quiet", "artist": "A", "at": 1797800000}],
+           "bytes": 383 * 1048576}  # fmt: skip
+    wait = [{"path": LOUD_PATH, "title": "Loud", "artist": "B", "why": "синхронного текста пока нет",
+             "next_at": 1797900000}]  # fmt: skip
+    _open_clean(page, clean_screen, [], replaced=old, unchecked=wait)
+    page.locator("#cleanUnchecked summary").click()
+    row = page.locator("#cleanUnchecked li")
+    assert "синхронного текста пока нет" in row.inner_text()
+    row.get_by_role("button", name="Не нужно сверять").click()
+    page.wait_for_function("!document.getElementById('cleanUnchecked')")
+    page.locator("#cleanReplaced summary").click()
+    assert page.get_by_role("button", name="Вернуть прежний звук: Quiet").count() == 1
+    page.get_by_role("button", name="Стереть старый звук (383 МБ)").click()
+    assert clean_screen["sent"] == [("keep", LOUD_PATH)]  # первое нажатие только спрашивает
+    page.get_by_role("button", name="Точно? Вернуть будет нельзя — стереть").click()
+    page.wait_for_function("playerNote.textContent.includes('освободилось 383 МБ')")
+    page.wait_for_function("!document.getElementById('cleanReplaced')")
+    assert clean_screen["sent"][-1][0] == "drop-old-sound"
+
+
+def test_the_switch_is_kept_on_the_server(page, clean_screen):
+    from adder import clean
+
+    _open_clean(page, clean_screen, [])
+    switch = page.locator("#cleanAuto")
+    assert not switch.is_checked() and not clean.by_itself()
+    clean_screen["answer"] = _clean([], auto=True)
+    switch.click()
+    page.wait_for_function("clean.auto === true && !document.getElementById('cleanAuto').disabled")
+    assert clean.by_itself() and page.locator("#cleanAuto").is_checked()
+    clean.set_by_itself(False)
+
+
+def test_every_old_door_leads_to_the_one_screen(page, clean_screen):
+    clean_screen["answer"] = _clean([_clean_item(QUIET_PATH, "Quiet")])
+    page.evaluate("switchView('viewService')")
+    line = page.locator("#serviceWaiting > #serviceClean")
+    line.wait_for()
+    assert "1 трек можно исправить" in line.inner_text()
+    line.get_by_role("button", name="Открыть").click()
+    assert page.evaluate("activeView") == "viewClean"
+    clean_screen["answer"] = _clean([])
+    page.evaluate("switchView('viewService')")
+    page.wait_for_selector("#serviceLibraryRows > #serviceClean")  # решать нечего, а дверь есть
+    # Главная: раздел только пока есть что решать.
+    shown = """(ready) => {
+        clean.items = ready ? [{state: "ready", path: "x", title: "x", artist: ""}] : [];
+        renderLabHome({moods: [], clean: {ready, choose: 0, all: {}}});
+        return document.getElementById("homeCleanNote") !== null;
+    }"""
+    assert page.evaluate(shown, 1) and not page.evaluate(shown, 0)
+    # «Клипы».
+    page.evaluate(
+        "switchView('viewPlaylist'); player.playlist = {name: 'Клипы', revision: 'r', entries: []};"
+        " renderPlaylist()"
+    )
+    page.locator("#playlistRepair").get_by_role("button", name="Без цензуры").click()
+    assert page.evaluate("activeView") == "viewClean"
+    page.evaluate(
+        "player.playlist = {name: 'Другая', revision: 'r', entries: []}; activeView = 'viewPlaylist'; renderPlaylist()"
+    )
+    assert page.locator("#playlistRepair").is_hidden()
+
+
+def test_the_player_offers_to_fix_the_playing_track_once(page, clean_screen):
+    clean_screen["answer"] = _clean([_clean_item(QUIET_PATH, "Quiet")])
+    page.evaluate("loadClean()")
+    page.wait_for_function("clean !== null")
+    page.evaluate(
+        f"playQueue([{{path: {QUIET_PATH!r}, title: 'Quiet', artist: 'A', duration: 30}}], 0);"
+        " player.audio.pause()"
+    )
+    page.wait_for_function("playerNote.textContent.includes('заглушено слово на 0:26')")
+    page.locator("#toast").get_by_role("button", name="Исправить").dispatch_event("click")
+    page.wait_for_function("clean.items.length === 0", timeout=5000)
+    assert clean_screen["sent"] == [("replace", QUIET_PATH)]
+    clean_screen["answer"] = _clean([_clean_item(QUIET_PATH, "Quiet")])
+    page.evaluate("closeToast(); loadClean().then(() => { renderedTrack = null; renderPlayer(); })")
+    page.wait_for_function("clean.items.length === 1")
+    assert "заглушено" not in page.locator("#playerNote").inner_text()
+
+
+def test_heard_censored_asks_for_a_clean_version_or_shows_the_row(page, clean_screen):
+    page.evaluate("loadClean()")
+    page.wait_for_function("clean !== null")
+    ask = f"askCleanVersion({{path: {QUIET_PATH!r}, title: 'Quiet', artist: 'A'}})"
+    page.evaluate(ask)
+    page.wait_for_function("playerNote.textContent.includes('Ищу чистую версию «Quiet»')")
+    assert clean_screen["sent"] == [("search", QUIET_PATH)]
+    clean_screen["answer"] = _clean([_clean_item(QUIET_PATH, "Quiet")])
+    page.evaluate("loadClean()")
+    page.wait_for_function("clean.items.length === 1")
+    page.evaluate(ask)
+    page.wait_for_function(
+        f"document.activeElement.dataset.cleanPath === {QUIET_PATH!r}"
+    )  # уже есть — показать, а не искать второй раз
+    assert len(clean_screen["sent"]) == 1

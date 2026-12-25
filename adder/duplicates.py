@@ -127,6 +127,7 @@ def _resolve(tid: int, keep: str) -> dict:
         raise RuntimeError(f"Подборки {', '.join(left)} не обновились — дубликат оставлен")
     library.delete_track(removed)
     library.carry_history(removed, kept)
+    library.remember_swap(removed, kept)
     if keep == "existing":
         db.task_update(tid, result_path=kept)
     _clear(tid)
@@ -356,6 +357,7 @@ def keep_one(paths: list[str], keep: str) -> dict:
         for path in extra:
             library.delete_track(path)
             library.carry_history(path, keep)
+            library.remember_swap(path, keep)
     logger.info(
         "Library duplicate resolved: kept %s, removed %s, playlists updated %d",
         keep,

@@ -272,6 +272,7 @@ function takeHandoff() {
         headers: { ...headers(), "Content-Type": "application/json" },
         body: JSON.stringify({ device: handoffDevice(), label: handoffLabel() }),
     }).catch(() => {});
+    reportPlay(false);  // что играло здесь — до того, как очередь сменится
     const a = player.audio;
     a.pause();
     a.removeAttribute("src");

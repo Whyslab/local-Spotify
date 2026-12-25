@@ -121,7 +121,7 @@ def configure_fake_processing(monkeypatch, payload):
         ),
     )
 
-    monkeypatch.setattr(ingest, "verify_tags_written", lambda path, title: True)
+    monkeypatch.setattr(ingest, "verify_tags_written", lambda path: True)
 
     monkeypatch.setattr(
         ingest,
@@ -244,7 +244,7 @@ def test_same_filename_different_content_is_preserved(
         lambda filepath: (True, ""),
     )
 
-    monkeypatch.setattr(ingest, "verify_tags_written", lambda path, title: True)
+    monkeypatch.setattr(ingest, "verify_tags_written", lambda path: True)
 
     class FakeMP4:
         _metadata = {}

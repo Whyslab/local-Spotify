@@ -138,23 +138,12 @@ def backfill(library: Path, delay: float, sleep=time.sleep) -> tuple[int, int]:
         artist = (audio.get("\xa9ART") or [f.parent.parent.name])[0]
         title = (audio.get("\xa9nam") or [f.stem])[0]
 
-        cover = find_cover(artist, title)
-        if not cover and old:
-            converted = as_jpeg(old)
-            cover = (converted, "jpg") if converted else None
-        if not cover:
-            cover = video_cover(audio)
-        if cover:
-            data, fmt = cover
-            fmt_c = MP4Cover.FORMAT_PNG if fmt == "png" else MP4Cover.FORMAT_JPEG
-            # Reloaded right before saving (a tool may have swapped the file
-            # since the scan), and the mtime put back: the library reads it as
-            # the track's "added" date, and a new cover is not a new track.
-            fresh = MP4(f)
-            stamp = f.stat()
-            fresh["covr"] = [MP4Cover(data, imageformat=fmt_c)]
-            fresh.save()
-            os.utime(f, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        try:
+            found = _give_cover(f, audio, old, artist, title)
+        except Exception as exc:  # noqa: BLE001 — один файл (удалён, занят, битый) не рвёт обход
+            print(f"[{i}/{len(missing)}] СБОЙ {artist} - {title}: {exc}")
+            found = False
+        if found:
             ok += 1
             print(f"[{i}/{len(missing)}] OK   {artist} - {title}")
         else:
@@ -167,6 +156,28 @@ def backfill(library: Path, delay: float, sleep=time.sleep) -> tuple[int, int]:
 
     print(f"\nГотово: обложек добавлено {ok}, не найдено {miss}")
     return ok, miss
+
+
+def _give_cover(f: Path, audio: MP4, old: bytes | None, artist: str, title: str) -> bool:
+    cover = find_cover(artist, title)
+    if not cover and old:
+        converted = as_jpeg(old)
+        cover = (converted, "jpg") if converted else None
+    if not cover:
+        cover = video_cover(audio)
+    if not cover:
+        return False
+    data, fmt = cover
+    fmt_c = MP4Cover.FORMAT_PNG if fmt == "png" else MP4Cover.FORMAT_JPEG
+    # Reloaded right before saving (a tool may have swapped the file since the
+    # scan), and the mtime put back: the library reads it as the track's
+    # "added" date, and a new cover is not a new track.
+    fresh = MP4(f)
+    stamp = f.stat()
+    fresh["covr"] = [MP4Cover(data, imageformat=fmt_c)]
+    fresh.save()
+    os.utime(f, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    return True
 
 
 def main():

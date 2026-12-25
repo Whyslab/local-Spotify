@@ -129,7 +129,9 @@ def collect(service: str) -> list[Finding]:
     )
     findings.append(check_health_without_token(service))
     backups = Path(os.environ.get("BACKUP_DIR", Path.home() / "local-spotify-backups"))
-    secrets = [PROJECT / "adder" / ".env", *sorted(backups.glob("env_*"))]
+    snapshots = PROJECT / "adder" / "snapshots"  # перед выкладкой и ночью (deploy/)
+    copies = [*sorted(backups.glob("env_*")), *sorted(snapshots.rglob("env_*"))]
+    secrets = [PROJECT / "adder" / ".env", *copies]
     findings += check_secret_files(secrets)
     return findings
 

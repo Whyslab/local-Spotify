@@ -10,7 +10,7 @@ import sqlite3
 
 import pytest
 
-from adder import config, db, library, playlists, shelves
+from adder import config, db, library, playlists, runtime, shelves, similar
 
 # Сорока измеренных треков хватает, чтобы у moods.collections появились все
 # четыре полки: границы там — четверти самой фонотеки, а каждая полка
@@ -197,9 +197,7 @@ def test_home_answers_over_http_with_moods_discover_and_albums(shelf_library, mo
         "weekly",
         "heard",
         "duplicates",
-        "repairs",
-        "uncensored",
-        "ear",
+        "clean",
     }
     assert body["moods"] and all({"key", "name", "tracks"} <= set(m) for m in body["moods"])
     assert len(body["discover"]["tracks"]) == 10
@@ -358,3 +356,16 @@ def test_only_star_playlists_are_remembered_as_dropped(settings_db):
     # Включил снова — хочет все полки, и удалённые раньше тоже.
     shelves.set_export_enabled(True)
     assert shelves.dropped() == set()
+
+
+def test_a_favourite_spelled_another_way_is_not_a_discovery(tmp_path, monkeypatch):
+    """Deezer пишет «LIZER», в тегах «Lizer»: любимец не должен оказаться
+    «похожим на любимцев»; настоящий сосед — остаётся, как бы его ни писали."""
+    monkeypatch.setattr(runtime, "PROJECT", tmp_path)
+    monkeypatch.setattr(shelves, "favourite_artists", lambda rows, top=6: ["Lizer"])
+    monkeypatch.setattr(similar, "similar_artists", lambda *a, **k: ["LIZER", "Нойз  МС"])
+    rows = [
+        {"path": "1.m4a", "artist": "LIZER", "title": "Своё"},
+        {"path": "2.m4a", "artist": "нойз мс • Lizer", "title": "Соседа"},
+    ]
+    assert [t["path"] for t in shelves.discover(rows)["tracks"]] == ["2.m4a"]

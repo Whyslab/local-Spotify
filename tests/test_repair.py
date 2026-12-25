@@ -17,7 +17,19 @@ from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
 from adder import app as app_module
-from adder import censor, config, db, library, playlists, repair, runtime, studio, uncensored
+from adder import (
+    censor,
+    clean,
+    config,
+    db,
+    ingest,
+    library,
+    playlists,
+    repair,
+    runtime,
+    studio,
+    uncensored,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tone.m4a"
 TRACK = "PHARAOH Boulevard Depo/Singles/Champagne Squirt.m4a"
@@ -294,9 +306,7 @@ def examined(lib, monkeypatch):
 def test_a_queued_track_is_examined_and_shown(examined):
     assert examined == ["stud", "upl"]
     assert _row()["status"] == "ready"
-    listing = repair.listing()
-    item = listing["items"][0]
-    assert listing["ready"] == 1
+    item = repair.listing()[0]
     assert item["best"] == "upl" and item["better"]
     assert item["problems"][0]["kind"] == "words"
     assert item["listen"] == {"current": True, "candidate": True}
@@ -398,17 +408,15 @@ def test_a_word_muted_in_every_version_is_not_all_right(lib, monkeypatch):
     repair.process_one()
 
     assert _klipy() == [TRACK]
-    item = repair.listing()["items"][0]
-    assert item["status"] == "ready" and not item["better"]
-    assert [p["kind"] for p in item["problems"]] == ["ear"]
-    assert "«дурь» (1:01)" in item["problems"][0]["text"]
-    assert "чистой версии не нашлось" in item["problems"][0]["text"]
+    item = clean.items()[0]
+    assert item["state"] == "none" and "не нашлось" in item["offer"]
+    assert "«дурь» (1:01)" in item["text"] and item["at"] == 61.0 and item["heard"]
 
     # «Слышно» — человек решил иначе; другой файл — проверка была не о нём.
     db.db_exec("UPDATE ear_checks SET decided = ?", (ear.HEARD,))
-    assert repair.listing()["items"][0]["problems"] == []
+    assert "дурь" not in clean.items()[0]["text"] and not clean.items()[0]["heard"]
     db.db_exec("UPDATE ear_checks SET decided = NULL, stamp = '1:1'")
-    assert repair.listing()["items"][0]["problems"] == []
+    assert "дурь" not in clean.items()[0]["text"]
 
 
 def test_an_auto_queued_track_with_nothing_to_compare_stays(lib, monkeypatch):
@@ -516,17 +524,18 @@ def _client(monkeypatch):
 
 def test_the_api_lists_plays_and_replaces(examined, lib, monkeypatch):
     client = _client(monkeypatch)
-    listing = client.get("/api/repairs").json()
-    assert listing["items"][0]["path"] == TRACK
-    sound = client.get("/api/repairs/listen", params={"path": TRACK, "which": "current"})
+    item = client.get("/api/clean").json()["items"][0]
+    assert (item["path"], item["state"], item["id"]) == (TRACK, "ready", "upl")
+    assert item["listen"] == ["current", "candidate"]
+    sound = client.get("/api/clean/listen", params={"path": TRACK, "which": "current"})
     assert sound.status_code == 200 and sound.headers["content-type"] == "audio/mpeg"
-    assert client.get("/api/repairs/listen",
-                      params={"path": TRACK, "which": "../x"}).status_code == 409  # fmt: skip
+    for wrong in ("../x", "20", ""):
+        params = {"path": TRACK, "which": wrong}
+        assert client.get("/api/clean/listen", params=params).status_code == 422
 
-    done = client.post("/api/repairs/replace", json={"path": TRACK, "video_id": "upl"})
+    done = client.post("/api/clean/replace", json={"path": TRACK})
     assert done.status_code == 200, done.text
-    again = client.post("/api/repairs/replace", json={"path": TRACK, "video_id": "upl"})
-    assert again.status_code == 409
+    assert client.post("/api/clean/replace", json={"path": TRACK}).status_code == 409
     replaced = client.get("/api/library/replaced", params={"since": 0}).json()
     assert [r["path"] for r in replaced["replaced"]] == [TRACK]
 
@@ -534,7 +543,7 @@ def test_the_api_lists_plays_and_replaces(examined, lib, monkeypatch):
 def test_the_api_needs_the_token(lib):
     from adder.app import app
 
-    assert TestClient(app).get("/api/repairs").status_code in (401, 403)
+    assert TestClient(app).get("/api/clean").status_code in (401, 403)
 
 
 def test_a_result_is_json_with_the_file_stamp(examined, lib):
@@ -869,9 +878,9 @@ def test_undo_refuses_a_path_outside_the_library(lib):
 
 @pytest.fixture()
 def audited(lib):
-    # «Заменить все» помнит ход в памяти модуля: прошлый тест не должен в нём остаться.
-    uncensored._all.update(running=False, done=0, total=0, failed=[], finished=None)
-    # Другие тесты оставляют поднятым флаг остановки службы — «Заменить все»
+    # «Исправить всё» помнит ход в памяти модуля: прошлый тест не должен в нём остаться.
+    clean._all.update(running=False, done=0, total=0, failed=[], finished=None)
+    # Другие тесты оставляют поднятым флаг остановки службы — «Исправить всё»
     # тогда честно встаёт на первом же треке.
     runtime.shutdown_event.clear()
     for name in ("keep", "clips"):
@@ -982,16 +991,18 @@ def test_uncensored_also_lists_what_needs_an_ear_after_the_ready_ones(audited):
         (edit, "edit"),
         (listen, "listen"),
     ]
-    assert uncensored.counts()["ready"] == 1 and uncensored.counts()["other"] == 2
+    states = [(i["path"], i["state"]) for i in clean.items()]
+    assert states[0] == (TRACK, "ready")
+    assert sorted(states[1:]) == [(listen, "choose"), (edit, "choose")]
 
 
 def _wait_all():
     for _ in range(600):
-        status = uncensored.all_status()
+        status = clean.all_status()
         if not status["running"]:
             return status
         time.sleep(0.05)
-    raise AssertionError("«Заменить все» не закончилось")
+    raise AssertionError("«Исправить всё» не закончилось")
 
 
 def test_replace_all_takes_only_the_ready_ones_and_each_can_be_undone(audited):
@@ -1000,7 +1011,7 @@ def test_replace_all_takes_only_the_ready_ones_and_each_can_be_undone(audited):
     listen = _second_track(audited, "Послушать", "listen")
     listen_before = (config.LIBRARY / listen).read_bytes()
     original = audited.read_bytes()
-    assert uncensored.replace_all()["total"] == 1
+    assert clean.replace_all()["total"] == 1
     status = _wait_all()
     assert status["done"] == 1 and status["failed"] == [] and status["finished"]
     assert audited.read_bytes() != original
@@ -1008,13 +1019,13 @@ def test_replace_all_takes_only_the_ready_ones_and_each_can_be_undone(audited):
     assert [i["path"] for i in uncensored.listing()["items"]] == [listen]
     assert repair.undoable() == [TRACK]
     with pytest.raises(repair.Refused, match="нет"):
-        uncensored.replace_all()  # готовых больше нет
+        clean.replace_all()  # готовых больше нет
 
 
 def test_replace_all_reports_a_track_that_failed_and_goes_on(audited):
     (uncensored.DATA / "keep" / "777.mp3").write_bytes(b"not audio")
     original = audited.read_bytes()
-    uncensored.replace_all()
+    clean.replace_all()
     status = _wait_all()
     assert status["done"] == 1
     assert status["failed"] == [{"path": TRACK, "why": "Чистая копия не читается — трек не тронут"}]
@@ -1051,9 +1062,9 @@ def test_the_old_clip_comes_back_as_it_was_and_can_be_undone(old_clip, audited):
     items = uncensored.listing()["items"]
     assert [(i["path"], i["kind"], i["old_clip"]) for i in items] == [(TRACK, "listen", True)]
     assert uncensored.clip(TRACK, 0).read_bytes() == b"old clip"
-    # «Заменить все» старые клипы не трогает: их решает ухо.
+    # «Исправить всё» старые клипы не трогает: их решает ухо.
     with pytest.raises(repair.Refused):
-        uncensored.replace_all()
+        clean.replace_all()
 
     before, wanted = repair._sound(audited), repair._sound(old_clip)
     done = uncensored.replace(TRACK)
@@ -1084,24 +1095,23 @@ def test_undo_and_uncensored_need_the_key(audited):
     client = TestClient(app_module.app)
     for method, url in (
         ("get", "/api/repairs/undoable"),
-        ("get", "/api/uncensored"),
-        ("get", "/api/uncensored/listen?path=x"),
         ("post", "/api/repairs/undo"),
-        ("post", "/api/uncensored/replace"),
-        ("post", "/api/uncensored/keep"),
-        ("post", "/api/uncensored/replace-all"),
-        ("get", "/api/repairs/replaced"),
-        ("post", "/api/repairs/drop-old-sound"),
-        ("post", "/api/repairs/queue"),
-        ("get", "/api/repairs/unchecked"),
+        ("get", "/api/clean"),
+        ("get", "/api/clean/listen?path=x&which=0"),
+        ("post", "/api/clean/replace"),
+        ("post", "/api/clean/keep"),
+        ("post", "/api/clean/again"),
+        ("post", "/api/clean/search"),
+        ("post", "/api/clean/retry"),
+        ("post", "/api/clean/heard"),
+        ("post", "/api/clean/replace-all"),
+        ("post", "/api/clean/drop-old-sound"),
     ):
         answer = client.request(method, url, json={"path": TRACK} if method == "post" else None)
         assert answer.status_code == 401, url
     good = {"Authorization": f"Bearer {config.API_TOKEN}"}
-    assert client.get("/api/uncensored", headers=good).json()["items"][0]["path"] == TRACK
-    assert (
-        client.post("/api/uncensored/delete", headers=good, json={"path": TRACK}).status_code == 422
-    )
+    assert client.get("/api/clean", headers=good).json()["items"][0]["path"] == TRACK
+    assert client.post("/api/clean/delete", headers=good, json={"path": TRACK}).status_code == 422
     assert client.post("/api/repairs/undo", headers=good, json={"path": TRACK}).status_code == 409
 
 
@@ -1378,7 +1388,278 @@ def test_a_no_swearing_track_removed_by_hand_is_not_brought_back(lib):
 
 def test_old_sound_is_not_dropped_while_replace_all_runs(lib, tmp_path, monkeypatch):
     _swap(lib, tmp_path, 300)
-    monkeypatch.setitem(uncensored._all, "running", True)
-    with pytest.raises(repair.Refused, match="Заменить все"):
+    monkeypatch.setitem(clean._all, "running", True)
+    with pytest.raises(repair.Refused, match="Идёт замена"):
         repair.drop_old_sound()
     assert repair.undoable() == [TRACK]
+
+
+# ---------------------------------------------------------------------------
+# Вернуть одно слово, когда целиком менять не на что (splice, clean_search)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def word_only(lib, monkeypatch):
+    """Все версии YouTube Music заглушены одинаково; чистая — на SoundCloud.
+    Возвращает {"wider": что найдёт широкий поиск, "asked": окна, "tried": id}."""
+    from adder import clean_search, ear
+
+    _same_everywhere(monkeypatch)
+    monkeypatch.setattr(repair, "_worse_sound", lambda a, b: [])
+    monkeypatch.setattr(ingest, "check_by_ear", lambda path: state["ear"].append(path))
+    monkeypatch.setattr(clean_search, "fits", lambda seconds: True)
+    sound = clean_search.Version(
+        "111", "Champagne Squirt", 1.0, "soundcloud", "https://soundcloud.com/a/b"
+    )
+    state = {"wider": [sound], "windows": [], "tried": [], "clean": {"111"}, "ear": []}
+
+    def versions(artist, title, seconds, have):
+        if state["wider"] is None:
+            return None
+        return [v for v in state["wider"] if v.video_id not in have]
+
+    def splice(file, donor, out, words, lines):
+        state["windows"].append((words, lines))
+        state["tried"].append(donor.stem)
+        if donor.stem not in state["clean"]:
+            return {"why": "Слова не слышно и в этой версии"}
+        _other_sound(out, 900)
+        return {"places": [(29.5, 30.1)], "slope": 1.0, "grade": 4 if words else 2 if lines else 1}
+
+    def download(cand, into):
+        into.mkdir(parents=True, exist_ok=True)
+        return Path(shutil.copy(FIXTURE, into / f"{cand.video_id}.m4a"))
+
+    monkeypatch.setattr(repair, "_download", download)
+    monkeypatch.setattr(clean_search, "versions", versions)
+    monkeypatch.setattr(clean_search, "splice", splice)
+    word = {"w": "дурь", "p": -5.0, "lm": -5.2, "context": 1.0, "heard": 0.2}
+    ear.record(TRACK, ear.stamp(lib), [{**word, "at": 29.9, "line": "Курим дурь"}])
+    return state
+
+
+def _source(path):
+    tag = MP4(path).tags.get("----:com.apple.iTunes:SOURCE_URL")
+    return tag[0].decode() if tag else ""
+
+
+def test_a_word_found_elsewhere_is_put_into_the_same_file(word_only, lib):
+    audio = MP4(lib)
+    audio["----:com.apple.iTunes:SOURCE_URL"] = [b"https://youtu.be/aaaaaaaaaaa"]
+    audio.save()
+    from adder import ear
+
+    db.db_exec("UPDATE ear_checks SET stamp = ?", (ear.stamp(lib),))
+    before = lib.read_bytes()
+    repair.ask_clean(TRACK)
+    assert repair.process_one()
+
+    item = clean.items()[0]
+    assert (item["state"], item["id"]) == ("ready", "word-111")
+    assert "слово" in item["offer"] and "«дурь» (0:29)" in item["text"]
+    words, _lines = word_only["windows"][0]
+    assert words == [(pytest.approx(29.55), pytest.approx(30.8))]
+    assert lib.read_bytes() == before  # поиск файла не трогает
+
+    clean.replace(TRACK)
+    assert lib.read_bytes() != before
+    assert _source(lib) == "https://youtu.be/aaaaaaaaaaa"  # песня — оттуда же
+    assert MP4(lib)["\xa9cmt"] == ["мои теги"]
+    assert word_only["ear"] == [TRACK]  # вернулось ли слово, скажет слух
+    assert clean.items() == [] and repair.undoable() == [TRACK]
+    repair.undo(TRACK)
+    assert _source(lib) == "https://youtu.be/aaaaaaaaaaa"
+
+
+def test_the_version_that_hits_the_word_wins_over_a_guess(word_only, lib, monkeypatch):
+    from adder import clean_search
+
+    grades = {"111": 1, "222": 2, "333": 2, "444": 4, "555": 4}
+    places: dict = {"222": [(8.0, 8.6)], "333": [(5.0, 5.6)]}
+    made = []
+
+    def splice(file, donor, out, words, lines):
+        if donor.stem not in grades:
+            return {"why": "нет"}
+        made.append(out)
+        _other_sound(out, 900)
+        there = places.get(donor.stem, [(29.5, 30.1)])
+        return {"places": there, "slope": 1.0, "grade": grades[donor.stem]}
+
+    monkeypatch.setattr(clean_search, "splice", splice)
+    word_only["wider"] = [
+        clean_search.Version(i, "Champagne Squirt", 1.0, "soundcloud", "https://soundcloud.com/a/b")
+        for i in grades
+    ]
+    repair.ask_clean(TRACK)
+    repair.process_one()
+    assert clean.items()[0]["id"] == "word-444"
+    assert [f.stem for f in made if f.exists()] == ["word-444"] and len(made) == 4
+
+    # Точнее ничего нет — берётся ближайшая; место неизвестно — решает ухо.
+    for left, best, state in (("111 222 333", "word-222", "ready"), ("111", "word-111", "choose")):
+        for gone in set(grades) - set(left.split()):
+            del grades[gone]
+        repair.retry(TRACK)
+        repair.process_one()
+        assert (clean.items()[0]["id"], clean.items()[0]["state"]) == (best, state)
+        assert {f.stem for f in made if f.exists()} == {best}
+
+    # Не у слов, но две версии называют одни и те же места — доказано.
+    # И верить этому больше, чем одной версии, попавшей в строку текста.
+    places["333"] = [(29.6, 30.2)]
+    grades.update({"111": 1, "222": 2, "333": 1})
+    repair.retry(TRACK)
+    repair.process_one()
+    assert (clean.items()[0]["id"], clean.items()[0]["state"]) == ("word-111", "ready")
+    del grades["222"]
+    places["111"] = [(n * 3.0, n * 3.0 + 0.5) for n in range(1, 7)]
+    places["333"] = places["111"][:5]
+    repair.retry(TRACK)
+    repair.process_one()
+    assert clean.items()[0]["state"] == "ready"
+    places["333"] = places["111"][:4]
+    repair.retry(TRACK)
+    repair.process_one()
+    assert clean.items()[0]["state"] == "choose"
+
+
+def test_a_version_that_did_not_help_is_not_offered_again(word_only, lib):
+    repair.ask_clean(TRACK)
+    repair.process_one()
+    clean.replace(TRACK)
+    word_only["tried"].clear()
+    repair.ask_clean(TRACK)  # слово и теперь не слышно
+    repair.process_one()
+    assert "111" not in word_only["tried"]
+    assert clean.items()[0]["state"] == "none"
+
+
+def test_nothing_found_is_said_so_and_looked_for_again_in_a_month(word_only, lib):
+    word_only["clean"] = set()
+    repair.ask_clean(TRACK)
+    repair.process_one()
+    item = clean.items()[0]
+    assert item["state"] == "none" and item["retry"] and item["listen"] == []
+    with pytest.raises(repair.Refused):
+        clean.replace(TRACK)
+    assert not repair.process_one()  # не по кругу
+    assert 29 * 86400 < _row()["next_at"] - time.time() < 31 * 86400
+    db.db_exec("UPDATE repairs SET next_at = 1 WHERE path = ?", (TRACK,))
+    word_only["clean"] = {"111"}
+    assert repair.process_one()
+    assert clean.items()[0]["state"] == "ready"
+    assert not repair.process_one()
+
+
+def test_a_dead_search_is_tried_again_soon_not_in_a_month(word_only, lib):
+    word_only["wider"] = None
+    repair.ask_clean(TRACK)
+    repair.process_one()
+    row = _row()
+    assert row["status"] == "queued" and 0 < row["next_at"] - time.time() <= 2 * 3600
+
+
+def test_without_a_known_place_the_ear_decides(word_only, lib, monkeypatch):
+    db.db_exec("DELETE FROM ear_checks")
+    monkeypatch.setattr(censor, "synced_lyrics", lambda a, t, d: [])
+    repair.ask_clean(TRACK)
+    repair.process_one()
+    item = clean.items()[0]
+    assert item["state"] == "choose" and "послушай" in item["offer"]
+    with pytest.raises(repair.Refused):
+        clean.replace_all()
+
+
+def test_a_clean_version_with_worse_sound_gives_only_the_word(examined, lib, monkeypatch):
+    """Перезалив чище словами, но срезан сверху: раньше ставился целиком."""
+    from adder import clean_search
+
+    monkeypatch.setattr(repair, "_worse_sound", lambda a, b: ["верх срезан"])
+    monkeypatch.setattr(clean_search, "fits", lambda seconds: True)
+    monkeypatch.setattr(clean_search, "versions", lambda *a: [])
+
+    def splice(file, donor, out, words, lines):
+        assert words  # места тишины из сравнения
+        if donor.stem != "upl":
+            return {"why": "нет"}
+        _other_sound(out, 900)
+        return {"places": [(29.9, 30.6)], "slope": 1.0, "grade": 4}
+
+    monkeypatch.setattr(clean_search, "splice", splice)
+    repair.retry(TRACK)
+    repair.process_one()
+    assert clean.items()[0]["id"] == "word-upl"
+    monkeypatch.setattr(clean_search, "splice", lambda *a: {"why": "нет"})
+    repair.retry(TRACK)
+    repair.process_one()
+    item = clean.items()[0]  # целиком — только послушав
+    assert (item["state"], item["id"]) == ("choose", "upl") and "верх срезан" in item["offer"]
+
+
+# ---------------------------------------------------------------------------
+# Экран «Без цензуры» (adder/clean.py)
+# ---------------------------------------------------------------------------
+
+
+def test_one_track_from_two_sources_is_one_row_and_one_decision(audited, monkeypatch):
+    repair.ask_clean(TRACK)
+    assert [(i["path"], i["from"], i["state"]) for i in clean.items()] == [(TRACK, "copy", "ready")]
+    assert clean.counts()["ready"] == 1 and clean.counts()["search"] == 0
+    clean.keep(TRACK)
+    assert clean.items() == [] and _klipy() == []
+    with pytest.raises(repair.Refused):
+        clean.keep(TRACK)
+    clean.again(TRACK)
+    assert [i["state"] for i in clean.items()] == ["ready"]
+
+
+def test_again_starts_the_search_anew_when_there_is_no_copy(lib):
+    repair.ask_clean(TRACK)
+    clean.keep(TRACK)
+    clean.again(TRACK)
+    assert [i["state"] for i in clean.items()] == ["search"]
+
+
+def test_a_lost_version_is_looked_for_again(examined, lib):
+    """Файл версии исчез, а строка звала «Исправить» и всякий раз отказывала."""
+    (repair._work_dir(TRACK) / "upl.m4a").unlink()
+    before = lib.read_bytes()
+    with pytest.raises(repair.Refused, match="ищу её заново"):
+        clean.replace(TRACK)
+    assert clean.items()[0]["state"] == "search" and lib.read_bytes() == before
+    assert repair.process_one()
+    clean.replace(TRACK)
+    assert lib.read_bytes() != before
+
+
+def test_ready_from_the_search_is_fixed_by_the_same_button(examined, lib):
+    clean._all.update(running=False, done=0, total=0, failed=[], finished=None)
+    runtime.shutdown_event.clear()
+    before = lib.read_bytes()
+    clean.replace_all()
+    assert _wait_all()["failed"] == []
+    assert lib.read_bytes() != before and clean.items() == []
+
+
+def test_by_itself_is_off_and_fixes_only_the_ready_ones(audited):
+    listen = _second_track(audited, "Послушать", "listen")
+    before = audited.read_bytes()
+    clean.replace_by_itself()
+    assert not clean.by_itself() and not clean.all_status()["running"]
+    assert audited.read_bytes() == before
+    clean.set_by_itself(True)
+    clean.replace_by_itself()
+    assert _wait_all()["done"] == 1
+    assert audited.read_bytes() != before
+    assert [i["path"] for i in clean.items()] == [listen]
+
+
+def test_by_itself_does_not_repeat_a_failure_in_a_circle(audited):
+    (uncensored.DATA / "keep" / "777.mp3").write_bytes(b"not audio")
+    clean.set_by_itself(True)
+    clean.replace_by_itself()
+    finished = _wait_all()["finished"]
+    clean.replace_by_itself()
+    assert clean.all_status()["finished"] == finished

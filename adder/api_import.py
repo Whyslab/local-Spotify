@@ -26,6 +26,7 @@ from . import (
     library,
     outside,
     playlist_import,
+    repair,
     runtime,
     similar,
     sources,
@@ -276,7 +277,10 @@ def _queue_source(
         )
         if existing:
             task = existing[0]
-            if not _can_requeue(task):
+            # Замена просит именно эту запись, и в фонотеке её уже нет (это
+            # проверил _already_have): по прежнему пути лежит другая. Без этого
+            # «вернуть как было» по старой ссылке отвечало «уже качается» вечно.
+            if not (_can_requeue(task) or (replace_of is not None and task["status"] == "done")):
                 return None
             tid = task["id"]
             _reset_task(tid, keep_album=retry)
@@ -518,6 +522,7 @@ def replace_track(req: ReplaceRequest, authenticated: bool = Depends(verify_toke
                 status_code=409,
                 detail="Старый трек оставлен: не все подборки удалось переписать",
             )
+        repair.after_replacement(replace_of, existing)
         return {"task": None, "replaced_with": existing}
 
     tid = _queue_source(key, replace_of=replace_of)
@@ -591,41 +596,6 @@ class PlaylistImportRequest(BaseModel):
     url: str
 
 
-def _queue_candidates(
-    candidates: list, album_hint: str | None = None
-) -> tuple[list[int], list[dict]]:
-    """Find each named track on YouTube and queue it. Returns (queued, unmatched)."""
-    queued, unmatched = [], []
-    for candidate in candidates:
-        match = sources.best_youtube_match(candidate)
-        if match is None:
-            unmatched.append({"artist": candidate.artist, "title": candidate.title})
-            continue
-        tid = _queue_source(
-            ingest.canonicalize_youtube_url(match["url"]), album_hint=album_hint or None
-        )
-        if tid is not None:
-            queued.append(tid)
-    return queued, unmatched
-
-
-def _import_deezer_album(album_id: str) -> dict:
-    try:
-        about, candidates = sources.deezer_album(album_id)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
-    queued, unmatched = _queue_candidates(candidates, album_hint=about["id"])
-    return {
-        "source": "deezer-album",
-        "album": about,
-        "read": len(candidates),
-        "queued": len(queued),
-        "unmatched": unmatched,
-        "truncated": False,
-        "note": "",
-    }
-
-
 @router.get("/api/albums/search")
 def album_search(q: str, authenticated: bool = Depends(verify_token)):
     """Albums on Deezer matching free text, to pick one before downloading it."""
@@ -638,10 +608,12 @@ class AlbumImportRequest(BaseModel):
 
 @router.post("/api/import-album")
 def import_album(req: AlbumImportRequest, authenticated: bool = Depends(verify_token)):
-    """Queue every track of one Deezer album, each found on YouTube by the strict match."""
+    """Queue every track of one Deezer album, each found on YouTube by the strict match.
+
+    In the background, like a playlist: a search per track is a minute or more."""
     if not req.id.isdigit():
         raise HTTPException(status_code=400, detail="Album id must be a Deezer number")
-    return _import_deezer_album(req.id)
+    return _start_playlist_import("deezer-album", req.id)
 
 
 # ---------------------------------------------------------------------------
@@ -749,14 +721,14 @@ def import_playlist(req: PlaylistImportRequest, authenticated: bool = Depends(ve
     """
     url = (req.url or "").strip()
 
-    # YouTube и Spotify — в фоне: ответ сразу, ход и итог — GET ниже. Что в
+    # Всё — в фоне: ответ сразу, ход и итог — GET ниже. Что в
     # очередь не влезло, считается в задании (playlist_import), не теряется.
     if sources.spotify_playlist_id(url):
         return _start_playlist_import("spotify", url)
 
     album_id = sources.deezer_album_id(url)
     if album_id:
-        return _import_deezer_album(album_id)
+        return _start_playlist_import("deezer-album", album_id)
 
     is_valid, error_msg = ingest.validate_url(url)
     if not is_valid:

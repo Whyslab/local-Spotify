@@ -19,21 +19,19 @@ from fastapi.responses import Response
 from . import (
     api_shuffle,
     artist_photos,
+    clean,
     config,
     db,
     duplicates,
-    ear,
     library,
     moods,
     releases,
-    repair,
     runtime,
     shelves,
     similar,
     sonic,
     stats,
     thumbs,
-    uncensored,
     webcovers,
     weekly,
 )
@@ -204,11 +202,8 @@ def _home_payload(prefetch: bool) -> dict:
         "heard": as_tracks(stats.recently_heard(by_path)),
         # Одинаковые песни фонотеки, ждущие решения (adder/duplicates.py).
         "duplicates": duplicates.open_count(rows),
-        # «Клипы» — очередь на починку (adder/repair.py).
-        "repairs": repair.counts(),
-        "ear": ear.waiting(),
-        # Заглушённые треки с чистой копией (adder/uncensored.py, ревью 20.12, п. 1).
-        "uncensored": uncensored.counts(),
+        # Экран «Без цензуры» (adder/clean.py): что готово, что ждёт, что ищется.
+        "clean": clean.counts(),
         "albums": [
             {
                 "artist": who,

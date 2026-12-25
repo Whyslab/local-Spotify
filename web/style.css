@@ -38,7 +38,6 @@
 
     --accent: #ffffff;
     --accent-ink: #000000;
-    --accent-dim: #636366;
 
     --warn: #ffd60a;
     /* Красный — только то, что удаляет. */
@@ -80,7 +79,6 @@ body {
 /* Акцент берётся здесь, а не в :root: --tint ставится на .app, и переменная,
    вычисленная выше по дереву, его бы не увидела. */
 .app { --accent: var(--tint, #ffffff); }
-.app.is-tinted { --accent-dim: color-mix(in srgb, var(--tint) 45%, #000); }
 .app ::selection { background: var(--accent); color: var(--accent-ink); }
 
 /* Подсветка за шапкой — цвет обложки почти в ноль. Без цвета — белый свет
@@ -205,6 +203,8 @@ body:has(.app.is-tinted)::before {
     margin-bottom: 14px;
 }
 
+/* Поле того же цвета, что карточка, терялось на ней. */
+.gate input { background: var(--surface-2); }
 .gate h2 { margin: 0 0 6px; font-size: 15px; font-weight: 650; }
 
 /* Заголовок списка — обычным регистром и крупно, как заголовок раздела
@@ -433,6 +433,9 @@ button:disabled { opacity: .5; cursor: default; }
     white-space: nowrap;
 }
 
+/* Почему загрузка не удалась — целиком: обрезанная причина не помогает. */
+.track-why { white-space: normal; overflow-wrap: anywhere; }
+
 /* «Похоже на уже имеющийся трек» — путь целиком, иначе не понять, какой. */
 .track-warning {
     color: var(--warn);
@@ -499,6 +502,7 @@ button:disabled { opacity: .5; cursor: default; }
 .fact:has(.health-examples) { flex-wrap: wrap; }
 .health-examples { flex-basis: 100%; margin-top: 4px; font-size: 12px; color: var(--text-2); }
 .health-examples summary { cursor: pointer; }
+.health-examples .track-album { white-space: normal; overflow-wrap: anywhere; }
 .fact .ghost.small { min-height: 28px; padding: 0 10px; font-size: 12px; margin-top: 6px; }
 
 /* Похожие треки: две стороны рядом, на узком экране — одна под другой. */
@@ -506,27 +510,8 @@ button:disabled { opacity: .5; cursor: default; }
 @media (max-width: 520px) { .dup-sides { grid-template-columns: 1fr; } }
 .dup-side { min-width: 0; }
 .dup-side .track-album, .dup-side .track-title { white-space: normal; overflow-wrap: anywhere; }
-/* The row style hides .track-album; here the facts are what one chooses by. */
-.dup-side .track-album { display: block; }
 .duplicate .row { margin-top: 10px; flex-wrap: wrap; }
 
-/* «Починка» у «Клипов» (web/repair.js): карточка — не предупреждение, без
- * красной рамки; названия переносятся, а не обрезаются. */
-.repair-list { display: grid; gap: 10px; margin: 0 0 14px; }
-.repair-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
-.repair-head p { margin: 4px 0 0; font-size: 12px; color: var(--text-2); }
-.repair-card { box-shadow: inset 0 0 0 1px var(--line, rgba(255, 255, 255, 0.12)); min-width: 0; }
-.repair-card .track-title, .repair-card .track-artist { white-space: normal; overflow-wrap: anywhere; }
-.repair-card .repair-problems { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
-.repair-card .repair-problems li + li { margin-top: 2px; }
-.repair-card p.repair-best { color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
-.repair-card p.repair-status { color: var(--text); font-size: 13px; }
-.repair-card .row { margin-top: 10px; gap: 8px; }
-.repair-card .repair-main { font-weight: 650; }
-/* Четыре кнопки в одну строку на айфоне (ревью 20.12, п. 21): ниже шрифт и
-   поля, высота под палец прежняя. */
-.repair-actions .ghost { min-height: 44px; padding: 0 13px; font-size: 15px; }
-.repair-card p.repair-note:empty { display: none; }
 
 /* Правка тегов: подписи над полями, поля во всю ширину. */
 .edit-tags .field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
@@ -973,6 +958,8 @@ button.danger {
     display: flex;
     flex-direction: column;
     min-width: 230px;
+    /* Длинное имя артиста в пункте растягивало меню за край экрана. */
+    max-width: calc(100vw - 16px);
     padding: 6px;
     background: rgba(44, 44, 46, 0.94);
     -webkit-backdrop-filter: var(--blur);
@@ -1141,7 +1128,7 @@ button.danger {
 /* Без таймингов подсвечивать нечего — показываем ровным текстом, помельче:
    его читают сплошь, а не следят за строкой. */
 .lyric.plain { color: rgba(255, 255, 255, 0.86); font-size: .7em; font-weight: 700; margin-bottom: .35em; }
-.lyric-note { margin: 0; color: var(--text-3); font-size: 13px; }
+.lyric-note { margin: 0; color: var(--text-3); font-size: 13px; font-weight: 400; letter-spacing: normal; }
 /* «Извините, но тут буквально ничего» — размером строки текста песни. */
 .lyric-empty {
     margin: 0 0 12px;
@@ -2672,7 +2659,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 
 /* Поля. В варианте страница шла от края экрана, а у плеера поля 16 на .app;
    экраны варианта выходят к краю (их полки и заголовки сами держат 16). */
-#homeBody, #artistBody, #albumBody, #moodBody, #playlistsBody, #searchBody { margin-inline: -16px; }
+#homeBody, #artistBody, #albumBody, #moodBody, #playlistsBody, #searchBody, #cleanBody { margin-inline: -16px; }
 #viewSearch > .o-search { margin-inline: 0; }
 #viewLibrary > .o-seg { margin-inline: 0; }
 #viewLibrary > .o-actions,
@@ -2685,9 +2672,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .o-artist-row .icon { width: 18px; height: 18px; color: var(--text-3); }
 .o-artist-row .o-cover { width: 48px; height: 48px; }
 .o-capsule .icon { width: 20px; height: 20px; }
-.o-empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
-.o-empty p { margin: 0 auto 16px; max-width: 34ch; font-size: 17px; }
-.o-empty .o-capsule { margin: 0 auto; }
 .o-section:first-child { margin-top: 6px; }
 /* Нижние полки главной живут в местах-заглушках: там раздел — первый ребёнок,
    и отступ первого на странице сжимал их вплотную (ревью 20.12, п. 26). */
@@ -2875,7 +2859,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 /* Строка трека — две строчки, как в варианте: название и исполнитель.
    Альбом виден на его странице и в «⋯». В пронумерованном списке альбома
    вместо обложки — номер. */
-.track-album { display: none; }
 .o-rows.is-numbered .cover { display: none; }
 .o-rows.is-numbered .album-track-number { width: 32px; text-align: center; font-size: 15px; color: var(--text-2); }
 .track-time { display: none; color: var(--text-3); font-size: 14px; font-variant-numeric: tabular-nums; margin-left: auto; padding-left: 8px; }
@@ -3177,9 +3160,9 @@ input:placeholder-shown + .search-clear { display: none; }
     #librarySort { display: inline-flex; align-items: center; min-height: 44px; }
     #statusPill { position: relative; }
     #statusPill::before { content: ""; position: absolute; inset: -8px -4px; }
-    /* «+ в фонотеку» — кругом с «+», цель 40 px; подпись — в aria-label. */
+    /* «+ в фонотеку» — кругом с «+», цель 44 px; подпись — в aria-label. */
     .queue-keep.is-round {
-        width: 40px; min-width: 40px; height: 40px; min-height: 40px;
+        width: 44px; min-width: 44px; height: 44px; min-height: 44px;
         padding: 0;
         font-size: 20px;
         line-height: 1;
@@ -3545,10 +3528,10 @@ kbd {
 .wrapped-banner-text strong { font-size: 18px; }
 .wrapped-banner-text span { font-size: 14px; color: rgb(255 255 255 / 0.85); }
 .wrapped-banner-open {
-    min-height: 40px; padding: 0 16px; border: 0; border-radius: 20px; background: #fff; color: #000;
+    min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; background: #fff; color: #000;
     font: inherit; font-weight: 650; cursor: pointer;
 }
-.wrapped-banner-close { min-width: 40px; min-height: 40px; color: #fff; font-size: 22px; background: transparent; border: 0; cursor: pointer; }
+.wrapped-banner-close { min-width: 44px; min-height: 44px; color: #fff; font-size: 22px; background: transparent; border: 0; cursor: pointer; }
 
 /* ---------- Обложка крупно (look.js, openCoverZoom) ---------- */
 /* Обложка альбома — кнопка, но выглядит как раньше. */
@@ -3652,8 +3635,6 @@ kbd {
 .service-offline[hidden] { display: none; }
 .service-offline .ghost { flex: none; min-height: 44px; }
 .service-duplicates .ghost { flex: none; }
-#uncensoredCard { margin-top: 12px; }
-#uncensoredCard .repair-card { margin: 0; }
 .sound-checks { margin-top: 12px; }
 .sound-checks h3 { margin: 16px 0 4px; font-size: 14px; font-weight: 600; }
 .sound-checks ul { margin: 0; padding: 0; list-style: none; }
@@ -3677,9 +3658,8 @@ kbd {
 .settings-card .service-duplicates:not([hidden]) ~ .service-duplicates,
 #serviceLibraryRows > .service-duplicates { border-top: 0.5px solid var(--line-2); }
 .settings-card .service-duplicates > span { flex: 1 1 9em; }
-.settings-card .uncensored-all { order: 1; }
 .settings-card .service-duplicates .ghost { min-height: 44px; }
-.settings-card #uncensoredCard, .settings-card .sound-checks { margin: 0 0 12px; }
+.settings-card .sound-checks { margin: 0 0 12px; }
 .settings-card .switch-row + .switch-row, .settings-card .keys-open, .settings-card .facts { margin-top: 14px; }
 .settings-card .facts:empty { margin-top: 0; }
 .settings-nothing { display: none; }
@@ -3858,7 +3838,10 @@ kbd {
     .o-seg-item::after { content: ""; position: absolute; inset: -6px 0; }
     :is(.queue-reshuffle, #viewService .ghost.small)::after { content: ""; position: absolute; inset: -8px 0; }
     .player-grab::after { content: ""; position: absolute; inset: 0 0 -10px; }
-    #playlistSort { min-height: 44px; }
+    #playlistSort, #librarySearch { min-height: 44px; }
+    /* «Все» у раздела, «Открыть» у артиста: видимая ссылка прежняя. */
+    .o-link { position: relative; }
+    .o-link::after { content: ""; position: absolute; inset: -11px -8px; }
     .app.player-open #playerSeek { height: 44px; margin-block: 10px -8px; }
     .app.player-open #playerVolumeRange { height: 44px; margin-block: -15px; }
 }
@@ -3880,4 +3863,87 @@ kbd {
     .o-hero:not(.is-wide) > .o-cover.is-hero { width: 138px; height: 138px; inset: auto auto 22px 68px; }
     .o-hero:not(.is-wide) > .o-hero-text { left: 232px; bottom: 24px; }
     .o-hero-text h1 { font-size: 42px; }
+}
+
+/* ================= Без цензуры (web/clean.js, 25.12.2026) =================
+   Строка: обложка, что не так и что предлагаю, ниже — «Сейчас | Станет» и
+   решения. На широком экране кнопки встают справа от текста. */
+.clean-head { padding: 0 16px; }
+.clean-summary { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; text-wrap: balance; }
+.clean-hint { margin: 8px 0 0; color: var(--text-3); font-size: 13px; line-height: 1.4; max-width: 62ch; }
+.clean-hint:empty { display: none; }
+.o-capsule.clean-all { display: flex; width: 100%; margin-top: 16px; background: var(--accent); color: var(--accent-ink) !important; font-weight: 600; }
+.o-capsule.clean-all:disabled { background: var(--fill); color: var(--text-2) !important; opacity: 1; }
+.o-capsule.clean-all:active { background: var(--accent); opacity: .85; }
+.clean-head progress { display: block; width: 100%; height: 4px; margin-top: 12px; border: 0; border-radius: 2px; overflow: hidden; background: var(--fill); accent-color: var(--accent); }
+.clean-head progress::-webkit-progress-bar { background: var(--fill); }
+.clean-head progress::-webkit-progress-value { background: var(--accent); }
+.clean-head progress::-moz-progress-bar { background: var(--accent); }
+
+.clean-list { margin: 0; padding: 0 16px; list-style: none; }
+.clean-row {
+    position: relative;  /* окошко ссылки встаёт от строки */
+    display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px;
+    padding: 16px 0; border-radius: var(--r-row);
+}
+.clean-row:first-child { padding-top: 4px; }
+.clean-row + .clean-row { border-top: 0.5px solid var(--line-2); border-radius: 0; }
+.clean-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.clean-row > .o-cover { width: 56px; height: 56px; border-radius: 8px; }
+.clean-text { overflow-wrap: anywhere; }
+.clean-text b { display: block; font-size: 17px; font-weight: 600; line-height: 1.25; }
+.clean-artist { display: block; color: var(--text-2); font-size: 15px; }
+.clean-text p { margin: 8px 0 0; font-size: 15px; line-height: 1.4; max-width: 62ch; }
+.clean-text p.clean-offer { margin-top: 2px; color: var(--text-2); }
+.clean-acts { grid-column: 1 / -1; display: grid; gap: 4px; }
+.clean-acts > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.clean-acts button { min-height: 44px; font-size: 15px; }
+/* Редкие решения — тише главных: текстом, но с полной целью под палец. */
+.clean-more button { min-width: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--text-2); font-weight: 500; }
+.clean-more button:first-child { margin-left: -12px; }
+.clean-more button:hover { color: var(--text); }
+.clean-listen { display: flex; padding: 0; border-radius: 22px; background: var(--fill); overflow: clip; }
+.clean-play {
+    display: inline-flex; align-items: center; gap: 6px; padding: 0 16px 0 12px;
+    border: 0; border-radius: 22px; background: transparent; color: var(--text); font-weight: 500;
+}
+.clean-play .icon { width: 16px; height: 16px; }
+.clean-play[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.clean-play:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.clean-play[aria-pressed="true"]:focus-visible { outline-color: var(--accent-ink); }
+.clean-fix { padding: 0 18px; border: 0; border-radius: 22px; background: var(--surface-2); color: var(--text); font-weight: 650; }
+.clean-note { grid-column: 1 / -1; margin: 0; color: var(--text-2); font-size: 13px; }
+.clean-note:empty { display: none; }
+
+.clean-rest { padding: 0 16px; }
+.clean-fold { margin-top: 20px; }
+.clean-fold > summary { min-height: 44px; display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 600; cursor: pointer; list-style: none; }
+.clean-fold > summary::-webkit-details-marker { display: none; }
+.clean-fold > summary::before {
+    content: ""; flex: none; width: 8px; height: 8px; margin: 0 3px 0 1px;
+    border-right: 2px solid var(--text-3); border-bottom: 2px solid var(--text-3); transform: rotate(-45deg);
+}
+.clean-fold[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.clean-fold > .clean-hint { margin-top: 0; }
+.clean-plain { margin: 8px 0 0; padding: 0; list-style: none; }
+.clean-plain li {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+    min-height: 44px; padding: 8px 0; content-visibility: auto; contain-intrinsic-size: auto 60px;
+}
+.clean-plain li + li { border-top: 0.5px solid var(--line-2); }
+.clean-plain li > div { flex: 1 1 10em; min-width: 0; overflow-wrap: anywhere; }
+.clean-plain small { display: block; color: var(--text-3); font-size: 13px; }
+.clean-plain .ghost, .clean-drop { flex: none; min-height: 44px; }
+.clean-drop { margin-top: 12px; }
+
+@media (min-width: 720px) {
+    .o-capsule.clean-all { display: inline-flex; width: auto; min-width: 220px; padding: 0 28px; }
+}
+@media (min-width: 1000px) {
+    .clean-row { grid-template-columns: 56px minmax(0, 1fr) auto; align-items: start; }
+    .clean-acts { grid-column: 3; }
+    .clean-acts > div { justify-content: flex-end; }
+    .clean-more button:first-child { margin-left: 0; }
+    .clean-more button:last-child { margin-right: -12px; }
+    .clean-note { grid-column: 2 / -1; }
 }

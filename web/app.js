@@ -312,6 +312,7 @@ const VIEW_TITLES = {
     viewAdd: "Добавить",
     viewService: "Настройки",
     viewStats: "Статистика",
+    viewClean: "Без цензуры",
     viewLyrics: "Текст песни",
 };
 const VIEW_KEY = "lastView";
@@ -338,12 +339,25 @@ const SERVER_WORDS = {
     "Stream link is invalid or has expired": "Ссылка на звук устарела — нажми «играть» ещё раз",
     "Track not found": "Этого трека в фонотеке нет",
     "Upload is too large": "Файл слишком большой",
+    "Too long": "Слишком длинно",
+    "Not enough tracks to compare": "Для сравнения мало треков",
+    "Task not found": "Этой загрузки уже нет",
+    "This track has no artwork": "У трека нет обложки",
 };
+/* То же, но с подробностью в конце фразы («…: адрес», «Maximum 50»). */
+const SERVER_STARTS = [
+    ["Queue full", "Очередь загрузок полна — подожди, пока часть скачается"],
+    ["Invalid YouTube URL", "Это не ссылка на видео YouTube"],
+    ["Too many links", "Слишком много ссылок сразу — раздели на части"],
+    ["Too many files", "Слишком много файлов сразу — раздели на части"],
+];
 
 function humanError(e) {
     const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
     if (/[а-яё]/i.test(text)) return text;
     if (SERVER_WORDS[text]) return SERVER_WORDS[text];
+    const start = SERVER_STARTS.find(([words]) => text.startsWith(words));
+    if (start) return start[1];
     const name = (e && e.name) || "";
     if (name === "NotSupportedError") return "Файл не открылся";
     if (name === "QuotaExceededError") return "На устройстве кончилось место";
@@ -623,7 +637,7 @@ async function addTracks() {
         const data = await r.json().catch(() => ({}));
 
         if (!r.ok) {
-            result.textContent = data.detail || ("Ошибка " + r.status);
+            result.textContent = humanError(data.detail || ("Ошибка " + r.status));
             return;
         }
 
@@ -980,7 +994,7 @@ function trackRow({ title, artist, status, error, warning }) {
 
     if (status === "error" && error) {
         const errEl = document.createElement("div");
-        errEl.className = "track-album";
+        errEl.className = "track-album track-why";
         errEl.textContent = error;
         info.appendChild(errEl);
     }
@@ -1004,6 +1018,13 @@ function trackRow({ title, artist, status, error, warning }) {
 }
 
 /* ---------------- Service ---------------- */
+
+/* Слова /health — по-человечески; незнакомое показываем как есть. */
+const SERVICE_WORDS = { ok: "в порядке", missing: "не найден", "token rejected": "ключ не подошёл" };
+
+function serviceWord(value) {
+    return value === undefined || value === null ? "—" : (SERVICE_WORDS[value] || String(value));
+}
 
 async function health() {
     const box = document.getElementById("health");
@@ -1048,14 +1069,14 @@ async function health() {
         brief.classList.toggle("is-bad", !ok);
         const rows = [
             ["Сервис", ok ? "работает" : data.status, !ok],
-            ["База", data.database ?? "—", data.database !== undefined && data.database !== "ok"],
-            ["Фонотека", data.library ?? "—", data.library !== undefined && data.library !== "ok"],
-            ["ffmpeg", data.ffmpeg ?? "—", data.ffmpeg === "missing"],
-            ["Deno", data.js_runtime ?? "—", data.js_runtime === "missing"],
-            ["ListenBrainz", data.listenbrainz === "off" ? "выключен" : (data.listenbrainz ?? "—"),
+            ["База", serviceWord(data.database), data.database !== undefined && data.database !== "ok"],
+            ["Папка с музыкой", serviceWord(data.library), data.library !== undefined && data.library !== "ok"],
+            ["Обработка звука (ffmpeg)", serviceWord(data.ffmpeg), data.ffmpeg === "missing"],
+            ["Скачивание (Deno)", serviceWord(data.js_runtime), data.js_runtime === "missing"],
+            ["ListenBrainz", data.listenbrainz === "off" ? "выключен" : serviceWord(data.listenbrainz),
                 data.listenbrainz === "token rejected"],
             ["В очереди", String(data.queue_size ?? "—"), false],
-            ["Воркеров", String(data.workers ?? "—"), false],
+            ["Качает одновременно", String(data.workers ?? "—"), false],
             ["Путь", data.library_path || "—", false],
         ];
         for (const [label, value, bad] of rows) {
@@ -1089,7 +1110,7 @@ let libraryHealthRunning = false;
 const serviceFailed = new Set();
 
 function loadServiceLists() {
-    libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadUncensored(); loadSoundChecks(); loadReplaced(); loadUnchecked(); loadEar();
+    libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadClean(); loadSoundChecks();
 }
 
 /* Строка видна, пока хоть один список не загрузился в последний раз: опрос
@@ -1109,7 +1130,7 @@ function serviceLoaded(name) {
 /* «Всё разобрано» — только когда все списки, где бывают решения, пришли: пока
  * грузятся или не загрузились, это была бы неправда (рецензия 21.12). */
 const serviceKnown = new Set();
-const SERVICE_DECISIONS = ["loadUncensored", "loadEar", "loadServiceDuplicates", "loadSoundChecks"];
+const SERVICE_DECISIONS = ["loadClean", "loadServiceDuplicates", "loadSoundChecks"];
 
 function drawServiceOffline() {
     const note = document.getElementById("serviceOffline");
@@ -1234,7 +1255,7 @@ function blindView(trial) {
 
 function blindDetail(data, status) {
     /* У 422 detail — список ошибок, а не строка. */
-    return typeof data.detail === "string" ? data.detail : ("Ошибка " + status);
+    return typeof data.detail === "string" ? humanError(data.detail) : ("Ошибка " + status);
 }
 
 async function blindRequest(work) {
@@ -1502,7 +1523,6 @@ function lyricHitRow(hit, hits) {
     const card = libraryRow(hit, hits);
     card.classList.add("lyric-hit");
     const info = card.querySelector(".track-info");
-    info.querySelector(".track-album")?.remove();
     info.appendChild(lyricQuote(hit.line));
     card.play = () => playQueue(hits, hits.indexOf(hit), "manual", null,
         hit.at > 0 ? { startAt: Math.max(0, hit.at - 1) } : {});
@@ -2541,7 +2561,7 @@ async function library() {
             const sent = Date.parse(r.headers.get("date") || "");
             if (sent) bootProbe.age = String(Math.max(0, Math.round((Date.now() - sent) / 1000)));
         }
-        if (!r.ok) return probeSkip("http" + r.status);
+        if (!r.ok) { libraryFailed(ticket, "Ошибка " + r.status); return probeSkip("http" + r.status); }
         const data = await r.json();
         if (latest()) {
             probeMark("json", true);
@@ -2566,8 +2586,24 @@ async function library() {
         drawLibrary(data, mode, limit, q);
     } catch (e) {
         // Same reasoning as tasks(): the next keystroke or poll retries.
+        libraryFailed(ticket, e);
         probeSkip("err");
     }
+}
+
+/* Показать нечего, а ответа нет: пустой экран читался как «фонотека пуста».
+ * Есть что показывать (прежний список, копия с телефона) — молчим. */
+function libraryFailed(ticket, error) {
+    const box = document.getElementById("library");
+    if (ticket !== libraryTicket || box.childElementCount) return;
+    const empty = document.getElementById("libraryEmpty");
+    const again = document.createElement("button");
+    again.type = "button";
+    again.className = "ghost small-inline";
+    again.textContent = "Повторить";
+    again.onclick = () => library();
+    empty.replaceChildren(`Фонотека не загрузилась. ${humanError(error)}. `, again);
+    empty.hidden = false;
 }
 
 function librarySignatureOf(data, mode, limit, q) {
@@ -2760,15 +2796,6 @@ function libraryRow(t, rows) {
         info.appendChild(artistEl);
     }
 
-    /* У сингла издание называется так же, как трек, и третья строка просто
-     * повторяла первую. Печатаем альбом только когда он говорит новое. */
-    if (t.album && t.album !== t.title) {
-        const albumEl = document.createElement("div");
-        albumEl.className = "track-album";
-        albumEl.textContent = t.album;
-        info.appendChild(albumEl);
-    }
-
     /* Вся строка, а не только текст: обложка и длительность тоже её часть
      * (аудит 19.11, п. 1). Меню строки стоит внутри неё — его нажатия не в счёт. */
     /* Что играет нажатие — card.play: полки на главной и строки поиска по
@@ -2777,6 +2804,14 @@ function libraryRow(t, rows) {
     card.play = () => playFromLibrary(t, rows);
     card.onclick = (event) => {
         if (event.target instanceof Element && event.target.closest(".row-menu, button, input, a, form")) return;
+        card.play();
+    };
+    /* С клавиатуры — как строки подборки и очереди: Enter включает. */
+    card.setAttribute("role", "button");
+    card.tabIndex = 0;
+    card.onkeydown = (event) => {
+        if (event.key !== "Enter" || event.target !== card) return;
+        event.preventDefault();
         card.play();
     };
 
@@ -3139,7 +3174,7 @@ async function followPlaylistImport(job, result) {
         try {
             const r = await fetch("/api/import-playlist/" + encodeURIComponent(job), { headers: headers() });
             const data = await r.json().catch(() => ({}));
-            if (r.status === 404) { result.textContent = data.detail || "Импорт прерван"; return; }
+            if (r.status === 404) { result.textContent = humanError(data.detail || "Импорт прерван"); return; }
             if (!r.ok) throw new Error(data.detail || ("Ошибка " + r.status));
             failures = 0;
             result.textContent = playlistImportText(data);
@@ -3165,7 +3200,7 @@ async function importPlaylists(links, result) {
                 body: JSON.stringify({ url }),
             });
             const data = await r.json().catch(() => ({}));
-            if (!r.ok) { result.textContent = data.detail || ("Ошибка " + r.status); continue; }
+            if (!r.ok) { result.textContent = humanError(data.detail || ("Ошибка " + r.status)); continue; }
             if (data.job) await followPlaylistImport(data.job, result);
             else result.textContent = playlistImportText(data);
         } catch (e) {
@@ -3192,13 +3227,15 @@ async function runAlbumSearch() {
         const r = await fetch("/api/albums/search?q=" + encodeURIComponent(query), { headers: headers() });
         const albums = await jsonOf(r);
         if (ticket !== searchTicket) return;
-        if (!r.ok) { note.textContent = albums.detail || ("Ошибка " + r.status); return; }
+        if (!r.ok) { note.textContent = humanError(albums.detail || ("Ошибка " + r.status)); return; }
         note.textContent = albums.length ? "" : "Альбомов не нашлось";
         for (const album of albums) box.appendChild(albumRow(album, note));
     } catch (e) {
         if (ticket === searchTicket) note.textContent = humanError(e);
     }
 }
+
+const RELEASE_KINDS = { album: "альбом", ep: "EP", single: "сингл", compile: "сборник" };
 
 function albumRow(album, note) {
     const card = document.createElement("div");
@@ -3222,14 +3259,14 @@ function albumRow(album, note) {
     artist.textContent = album.artist;
     const facts = document.createElement("div");
     facts.className = "track-album";
-    facts.textContent = [album.type, album.tracks ? album.tracks + " тр." : null].filter(Boolean).join(" · ");
+    facts.textContent = [RELEASE_KINDS[album.type] || album.type, album.tracks ? plural(album.tracks, "трек", "трека", "треков") : null].filter(Boolean).join(" · ");
     info.append(title, artist, facts);
     const take = document.createElement("button");
     take.className = "ghost";
     take.textContent = "Скачать альбом";
     take.onclick = async () => {
         take.disabled = true;
-        note.textContent = `Ищу треки «${album.title}» на YouTube… Это займёт с минуту.`;
+        note.textContent = `Ищу треки «${album.title}» на YouTube…`;
         try {
             const r = await fetch("/api/import-album", {
                 method: "POST",
@@ -3238,14 +3275,7 @@ function albumRow(album, note) {
             });
             const data = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(data.detail || ("Ошибка " + r.status));
-            const parts = [`«${album.title}»: треков ${data.read}, в очередь ${data.queued}`];
-            if (data.unmatched && data.unmatched.length) {
-                parts.push(`не нашлось на YouTube: ` +
-                    data.unmatched.slice(0, 3).map(t => t.title).join("; ") +
-                    (data.unmatched.length > 3 ? " и другие" : ""));
-            }
-            note.textContent = parts.join(". ");
-            tasks();
+            await followPlaylistImport(data.job, note);
         } catch (e) {
             note.textContent = humanError(e);
             take.disabled = false;
@@ -3338,7 +3368,7 @@ async function openDiscography(id, name) {
         const r = await fetch("/api/artists/" + encodeURIComponent(id) + "/discography", { headers: headers() });
         data = await jsonOf(r);
         if (ticket !== artistTicket) return;
-        if (!r.ok) { artistSay(data.detail || ("Ошибка " + r.status)); return; }
+        if (!r.ok) { artistSay(humanError(data.detail || ("Ошибка " + r.status))); return; }
     } catch (e) {
         if (ticket === artistTicket) artistSay(humanError(e));
         return;
@@ -3384,7 +3414,7 @@ function renderDiscography(data) {
         const title = document.createElement("b");
         title.textContent = release.title;
         const facts = document.createElement("small");
-        facts.textContent = [{ album: "альбом", ep: "EP", single: "сингл" }[release.kind] || release.kind, release.year]
+        facts.textContent = [RELEASE_KINDS[release.kind] || release.kind, release.year]
             .filter(Boolean).join(" · ");
         text.append(title, facts);
         head.append(whole, cover, text);
@@ -3565,7 +3595,7 @@ async function runSearch() {
         const r = await fetch("/api/search?q=" + encodeURIComponent(query), { headers: headers() });
         const data = await jsonOf(r);
         if (ticket !== searchTicket) return;
-        if (!r.ok) { note.textContent = data.detail || ("Ошибка " + r.status); return; }
+        if (!r.ok) { note.textContent = humanError(data.detail || ("Ошибка " + r.status)); return; }
         note.textContent = data.results.length ? "" : "Ничего не нашлось.";
         for (const item of data.results) box.appendChild(searchRow(item));
     } catch (e) {
@@ -3631,7 +3661,7 @@ async function importFiles(fileList) {
     try {
         const r = await fetch("/api/import", { method: "POST", headers: headers(), body });
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) { note.textContent = data.detail || ("Ошибка " + r.status); return; }
+        if (!r.ok) { note.textContent = humanError(data.detail || ("Ошибка " + r.status)); return; }
 
         const parts = [`Принято: ${data.accepted.length}`];
         if (data.skipped.length) {

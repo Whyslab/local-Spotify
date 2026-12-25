@@ -285,6 +285,9 @@ def test_the_nightly_pass_measures_everything_the_player_relies_on():
     ]
     for step in steps:
         assert (REPO / "scripts" / f"{step}.py").is_file()
+    # Без «-» сбой шага отменяет всё, что после него: так можно только последнему.
+    stopping = re.findall(r'^ExecStart="[^"]*" "[^"]*/scripts/(\w+)\.py"', text, re.M)
+    assert stopping == ["replaygain"]
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +348,24 @@ def test_deploy_puts_the_old_code_back_when_the_new_one_does_not_answer(live):
     assert live.git("rev-parse", "HEAD") == old and not (live.repo / "new.txt").exists()
     assert live.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
     assert calls.count("systemctl --user restart music-adder") == 2
+
+
+def test_deploy_installs_packages_only_when_their_list_changed(live):
+    shutil.copy(live.repo.parent / "stubs" / "venv-pip", live.repo / ".venv" / "bin" / "pip")
+    pip = "pip install -q -c requirements-lock.txt -r"
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 0 and not [c for c in calls if pip in c]
+
+    live.git("checkout", "-q", "work")
+    (live.repo / "adder" / "requirements.txt").write_text("fastapi\nновый-пакет\n")
+    live.git("commit", "-qam", "пакет")
+    live.git("checkout", "-q", "main")
+    proc, calls = live.run("deploy.sh")
+    assert proc.returncode == 0, proc.stdout
+    asked = [i for i, c in enumerate(calls) if pip in c]
+    restarted = [i for i, c in enumerate(calls) if "restart music-adder" in c]
+    assert len(asked) == 1 and calls[asked[0]].endswith("adder/requirements.txt")
+    assert asked[0] < restarted[-1]
 
 
 def test_deploy_says_when_the_old_code_does_not_answer_either(live):

@@ -135,11 +135,19 @@ def client(tmp_path, monkeypatch):
         runtime.TASK_QUEUE.task_done()
 
 
-def test_an_album_is_queued_with_its_id_on_every_task(client):
-    response = client.post("/api/import-album", json={"id": "12047952"}, headers=AUTH)
+def _imported(client, url, body):
+    started = client.post(url, json=body, headers=AUTH)
+    assert started.status_code == 202, started.text
+    for _ in range(500):  # импорт идёт в фоне
+        job = client.get(f"/api/import-playlist/{started.json()['job']}", headers=AUTH).json()
+        if job["state"] != "running":
+            return job
+        time.sleep(0.02)
+    raise AssertionError("импорт не закончился")
 
-    body = response.json()
-    assert response.status_code == 200
+
+def test_an_album_is_queued_with_its_id_on_every_task(client):
+    body = _imported(client, "/api/import-album", {"id": "12047952"})
     assert body["album"] == {"id": "12047952", "title": "OK Computer", "artist": "Radiohead"}
     assert (body["read"], body["queued"]) == (3, 2)
     assert body["unmatched"] == [{"artist": "Radiohead", "title": "Unreleased Demo"}]
@@ -148,12 +156,18 @@ def test_an_album_is_queued_with_its_id_on_every_task(client):
 
 
 def test_a_deezer_album_link_goes_through_the_playlist_import(client):
-    response = client.post(
-        "/api/import-playlist", json={"url": "https://www.deezer.com/album/12047952"}, headers=AUTH
+    body = _imported(
+        client, "/api/import-playlist", {"url": "https://www.deezer.com/album/12047952"}
     )
+    assert (body["source"], body["queued"]) == ("deezer-album", 2)
 
-    assert response.json()["source"] == "deezer-album"
-    assert response.json()["queued"] == 2
+
+def test_an_album_stops_at_the_queue_ceiling_and_says_so(client, monkeypatch):
+    """Раньше альбом шёл мимо потолка очереди и держал запрос минутами (ревью 25.12)."""
+    monkeypatch.setattr(config, "MAX_QUEUE_SIZE", 1)
+    body = _imported(client, "/api/import-album", {"id": "12047952"})
+    assert (body["queued"], body["not_fit"]) == (1, 2)
+    assert "не поместилось 2" in body["note"]
 
 
 def test_album_endpoints_need_the_token_and_a_numeric_id(client):
@@ -229,7 +243,7 @@ def test_the_album_is_on_the_task_before_a_worker_can_take_it(client, monkeypatc
         real_put(item, *args, **kwargs)
 
     monkeypatch.setattr(runtime.TASK_QUEUE, "put", put)
-    client.post("/api/import-album", json={"id": "12047952"}, headers=AUTH)
+    _imported(client, "/api/import-album", {"id": "12047952"})
 
     assert seen == [{"album_hint": "12047952"}] * 2
 

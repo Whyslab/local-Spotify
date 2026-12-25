@@ -22,6 +22,20 @@ def track(library: Path, artist: str, title: str) -> Path:
     return path
 
 
+def test_one_file_that_cannot_be_saved_does_not_end_the_walk(tmp_path, monkeypatch):
+    broken = track(tmp_path, "A", "Gone")
+    second = track(tmp_path, "B", "Fine")
+
+    def cover(artist, title):
+        if title == "Gone":
+            broken.unlink()
+        return JPEG, "jpg"
+
+    monkeypatch.setattr(ingest, "get_hd_cover", cover)
+    assert fix_covers.backfill(tmp_path, delay=0, sleep=lambda s: None) == (1, 1)
+    assert bytes(MP4(second).tags["covr"][0]) == JPEG
+
+
 def test_missing_covers_are_filled_from_itunes_then_deezer(tmp_path, monkeypatch):
     first = track(tmp_path, "A", "From iTunes")
     second = track(tmp_path, "B", "From Deezer")

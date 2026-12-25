@@ -103,7 +103,10 @@ def _neighbours(favourites: list[str]) -> set[str]:
     neighbours: set[str] = set()
     for name in favourites:
         neighbours.update(similar.similar_artists(name, cache, limit=10))
-    return neighbours - {name.lower() for name in favourites}
+    # Имена у Deezer и в тегах пишутся по-разному («Lizer» и «LIZER»): без
+    # общего ключа любимец оставался «похожим на любимцев».
+    own = {releases._key(name) for name in favourites}
+    return {name for name in neighbours if releases._key(name) not in own}
 
 
 def discover(rows: list[dict], top: int = 6, want: int = 24, seed: int | None = None) -> dict:
@@ -117,13 +120,8 @@ def discover(rows: list[dict], top: int = 6, want: int = 24, seed: int | None = 
     if not favourites:
         return {"based_on": [], "tracks": []}
 
-    lowered = {name.lower() for name in _neighbours(favourites)}
-    picked = [
-        row
-        for row in rows
-        if similar.primary(row.get("artist") or "").lower() in lowered
-        and similar.primary(row.get("artist") or "") not in favourites
-    ]
+    near = {releases._key(name) for name in _neighbours(favourites)}
+    picked = [row for row in rows if releases._key(row.get("artist") or "") in near]
     random.Random(f"{seed}:discover" if seed is not None else len(picked)).shuffle(picked)
     return {
         "based_on": favourites,

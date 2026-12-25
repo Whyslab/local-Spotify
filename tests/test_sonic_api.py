@@ -104,6 +104,7 @@ def test_the_setting_brings_the_old_engine_back(client):
         "library_mix": True,
         "fresh_boost": True,
         "dj_order": True,
+        "clean_by_itself": False,
     }
     r = client.put("/api/settings", json={"smart_engine": "classic"})
     assert r.json() == {
@@ -113,6 +114,7 @@ def test_the_setting_brings_the_old_engine_back(client):
         "library_mix": True,
         "fresh_boost": True,
         "dj_order": True,
+        "clean_by_itself": False,
     }
     assert client.get("/api/shuffle").json()["engine"] == "classic"
     # Одно поле меняет только себя.
@@ -124,6 +126,7 @@ def test_the_setting_brings_the_old_engine_back(client):
         "library_mix": True,
         "fresh_boost": True,
         "dj_order": True,
+        "clean_by_itself": False,
     }
     assert client.put("/api/settings", json={"smart_engine": "x"}).status_code == 422
 

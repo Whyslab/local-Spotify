@@ -71,7 +71,7 @@ def test_a_non_ascii_signature_is_refused_not_a_crash():
     assert signing.verify("a.m4a", 9999999999, "подпись") is False
 
 
-@pytest.mark.parametrize("bad", ["a.m4a\nb.m4a", "#EXTINF:1,x", "   ", "a\rb"])
+@pytest.mark.parametrize("bad", ["a.m4a\nb.m4a", "   ", "a\rb"])
 def test_a_path_that_would_break_the_m3u_is_refused(client, bad):
     playlists.create("p", ["a.m4a"])
     response = client.put("/api/playlists/p/tracks", headers=AUTH, json={"paths": ["a.m4a", bad]})
@@ -678,7 +678,7 @@ def test_only_this_machine_and_tailscale_get_an_answer(monkeypatch):
     allowed = http_layers.OnlyAllowedNets.allowed
     for host in ("127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1", "::ffff:127.0.0.1"):
         assert allowed(host, ("127.0.0.1", 8787)), host
-    for host in ("10.0.0.36", "192.168.1.20", "8.8.8.8", "::ffff:10.0.0.36", "fe80::1", "junk"):
+    for host in ("10.1.2.3", "192.168.1.20", "8.8.8.8", "::ffff:10.1.2.3", "fe80::1", "junk"):
         assert not allowed(host, ("0.0.0.0", 8787)), host
     # Без адреса: сброшенное (RST) TCP-соединение — нет, unix-сокет — да.
     assert not allowed(None, ("127.0.0.1", 8787))
@@ -710,8 +710,8 @@ def test_the_lan_gets_403_before_anything_else(monkeypatch):
         "method": "GET",
         "path": "/health",
         "headers": [],
-        "client": ("10.0.0.36", 5000),
-        "server": ("10.0.0.26", 8787),
+        "client": ("10.1.2.3", 5000),
+        "server": ("10.1.2.4", 8787),
         "query_string": b"",
     }
     asyncio.run(guard(scope, receive, send))

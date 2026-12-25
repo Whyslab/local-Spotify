@@ -478,6 +478,7 @@ function onViewShown(id) {
     if (id === "viewPlaylists") renderPlaylistsGrid(true);
     if (id === "viewSearch") renderSearch(true);
     if (id === "viewStats") renderStats();
+    if (id === "viewClean") showCleanView(); else stopExcerpt();
     if (!LAB_PAGES.includes(id)) {
         /* Ушли в раздел — недогруженная страница артиста не вернёт сюда. */
         labTicket += 1;
@@ -662,45 +663,6 @@ function moodSection(moods) {
     })));
 }
 
-function homeUncensoredSection(unc) {
-    const note = el("p", "o-section-note");
-    note.id = "homeUncensoredNote";
-    const all = button("o-capsule is-accent", () => replaceAllUncensored(), el("span", "", ""));
-    all.id = "homeUncensoredAll";
-    const section = labSection("Без цензуры", { label: "Послушать", run: openUncensoredInSettings },
-        note, el("div", "row wrap o-section-actions", "", all));
-    homeUncensored = { ready: unc.ready, running: Boolean(unc.all && unc.all.running),
-        done: (unc.all || {}).done || 0, total: (unc.all || {}).total || 0 };
-    queueMicrotask(refreshHomeUncensored);
-    return section;
-}
-
-let homeUncensored = { ready: 0, running: false, done: 0, total: 0 };
-
-function refreshHomeUncensored() {
-    const note = document.getElementById("homeUncensoredNote");
-    const all = document.getElementById("homeUncensoredAll");
-    if (!note || !all) return;
-    if (typeof uncensoredAll !== "undefined" && uncensoredAll.total) {
-        homeUncensored = { ready: uncensoredReady().length, running: uncensoredAll.running,
-            done: uncensoredAll.done, total: uncensoredAll.total };
-    }
-    const { ready, running, done, total } = homeUncensored;
-    note.textContent = running
-        ? `Заменяю: ${done} из ${total}. Каждый можно вернуть.`
-        : ready ? `У ${plural(ready, "трека", "треков", "треков")} слово заглушено, а чистая версия уже скачана и сверена.`
-        : "Готовые заменены. Вернуть — в «Настройках» → «Заменено».";
-    all.disabled = running || !ready;
-    all.querySelector("span").textContent = running ? "Заменяю…" : `Заменить все (${ready})`;
-}
-
-function openUncensoredInSettings() {
-    switchView("viewService");
-    const box = document.getElementById("uncensoredCard");
-    if (box && box.hidden) toggleUncensored(); else drawUncensored();
-    document.getElementById("serviceUncensored").scrollIntoView({ block: "start" });
-}
-
 function renderLabHome(data) {
     const box = document.getElementById("homeBody");
     if (!box) return;
@@ -727,21 +689,9 @@ function renderLabHome(data) {
 
     showServiceDuplicates(data.duplicates);
 
-    /* «Клипы» — очередь на починку (с 19.11.2026): разобранное ждёт решения. */
-    const repairs = data.repairs || {};
-    if (repairs.ready > 0 || repairs.working > 0) {
-        const n = repairs.ready;
-        const text = n > 0
-            ? `«${repairs.playlist}»: ${plural(n, "трек разобран", "трека разобраны", "треков разобрано")} — можно послушать и заменить.`
-            : `«${repairs.playlist}»: ищутся другие версии, ${plural(repairs.working, "трек", "трека", "треков")}.`;
-        parts.push(labSection("Починка", { label: "Открыть", run: () => openPlaylist(repairs.playlist) },
-            el("p", "o-section-note", text)));
-    }
-
-    /* Заглушённые треки с готовой чистой версией (ревью 20.12, п. 1): экран
-     * лежал внизу «Настроек», и его не открывали. */
-    const unc = data.uncensored || {};
-    if (unc.ready > 0 || (unc.all && unc.all.running)) parts.push(homeUncensoredSection(unc));
+    /* Заглушённые слова: есть что исправить или решить (web/clean.js). */
+    const cleanSection = homeCleanSection(data.clean || {});
+    if (cleanSection) parts.push(cleanSection);
 
     if (moods.length) {
         /* Плитками, а не полкой во весь экран (аудит 19.11, п. 8): одна
@@ -885,8 +835,6 @@ async function playWeekly(tracks, from, note) {
     }
     playQueue(tracks, start, "manual", { kind: "weekly" });
 }
-
-const RELEASE_KINDS = { album: "альбом", ep: "EP", single: "сингл" };
 
 /* «Артист · сингл, 04.10» — дата из Deezer, ГГГГ-ММ-ДД. */
 function releaseLine(r) {
@@ -1366,7 +1314,7 @@ function pickArtistPhoto(name) {
                 method: "POST", headers: headers(), body: form,
             });
             const data = await r.json().catch(() => ({}));
-            if (!r.ok) { artistNote(data.detail || "Не удалось загрузить шапку"); return; }
+            if (!r.ok) { artistNote(humanError(data.detail || "Не удалось загрузить шапку")); return; }
         } catch (e) {
             artistNote("Не удалось загрузить шапку: " + humanError(e));
             return;
@@ -1495,10 +1443,17 @@ function renderPlaylistsGrid(force) {
     /* Опрос раз в 30 с с теми же подборками не пересобирает сетку: иначе
      * фокус клавиатуры с карточки улетал на страницу. */
     const moods = ((homeDataForMoods || homeCache || {}).moods || []).filter((m) => (m.tracks || []).length);
-    const signature = JSON.stringify([list.map((p) => [p.name, p.tracks]), moods.map((m) => [m.key, m.tracks[0].path])]);
+    const signature = JSON.stringify([playlistsLoaded, list.map((p) => [p.name, p.tracks]), moods.map((m) => [m.key, m.tracks[0].path])]);
     if (!force && signature === playlistsGridSignature && body.childElementCount) return;
     playlistsGridSignature = signature;
     const below = moods.length ? [moodSection(moods)] : [];
+    if (!list.length && !playlistsLoaded) {
+        /* Ответа ещё не было — пусто, сетка появится сама. */
+        body.replaceChildren(...(playlistsLoaded === null ? [] : [el("div", "o-empty", "",
+            el("p", "", "Подборки не загрузились — нет связи с сервером."),
+            button("o-capsule", () => playlists(), el("span", "", "Повторить")))]), ...below);
+        return;
+    }
     if (!list.length) {
         body.replaceChildren(el("div", "o-empty", "",
             el("p", "", "Подборок пока нет. Соберите первую из треков фонотеки."),

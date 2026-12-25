@@ -349,6 +349,20 @@ def test_sent_listens_are_pruned_and_waiting_ones_kept(tmp_path, monkeypatch):
     assert [(row["listened_at"], row["sent"]) for row in left] == [(old, 0), (fresh, 1)]
 
 
+def test_old_queue_removals_and_shown_finds_are_pruned(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "tasks.db")
+    db.db_init()
+    old, fresh = time.time() - 401 * 86400, time.time() - 399 * 86400
+    for name, at in [("old", old), ("fresh", fresh)]:
+        db.db_exec("INSERT INTO queue_removals(path, at) VALUES(?, ?)", (name, at))
+        db.db_exec(
+            "INSERT INTO outside_shown(key, first_at, last_at) VALUES(?, ?, ?)", (name, old, at)
+        )
+    db.prune_play_history(400)
+    assert [r["path"] for r in db.db_query("SELECT path FROM queue_removals")] == ["fresh"]
+    assert [r["key"] for r in db.db_query("SELECT key FROM outside_shown")] == ["fresh"]
+
+
 def test_old_thumbnails_go_and_fresh_ones_stay(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "THUMB_DIR", tmp_path)
     stale, fresh = tmp_path / "old.jpg", tmp_path / "new.jpg"

@@ -488,6 +488,15 @@ def delete_track(rel_path: str) -> dict:
     return {"deleted": rel_path, "trash": str(destination)}
 
 
+def remember_swap(old: str, new: str) -> None:
+    """Вместо ``old`` теперь ``new``: сохранённая на телефоне очередь спросит
+    старый путь и получит новый (replaced_by). Never raises."""
+    from . import db
+
+    with suppress(Exception):
+        db.db_exec("INSERT OR REPLACE INTO swaps(old_path, new_path) VALUES (?, ?)", (old, new))
+
+
 def carry_history(old: str, new: str) -> None:
     """Hand a replaced track's plays, lyrics and analysis to the file that took its place.
 

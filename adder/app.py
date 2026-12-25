@@ -35,6 +35,7 @@ from . import (
     api_quality,
     api_shuffle,
     api_stats,
+    clean,
     config,
     covers,
     db,
@@ -315,6 +316,8 @@ class SettingsRequest(BaseModel):
     fresh_boost: bool | None = None
     # Порядок «как диджей» в колоде (adder/djorder.py).
     dj_order: bool | None = None
+    # Готовое на экране «Без цензуры» — без кнопки (adder/clean.py).
+    clean_by_itself: bool | None = None
 
 
 @app.get("/api/settings")
@@ -327,6 +330,7 @@ def get_settings(authenticated: bool = Depends(verify_token)):
         "library_mix": deck.mix_enabled(),
         "fresh_boost": taste.fresh_enabled(),
         "dj_order": djorder.enabled(),
+        "clean_by_itself": clean.by_itself(),
     }
 
 
@@ -342,6 +346,9 @@ def put_settings(req: SettingsRequest, authenticated: bool = Depends(verify_toke
         taste.set_fresh_enabled(req.fresh_boost)
     if req.dj_order is not None:
         djorder.set_enabled(req.dj_order)
+    if req.clean_by_itself is not None:
+        clean.set_by_itself(req.clean_by_itself)
+        clean.replace_by_itself()
     if req.shelf_playlists is not None:
         shelves.set_export_enabled(req.shelf_playlists)
         if not req.shelf_playlists:
@@ -553,6 +560,7 @@ def index():
         "offline.js",
         "look.js",
         "views.js",
+        "clean.js",
         "repair.js",
         "handoff.js",
         "fonts/fonts.css",

@@ -113,6 +113,7 @@ def process(tid: int, url: str):
                 # The file itself says where it came from, so a link already in
                 # the library is recognised even when the task table was lost.
                 existing = library.find_by_source(ingest.task_source(url))
+                own_link = existing is not None
                 if existing is None:
                     try:
                         downloaded = ingest.download_to_temp(tid, url)
@@ -129,7 +130,7 @@ def process(tid: int, url: str):
                     # Замена ссылкой на трек, который уже есть: он и встаёт на
                     # место старого. Раньше задача молча кончалась «готово».
                     # До «готово»: плеер по нему читает, чем кончилась замена.
-                    ingest.replace_with_existing(tid, existing)
+                    ingest.replace_with_existing(tid, existing, own_link=own_link)
                     db.task_update(tid, status="done")
                     with runtime.FILE_LOCK:
                         runtime.PROCESSING_URLS.discard(url)

@@ -961,7 +961,7 @@ function mixAdopt(run, docked, delta) {
     player.index = next;
     player.reported = false;
     player.started = true;
-    player.playingMode = player.queue[next] && player.queue[next].queued ? "manual" : player.queueMode;
+    labelPlaying(player.queue[next]);
     player.trackGain = stream.gain;
     player.boost = boostAt(prep.to, mixHeardTime(b));
     player.fadeLevel = 1;
@@ -1294,6 +1294,21 @@ function bridgeSharpness(ref, sr, offset) {
     return meterSharpness(times, hs, offset);
 }
 
+/* Громкость самой связки между t0 и t1 (её временем), дБ; null — столько в ней нет. */
+function bridgeLoudness(ref, sr, t0, t1) {
+    const win = Math.max(1, Math.round(sr * 0.005));
+    const w = { t: [], p: [] };
+    const last = Math.round(t1 * sr);
+    if (t0 < 0 || last > ref.length) return null;
+    for (let s = Math.round(t0 * sr); s + win <= last; s += win) {
+        let power = 0;
+        for (let i = s; i < s + win; i++) power += ref[i] * ref[i];
+        w.t.push(s / sr);
+        w.p.push(power / win);
+    }
+    return meterMedian(meterLevels(w, t0, t1));
+}
+
 function meterRound(x, digits = 1) {
     return x === null || !Number.isFinite(x) ? null : +x.toFixed(digits);
 }
@@ -1336,10 +1351,16 @@ function mixHeard(rec, waited = false) {
     const mixPart = sm.slice(at(rec.startAt), at(rec.soloAt) + 1).filter(v => v !== null);
     const bFrom = rec.swapB + rec.swapLength + 0.3;
     const post = meterMedian(lv.slice(at(bFrom), at(bFrom + 3)));
-    const before = meterMedian(lv.slice(at(rec.swapB - 0.9), at(rec.swapB - 0.4)));
-    const after = meterMedian(lv.slice(at(rec.swapB + rec.swapLength + 0.05), at(rec.swapB + rec.swapLength + 0.55)));
+    /* Скачок на замене связки треком B. Музыка и сама меняется за эту секунду
+     * (18–23.12 так помечалась почти половина переходов), поэтому — сверх того,
+     * что на том же месте делает связка: дальше в ней идёт тот же B. */
+    const around = [[rec.swapB - 0.9, rec.swapB], [rec.swapB + rec.swapLength + 0.05, rec.swapB + rec.swapLength + 0.95]];
+    const [before, after] = around.map(([t0, t1]) => meterMedian(meterLevels(w, t0, t1)));
+    const [ownBefore, ownAfter] = around.map(([t0, t1]) =>
+        ref ? bridgeLoudness(ref, ctx.sampleRate, t0 - rec.zero, t1 - rec.zero) : null);
     const heard = { pre: meterRound(pre), post: meterRound(post), jump: null, dip: null, bump: null,
-        step: before !== null && after !== null ? meterRound(after - before) : null };
+        step: [before, after, ownBefore, ownAfter].includes(null) ? null
+            : meterRound((after - before) - (ownAfter - ownBefore)) };
     if (pre !== null && post !== null) {
         heard.jump = meterRound(post - pre);
         if (mixPart.length) {

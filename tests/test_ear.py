@@ -1,7 +1,7 @@
 """Проверка «слышно ли слово» (adder/ear.py, scripts/ear_check.py).
 
 Модели здесь нет: её числа подставляет каждый тест. Проверяется всё вокруг —
-что ждёт проверки, что считать «заглушено», список «Послушай», решения,
+что ждёт проверки, что считать «заглушено», что уходит в поиск, «Слышно»,
 просьба после замены по ссылке и ночной запуск с пределом и сводкой.
 """
 
@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
-from adder import config, db, ear, ingest, library, lyrics, playlists, repair, runtime
+from adder import config, db, ear, ingest, library, lyrics, repair, runtime
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tone.m4a"
 TRACK = "Платина/Singles/Гламур.m4a"
@@ -149,44 +149,59 @@ def test_an_asked_track_with_nothing_to_check_does_not_stay_asked(lib):
 # --- список и решения ----------------------------------------------------------
 
 
-def test_the_list_shows_only_confirmed_words_and_forgets_a_decision_on_a_new_file(lib):
-    assert not ear.record(TRACK, "1:1", [SILENT, AUDIBLE])
-    assert ear.listing()["items"] == []
-    assert ear.record(TRACK, "1:1", [STRONG, AUDIBLE])
-    items = ear.listing()["items"]
-    assert [(i["path"], [w["word"] for w in i["words"]]) for i in items] == [(TRACK, ["дурь"])]
-    assert items[0]["words"][0]["at"] == STRONG["at"]
-    ear.decide(TRACK, ear.HEARD)
-    assert ear.listing()["items"] == []
+def test_only_confirmed_words_count_and_a_new_file_forgets_the_decision(lib):
+    now = ear.stamp(lib)
+    assert not ear.record(TRACK, now, [SILENT, AUDIBLE])
+    assert ear.unsent() == [] and ear.muted_word(TRACK) is None
+    assert ear.record(TRACK, now, [STRONG, AUDIBLE])
+    assert ear.unsent() == [TRACK]
+    assert ear.muted_word(TRACK) == {"word": "дурь", "at": STRONG["at"], "line": STRONG["line"]}
+    assert ear.muted_at(TRACK) == [STRONG["at"]]
+    ear.heard(TRACK)
+    assert ear.unsent() == [] and ear.muted_word(TRACK) is None
     # Правка тегов: файл другой, услышано то же — решение остаётся.
     assert not ear.record(TRACK, "2:2", [STRONG])
-    assert ear.listing()["items"] == []
+    assert ear.unsent() == []
     other = {**STRONG, "w": "косяк", "line": "Забили косяк"}
     assert ear.record(TRACK, "3:3", [other])  # другие слова — решать заново
-    assert len(ear.listing()["items"]) == 1
+    assert ear.unsent() == [TRACK]
 
 
-def test_a_track_gone_from_the_library_leaves_the_list(lib):
+def _in_clips():
+    return repair.playlist_paths() or []
+
+
+def test_what_the_night_did_not_hear_goes_to_the_search_once(lib):
+    """Два решения про один трек («запикано?» и «заменить?») стали одним."""
+    ear.record(TRACK, ear.stamp(lib), [STRONG])
+    before = lib.read_bytes()
+    assert repair.queue_flagged() == [TRACK]
+    assert _in_clips() == [TRACK]
+    row = repair._row(TRACK)
+    assert (row["status"], row["auto"], row["reason"]) == ("queued", 1, repair.FLAGGED_REASON)
+    assert repair.queue_flagged() == []
+    repair.keep(TRACK)  # «Оставить» — ночью тот же файл снова не всплывёт
+    ear.record(TRACK, ear.stamp(lib), [STRONG])
+    assert repair.queue_flagged() == [] and _in_clips() == []
+    assert lib.read_bytes() == before
+
+
+def test_a_track_gone_from_the_library_is_not_searched(lib):
     ear.record(TRACK, "1:1", [STRONG])
     lib.unlink()
     library.invalidate_library_index()
-    assert ear.listing()["items"] == []
+    assert repair.queue_flagged() == [] and _in_clips() == []
 
 
-def test_muted_asks_the_service_to_find_a_clean_version(lib):
-    ear.record(TRACK, "1:1", [STRONG])
-    ear.decide(TRACK, ear.MUTED)
-    assert TRACK in [e.path for e in playlists.read(repair.PLAYLIST).entries]
-    assert ear.listing()["items"] == []
-
-
-def test_a_decision_needs_a_listed_track_and_a_known_verdict(lib):
+def test_heard_stops_the_search_and_needs_a_flagged_track(lib):
     with pytest.raises(ear.Refused):
-        ear.decide(TRACK, ear.HEARD)  # не в списке
-    ear.record(TRACK, "1:1", [STRONG])
+        ear.heard(TRACK)  # не проверяли
+    ear.record(TRACK, ear.stamp(lib), [STRONG])
+    repair.queue_flagged()
+    ear.heard(TRACK)
+    assert repair._row(TRACK)["status"] == "kept" and _in_clips() == []
     with pytest.raises(ear.Refused):
-        ear.decide(TRACK, "delete")
-    assert len(ear.listing()["items"]) == 1  # отказ ничего не поменял
+        ear.heard(TRACK)  # второй раз
 
 
 def test_status_tells_the_page_what_was_heard_after_a_replacement(lib):
@@ -223,31 +238,21 @@ def test_a_replacement_by_link_asks_for_an_ear_check(lib, monkeypatch):
 # --- адреса ---------------------------------------------------------------------
 
 
-def test_the_api_lists_decides_and_needs_the_token(lib, monkeypatch):
+def test_the_api_decides_and_needs_the_token(lib, monkeypatch):
     from adder.app import app
 
     monkeypatch.setattr(config, "API_TOKEN", "test-secret")
     monkeypatch.setattr(config, "MAX_WORKERS", 0)
     ear.record(TRACK, ear.stamp(lib), [STRONG])
     anonymous = TestClient(app)
-    assert anonymous.get("/api/ear").status_code == 401
-    assert (
-        anonymous.post("/api/ear/decide", json={"path": TRACK, "verdict": "heard"}).status_code
-        == 401
-    )
+    assert anonymous.get("/api/ear/track", params={"path": TRACK}).status_code == 401
+    assert anonymous.post("/api/clean/heard", json={"path": TRACK}).status_code == 401
     client = TestClient(app)
     client.headers.update({"Authorization": "Bearer test-secret"})
-    assert [i["path"] for i in client.get("/api/ear").json()["items"]] == [TRACK]
     assert client.get("/api/ear/track", params={"path": TRACK}).json()["state"] == ear.FLAGGED
-    assert (
-        client.post("/api/ear/decide", json={"path": TRACK, "verdict": "nope"}).status_code == 422
-    )
-    assert (
-        client.post("/api/ear/decide", json={"path": TRACK, "verdict": "heard"}).status_code == 200
-    )
-    assert (
-        client.post("/api/ear/decide", json={"path": TRACK, "verdict": "heard"}).status_code == 409
-    )
+    assert client.post("/api/clean/nope", json={"path": TRACK}).status_code == 422
+    assert client.post("/api/clean/heard", json={"path": TRACK}).status_code == 200
+    assert client.post("/api/clean/heard", json={"path": TRACK}).status_code == 409
 
 
 # --- ночной запуск ----------------------------------------------------------------
@@ -293,8 +298,10 @@ def test_the_night_run_records_results_and_tells_only_when_something_was_found(
     assert ear.last_run()["checked"] == 1
     lib.write_bytes(lib.read_bytes() + b"\0")
     fake, notes = _night(monkeypatch, tmp_path, [STRONG])
-    assert notes == ["Проверено 1 трек, 1 похоже заглушён. Список — в Настройках, «Послушай»."]
-    assert [i["path"] for i in ear.listing()["items"]] == [TRACK]
+    assert notes == [
+        "Проверено 1 трек, 1 похоже заглушён. Чистые записи ищу сам — экран «Без цензуры»."
+    ]
+    assert ear.unsent() == [TRACK]
 
 
 def test_the_night_run_stops_at_its_budget_and_leaves_the_rest(lib, monkeypatch, tmp_path):
@@ -325,8 +332,39 @@ def test_a_broken_file_does_not_stop_the_night(lib, monkeypatch, tmp_path):
     monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
     monkeypatch.setattr("sys.argv", ["ear_check.py"])
     assert script.main() == 0
+    assert [j["path"] for j in ear.due()] == [TRACK]  # он виноват или модель — ещё раз
+    assert script.main() == 0
     assert ear.status(TRACK)["state"] == ear.FAILED
     assert ear.due() == []  # тот же файл не мучаем каждую ночь
+
+
+def test_a_broken_model_does_not_take_tracks_out_of_the_check(lib, monkeypatch, tmp_path):
+    """Ревью 25.12: после неудачного обновления каждую ночь выбывали бы все треки,
+    до которых дошли, а прежние слова и решение стирались."""
+
+    class Broken(FakeEar):
+        def score(self, file, synced):
+            self.seen.append(file)
+            raise RuntimeError("PyAV не тот")
+
+    for n in range(5):
+        _put(f"Платина/Singles/{n}.m4a", str(n))
+        _lyrics(f"Платина/Singles/{n}.m4a", LINES)
+    library.invalidate_library_index()
+    ear.record(TRACK, "1:1", [STRONG])
+    ear.heard(TRACK)
+    before = ear.before_check(TRACK)
+    waiting = {j["path"] for j in ear.due()}
+    script = _script()
+    fake = Broken([])
+    monkeypatch.setattr(script, "Ear", lambda threads, fetch=False: fake)
+    monkeypatch.setattr(script, "model_ready", lambda: True)
+    monkeypatch.setattr(script, "LOCK", tmp_path / "ear.lock")
+    monkeypatch.setattr("sys.argv", ["ear_check.py"])
+    assert script.main() == 0
+    assert len(fake.seen) == script.BROKEN  # дальше не мучаем и остальных
+    assert {j["path"] for j in ear.due()} == waiting
+    assert ear.before_check(TRACK) == before
 
 
 def test_only_one_check_runs_at_a_time(lib, monkeypatch, tmp_path):
@@ -429,18 +467,6 @@ def test_a_track_where_no_piece_could_be_heard_is_not_called_clean(lib, monkeypa
     monkeypatch.setattr("sys.argv", ["ear_check.py"])
     assert script.main() == 0
     assert ear.status(TRACK)["state"] == ear.SKIPPED
-
-
-def test_muted_stays_in_the_list_when_the_search_could_not_be_queued(lib, monkeypatch):
-    ear.record(TRACK, "1:1", [STRONG])
-
-    def broken(rel):
-        raise repair.Refused("база занята")
-
-    monkeypatch.setattr(repair, "ask_clean", broken)
-    with pytest.raises(repair.Refused):
-        ear.decide(TRACK, ear.MUTED)
-    assert len(ear.listing()["items"]) == 1
 
 
 def test_a_word_is_cut_out_of_foreign_punctuation():

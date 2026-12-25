@@ -334,6 +334,10 @@ def db_init():
         attempts INTEGER DEFAULT 0,
         next_at REAL DEFAULT 0,
         updated_at REAL)""")
+    # Чьи записи уже ставились на место (id роликов): слово и после них не
+    # слышно — второй раз ту же не предлагать.
+    with suppress(sqlite3.OperationalError):
+        db_exec("ALTER TABLE repairs ADD COLUMN tried TEXT")
     # Файлы, заменённые на том же пути: телефон перекачивает их без общего
     # предела (offline.js MAX_REFRESHES), остальное — как раньше.
     db_exec("""CREATE TABLE IF NOT EXISTS replaced_in_place(
@@ -416,6 +420,11 @@ def prune_play_history(days: int) -> int:
         " AND listened_at < CAST(strftime('%s', 'now', ?) AS INTEGER)",
         (f"-{int(days)} days",),
     )
+    # Убранное из очереди и показанное со стороны смотрят недавнее
+    # (taste.WINDOW_DAYS, outside.SHOWN_REST) — старше журнала не нужно.
+    old = time.time() - int(days) * 86400
+    db_exec("DELETE FROM queue_removals WHERE at < ?", (old,))
+    db_exec("DELETE FROM outside_shown WHERE last_at < ?", (old,))
     # Колоды (adder/deck.py) удалённых и переименованных подборок.
     from . import deck
 

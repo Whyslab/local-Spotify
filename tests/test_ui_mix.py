@@ -353,6 +353,31 @@ def test_the_next_track_is_handed_over_sample_exact(opened):
     assert page.evaluate("player.fadeLevel") == 1
 
 
+def test_the_deck_is_followed_through_a_transition_too(opened):
+    """Ревью 25.12: переход «как диджей» менял трек мимо playAt — прослушивание
+    уходило с меткой прежнего трека, а с колодой плеер не сверялся вовсе."""
+    page, plays, _ = opened
+    start_and_reach_the_bridge(page)
+    page.evaluate(
+        """() => {
+            window.__synced = 0;
+            window.fetchDeck = async () => { window.__synced += 1; throw new Error('стенд'); };
+            const tracks = player.queue.map(t => t.path);
+            player.shuffle = 'plain';
+            player.deck = { ...newDeck({ kind: 'library' }, true), key: 'library', round: 3, order: tracks,
+                sinceSync: DECK_SYNC_EVERY - 1, syncedAt: Date.now() };
+            player.queue[1].queued = false;
+        }"""
+    )
+    wait(page, "player.index === 1", timeout=20)
+    assert page.evaluate("player.playingDeck") == {"key": "library", "round": 3}
+    assert page.evaluate("window.__synced") == 1
+    page.evaluate("player.audio.pause(); reportPlay(false); true")
+    page.wait_for_timeout(500)
+    b_play = [p for p in plays if p.get("path") == TRACKS["b"]]
+    assert b_play and b_play[-1]["deck"] == {"key": "library", "round": 3}
+
+
 WEBKIT_TIMING = """
     // Как WebKitGTK: currentTime опережает звук в графе на секунду, перемотка
     // ложится мимо на несколько миллисекунд.
@@ -838,6 +863,39 @@ def test_the_lift_goes_through_the_transition_without_a_step(opened):
     wait(page, "mix.history.length && mix.history[0].heard", timeout=15)
     heard = page.evaluate("mix.history[0].heard")
     assert abs(heard["step"]) < 1.0 and "swap-step" not in heard["flags"], heard
+
+
+def test_the_song_getting_louder_by_itself_is_not_a_step(opened):
+    """Половина переходов помечалась «скачком», когда на замене просто
+    менялась громкость самой песни (18–23.12, 25.12 по журналу)."""
+    page, _, _ = opened
+    page.evaluate(START_DJ)
+    wait(page, "!player.audio.paused && !!meter.node && !!mix.ctx")
+    steps = page.evaluate(
+        """() => {
+            const real = { ctx: mix.ctx, windows: meterWindows };
+            const db = (v) => Math.pow(10, v / 20);
+            const heard = (played, own) => {  // дБ после замены: в ушах и в связке
+                const ref = new Float32Array(20 * 8000);
+                for (let i = 0; i < ref.length; i++) {
+                    ref[i] = 0.1 * Math.sin(i * 0.7) * (i / 8000 > 10 ? db(own) : 1);
+                }
+                const w = { t: [], p: [], h: [], pk: [] };
+                for (let t = 1; t < 16; t += 0.005) {
+                    w.t.push(t); w.p.push(0.005 * (t > 10 ? db(played) ** 2 : 1)); w.h.push(1e-6); w.pk.push(0.1);
+                }
+                meterWindows = () => w;
+                const rec = { startAt: 5, soloAt: 9, swapA: 5, swapB: 10, swapLength: 0.03, zero: 0, ref,
+                    generation: player.generation, touched: false, muted: false, volume: player.userVolume,
+                    case: "cut", key: "k", docked: true, delta: null, predicted: null, from: "a", to: "b" };
+                mix.ctx = { currentTime: 100, sampleRate: 8000 };
+                try { mixHeard(rec); } finally { mix.ctx = real.ctx; meterWindows = real.windows; }
+                return [rec.heard.step, rec.heard.flags.includes("swap-step")];
+            };
+            return [heard(6, 6), heard(6, 0), heard(0, 6)];
+        }"""
+    )
+    assert steps == [[0, False], [6, True], [-6, True]]
 
 
 def test_the_end_of_a_held_back_track_is_not_cut(opened):

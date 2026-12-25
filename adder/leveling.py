@@ -43,6 +43,15 @@ STEP_DB = 0.5  # шаг записи кривой
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 EVERY = 600  # с: как часто искать новые и заменённые треки
 
+
+class NotMeasured(Exception):
+    """Сбой замера, а не файла: ffmpeg не запустился или не успел. Записать
+    такому треку «кривой нет» — выключить ему «ровную громкость» навсегда."""
+
+
+# Не успевшие за отведённое время — до перезапуска службы не пробовать снова.
+_slow: set[tuple[str, str]] = set()
+
 _MOMENTARY = re.compile(r"\bt:\s*([\d.]+)\s.*?\bM:\s*(-?[\d.]+|-inf|nan)\s")
 
 
@@ -63,7 +72,7 @@ def second_levels(path: Path, timeout: float = 120) -> list[float] | None:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("Кривая громкости %s не измерена: %s", path.name, exc)
-        return None
+        raise NotMeasured(str(exc)) from exc
     if result.returncode != 0:
         return None
     powers: dict[int, list[float]] = {}
@@ -162,7 +171,17 @@ def backfill(stop: threading.Event | None = None, limit: int | None = None) -> t
             continue
         # gain ещё нет — трек только что пришёл, громкость допишет ночной проход:
         # отпечаток сменится, и кривая посчитается.
-        curve = curve_for(config.LIBRARY / row["path"], row.get("gain"))
+        key = (row["path"], row["stamp"])
+        if key in _slow:
+            continue
+        try:
+            curve = curve_for(config.LIBRARY / row["path"], row.get("gain"))
+        except NotMeasured as exc:
+            failed += 1
+            if isinstance(exc.__cause__, OSError):
+                break  # ffmpeg не запускается — не запускается ни для кого
+            _slow.add(key)
+            continue
         if curve is None:
             failed += 1
             curve = ""  # не пробовать каждые десять минут: сменится файл — посчитается

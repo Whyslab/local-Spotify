@@ -87,6 +87,8 @@ async function journalFlush(leaving = false) {
                 },
                 body,
                 keepalive: leaving,
+                /* Спящий туннель молчит минутами, и «отправляю» не снялось бы. */
+                signal: AbortSignal.timeout(20000),
             });
             /* 422 — пачка с чем-то негодным: выбросить, а не слать вечно. */
             if (!response.ok && response.status !== 422) break;
@@ -268,12 +270,21 @@ window.addEventListener("unhandledrejection", (event) => {
  * замедляет сам браузер — там не считается. */
 (function journalJank() {
     let last = performance.now();
-    setInterval(() => {
+    let timer = null;
+    const tick = () => {
         const now = performance.now();
         const late = now - last - 1000;
         last = now;
-        if (late > 400 && document.visibilityState === "visible") journal("page:jank", { ms: Math.round(late) });
-    }, 1000);
+        if (late > 400) journal("page:jank", { ms: Math.round(late) });
+    };
+    /* Скрытой странице таймер не нужен: в кармане он только будил телефон. */
+    const watch = () => {
+        clearInterval(timer);
+        last = performance.now();
+        timer = document.visibilityState === "visible" ? setInterval(tick, 1000) : null;
+    };
+    document.addEventListener("visibilitychange", watch);
+    watch();
 })();
 
 /* ---------------- Звук ----------------

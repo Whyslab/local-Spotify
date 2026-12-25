@@ -138,6 +138,25 @@ def test_backfill_leaves_a_file_it_did_not_tag_alone(tmp_path, monkeypatch):
     assert track.stat().st_ctime_ns == before.st_ctime_ns
 
 
+def test_a_track_deleted_while_it_is_measured_does_not_end_the_night(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    root.mkdir()
+    for name in ("a.m4a", "b.m4a"):
+        shutil.copy(FIXTURE, root / name)
+    real = loudness.apply
+
+    def apply(path):
+        if path.name == "a.m4a":
+            path.unlink()
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(loudness, "apply", apply)
+    failures: dict = {}
+    assert loudness.backfill(root, tmp_path / "x.db", failures=failures) == (1, 0, 0)
+    assert failures == {} and library.read_tags(root / "b.m4a").get("gain") is not None
+
+
 def test_backfill_stops_when_the_service_does(tmp_path):
     import threading
 

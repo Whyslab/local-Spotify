@@ -5,12 +5,13 @@ After=music-adder.service
 [Service]
 Type=oneshot
 WorkingDirectory=%REPO%
-# Analysis first, ReplayGain second. replaygain.py exits non-zero when a file
-# could not be measured, so the failure notice fires -- and a failed ExecStart
-# stops the ones after it: with ReplayGain first, one bad file would have
-# stopped the analysis every night. Order costs nothing: ReplayGain moves the
-# analysis rows of the files it retags to their new hash (see the script).
-ExecStart="%REPO%/.venv/bin/python" "%REPO%/scripts/analyze_audio.py" --jobs %JOBS%
+# ReplayGain last. replaygain.py exits non-zero when a file could not be
+# measured, so the failure notice fires -- and a failed ExecStart stops the ones
+# after it. Order costs nothing: ReplayGain moves the analysis rows of the files
+# it retags to their new hash (see the script).
+# «-»: один трек, который не измерить, каждую ночь отменял бы всё, что ниже;
+# о новых таких треках скрипт говорит сам (уведомление, analysis-failures.json).
+ExecStart=-"%REPO%/.venv/bin/python" "%REPO%/scripts/analyze_audio.py" --jobs %JOBS%
 # Звучание для умного перемешивания (scripts/embed_audio.py): один поток,
 # только новое и изменённое, не дольше 40 мин (TimeoutStartSec ниже общий
 # на весь проход; недосчитанное — следующей ночью). «-»: без моделей или onnxruntime оно падает, и

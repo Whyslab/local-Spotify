@@ -86,6 +86,10 @@ function renderNetworkState() {
 window.addEventListener("online", renderNetworkState);
 window.addEventListener("offline", renderNetworkState);
 
+/* Сколько ждать начала ответа: спящий туннель молчит, и без предела «уже идёт»
+ * не снималось бы до перезагрузки страницы. */
+const ANSWER_MS = 30000;
+
 /* Один трек. Сначала звук, потом запись о нём: запись — признак того, что
  * трек скачан целиком. Удаление — в обратном порядке. */
 async function downloadTrack(track, force = false) {
@@ -94,7 +98,7 @@ async function downloadTrack(track, force = false) {
     const epoch = offline.epoch;
     const stream = await streamUrlFor(track.path, true);
     // fresh=1 и здесь: при перекачке sw.js иначе отдал бы прежнюю копию.
-    const response = await fetch(stream.url + "&fresh=1", { cache: "no-store" });
+    const response = await fetchWithin(stream.url + "&fresh=1", { cache: "no-store" }, ANSWER_MS);
     if (!response.ok) throw new Error(`не скачался (${response.status})`);
     const blob = await response.blob();
     const expected = Number(response.headers.get("Content-Length"));
@@ -241,7 +245,7 @@ function readNumber(key) {
 
 async function libraryTrackCount() {
     try {
-        const r = await fetch("/health", { headers: headers(), cache: "no-store" });
+        const r = await fetchWithin("/health", { headers: headers(), cache: "no-store" }, ANSWER_MS);
         if (!r.ok) return 0;
         const health = await r.json();
         return health.library === "ok" ? Number(health.tracks) || 0 : 0;
@@ -253,7 +257,8 @@ async function libraryTrackCount() {
 /* Вся фонотека одним ответом, мимо копии sw.js. null — не вышло. */
 async function fetchLibraryRows() {
     try {
-        const r = await fetch("/api/library?limit=100000&sort=name&fresh=1", { headers: headers(), cache: "no-store" });
+        const r = await fetchWithin("/api/library?limit=100000&sort=name&fresh=1",
+            { headers: headers(), cache: "no-store" }, ANSWER_MS);
         return r.ok ? await r.json() : null;
     } catch (e) {
         return null;
@@ -406,6 +411,7 @@ async function downloadPlaylist() {
     const waiting = new Set(tracks.filter(t => !isDownloaded(t.path)).map(t => t.path));
     const job = { name: pl.name, done: 0, total: tracks.length, failed: 0, stop: false, waiting, spent: 0, fetched: 0 };
     offline.running = job;
+    rememberOfflinePlaylist(pl.name, true);
     renderPlaylistOffline();
     try {
         for (const track of tracks) {
@@ -448,8 +454,55 @@ async function removePlaylistDownloads() {
     const pl = player.playlist;
     if (!pl) return;
     if (offline.running && offline.running.name === pl.name) stopDownloading();
-    for (const track of uniqueTracks(pl.entries)) await removeDownloaded(track.path);
+    rememberOfflinePlaylist(pl.name, false);
+    /* Трек бывает в двух скачанных подборках: из второй он пропадать не должен. */
+    const others = await otherOfflinePlaylists();
+    const holders = new Set();
+    let kept = 0;
+    for (const track of uniqueTracks(pl.entries)) {
+        const holder = others.find(other => other.paths.has(track.path));
+        if (holder) { kept += 1; holders.add(holder.name); }
+        else await removeDownloaded(track.path);
+    }
     refreshOfflineMarks();
+    if (kept) setOfflineNote(`Убрано, но ${tracksWord(kept)} на телефоне: есть и в «${[...holders].join("», «")}»`);
+}
+
+/* Подборки, которые человек сам скачал на это устройство. */
+const OFFLINE_PLAYLISTS_KEY = "offlinePlaylists";
+
+function offlinePlaylists() {
+    try {
+        const names = JSON.parse(localStorage.getItem(OFFLINE_PLAYLISTS_KEY) || "[]");
+        return Array.isArray(names) ? names.filter(n => typeof n === "string") : [];
+    } catch (e) { return []; }
+}
+
+function rememberOfflinePlaylist(name, on) {
+    const names = offlinePlaylists().filter(n => n !== name);
+    if (on) names.push(name);
+    try { localStorage.setItem(OFFLINE_PLAYLISTS_KEY, JSON.stringify(names)); } catch (e) { /* закрыто */ }
+}
+
+function moveOfflinePlaylist(from, to) {
+    if (!offlinePlaylists().includes(from)) return;
+    rememberOfflinePlaylist(from, false);
+    rememberOfflinePlaylist(to, true);
+}
+
+/* Остальные скачанные подборки: [{name, paths}] (без сети состав отдаёт sw.js). */
+async function otherOfflinePlaylists() {
+    const others = [];
+    for (const name of offlinePlaylists()) {
+        try {
+            const r = await fetchWithin("/api/playlists/" + encodeURIComponent(name) + "/tracks",
+                { headers: headers() }, ANSWER_MS);
+            if (r.status === 404) { rememberOfflinePlaylist(name, false); continue; }
+            if (!r.ok) continue;
+            others.push({ name, paths: new Set(((await r.json()).entries || []).map(e => e.path)) });
+        } catch (e) { /* состав не узнать */ }
+    }
+    return others;
 }
 
 async function removeAllDownloads() {
@@ -460,6 +513,7 @@ async function removeAllDownloads() {
     await caches.delete(OFFLINE_META);
     await caches.delete(OFFLINE_AUDIO);
     await caches.delete(OFFLINE_EXTRAS);
+    try { localStorage.removeItem(OFFLINE_PLAYLISTS_KEY); } catch (e) { /* закрыто */ }
     forgetOfflineLinks(null);
     refreshOfflineMarks();
 }
@@ -828,11 +882,11 @@ async function flushPendingPlays() {
     try {
         while (pending.length) {
             const item = pending[0];
-            const r = await fetch("/api/plays", {
+            const r = await fetchWithin("/api/plays", {
                 method: "POST",
                 headers: { ...headers(), "Content-Type": "application/json" },
                 body: JSON.stringify(item),
-            });
+            }, ANSWER_MS);
             /* Сервер не принял — повтор позже; 422 — битая запись, выбросить. */
             if (!r.ok && r.status !== 422) { retryPendingPlaysLater(r); break; }
             playRetryFailures = 0;

@@ -41,6 +41,21 @@ def test_swap_keeps_the_place_in_the_list(library):
     assert _paths("Вечер") == ["other.m4a", "new.m4a", "other.m4a"]
 
 
+def test_an_artist_whose_name_begins_with_a_hash_stays_in_the_playlist(library):
+    """«#2Маши/…» читался как комментарий: после замены трек молча пропадал из
+    подборки, а прежний уходил в корзину (ревью 25.12)."""
+    track = "#2Маши/Singles/Босая.m4a"
+    (library / track).parent.mkdir(parents=True)
+    (library / track).write_bytes(b"audio")
+    _make("Вечер", ["old.m4a", "other.m4a"])
+
+    playlists.swap_everywhere("old.m4a", track)
+
+    assert _paths("Вечер") == [track, "other.m4a"]
+    playlists.swap_everywhere(track, "new.m4a")
+    assert _paths("Вечер") == ["new.m4a", "other.m4a"]
+
+
 def test_swap_touches_every_playlist_that_has_the_track(library):
     _make("Первая", ["old.m4a"])
     _make("Вторая", ["other.m4a", "old.m4a"])

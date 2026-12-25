@@ -841,8 +841,12 @@ function placePlayerMenu(menu, button) {
     const box = button.getBoundingClientRect();
     const width = menu.offsetWidth;
     menu.style.left = Math.round(Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))) + "px";
-    /* Внизу экрана меню встаёт над кнопкой, вверху — под ней. */
-    if (box.top > window.innerHeight / 2) {
+    /* Внизу экрана меню встаёт над кнопкой, вверху — под ней, и берёт всё место
+     * до края: предел 520 точек из .more-menu прятал нижние пункты. */
+    const above = box.top > window.innerHeight / 2;
+    const room = above ? box.top - 6 - menuCeiling() : window.innerHeight - 8 - box.bottom - 6;
+    menu.style.maxHeight = Math.max(room, 120) + "px";
+    if (above) {
         menu.style.top = "auto";
         menu.style.bottom = Math.round(window.innerHeight - box.top + 6) + "px";
     } else {

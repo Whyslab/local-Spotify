@@ -51,6 +51,12 @@ check has passed.
 - `adder/lyrics.py`, `signing.py` (signed stream URLs), `sources.py` (search, playlist import)
 - `adder/studio.py` — YouTube Music lookup: the studio recording (explicit when there is one) instead
   of a clip, for links, imports, radio and search; any failure there means "download as before"
+- «Без цензуры» (muted words), one screen over several sources: `adder/clean.py` (the merged list and
+  every decision, `/api/clean*` in `api_quality.py`, `web/clean.js`), `repair.py` (per-track queue:
+  versions, comparison, replacing, undo), `uncensored.py` (found clean copies), `ear.py` (nightly speech
+  check), `clean_search.py` (YouTube + SoundCloud), `splice.py` (puts only the missing word into the
+  file; runs as its own process). A file changes only by a button, or by itself when the owner turned
+  `clean_by_itself` on
 - `adder/thumbs.py` — track cover thumbnails: ffmpeg (two at a time), disk cache by cover hash,
   in-memory file-stamp map so a warm request skips the tag parse; made on ingest and nightly
 - `adder/journal.py` — action journal (`adder/journal.db`, 90 days): every request (ASGI middleware), every

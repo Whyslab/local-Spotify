@@ -5,9 +5,14 @@
 другие версии той же песни на YouTube Music (студийную, официальный клип,
 чужие загрузки той же длины ±5 с), качает до трёх, сравнивает каждую с файлом
 (``censor.compare``) и сверяет тихие места с синхронным текстом. Итог — в
-таблице ``repairs``; плеер показывает карточку «Починка»: что не так, лучший
-кандидат, «послушать место» у обеих версий и кнопки «Заменить», «Вставить
-ссылку», «Оставить как есть». После замены трек сам уходит из «Клипов».
+таблице ``repairs``; экран «Без цензуры» (adder/clean.py) показывает: что не так,
+лучший кандидат, «послушать место» у обеих версий, «Заменить», «Ссылка»,
+«Оставить». После замены трек сам уходит из «Клипов».
+
+Заглушено слово, а целиком менять не на что (все версии заглушены, перезалив
+хуже звуком или чуть ускорен) — чистая запись ищется шире (clean_search.py:
+YouTube и SoundCloud), и из неё берётся только слово (splice.py). Не нашлась —
+поиск повторится через месяц.
 
 Пределы YouTube (06.11.2026 при 3 с между скачиваниями YouTube закрыл загрузки
 на час — и службе тоже): между скачиваниями не меньше PAUSE_SECONDS, не больше
@@ -60,10 +65,17 @@ SHORTER_SECONDS = 10.0
 EXCERPT_SECONDS = 6
 MAX_ATTEMPTS = 3
 RETRY_SECONDS = 3600
+AGAIN_SECONDS = 30 * 24 * 3600  # чистой записи не нашлось — поискать снова
 
 ACTIVE = ("queued", "working", "ready", "failed")
 VERSIONS = ".версии"  # в BACKUP_DIR: снятые звуки трека, кроме первого
-KIND_NAMES = {"studio": "студийная", "clip": "официальный клип", "upload": "чужая загрузка"}
+WORD = "word"  # файл прежний, вставлено только слово
+KIND_NAMES = {
+    "studio": "студийная",
+    "clip": "официальный клип",
+    "upload": "чужая загрузка",
+    "soundcloud": "SoundCloud",
+}
 
 _LOCK = threading.RLock()
 _DOWNLOAD_LOCK = threading.Lock()  # «Клипы» и проверка звука качают по одному
@@ -106,10 +118,20 @@ def _set(path: str, **fields) -> None:
 
 def _insert(path: str, status: str, auto: bool = False, reason: str = "") -> None:
     db.db_exec(
-        "INSERT OR REPLACE INTO repairs(path, status, auto, reason, result, error, attempts,"
-        " next_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, 0, 0, ?)",
+        "INSERT INTO repairs(path, status, auto, reason, result, error, attempts,"
+        " next_at, updated_at) VALUES (?, ?, ?, ?, NULL, NULL, 0, 0, ?)"
+        " ON CONFLICT(path) DO UPDATE SET status = excluded.status, auto = excluded.auto,"
+        " reason = excluded.reason, result = NULL, error = NULL, attempts = 0, next_at = 0,"
+        " updated_at = excluded.updated_at",  # tried остаётся
         (path, status, int(auto), reason, time.time()),
     )
+
+
+def _tried(row: dict | None) -> list[str]:
+    try:
+        return [str(v) for v in json.loads((row or {}).get("tried") or "[]")]
+    except (TypeError, ValueError):
+        return []
 
 
 def _key(path: str) -> str:
@@ -209,6 +231,22 @@ def queue_no_swearing() -> list[str]:
     for path in found:
         queue_auto(path, NO_SWEARING_REASON)
     return found
+
+
+FLAGGED_REASON = "ночью на слух не нашлось слово из текста"
+
+
+def queue_flagged() -> list[str]:
+    """Не услышанное ночью — сразу в поиск: файл он не меняет, а человеку
+    остаётся одно решение, про найденное, а не два."""
+    queued = []
+    for path in ear.unsent():
+        if _library_row(path) is None:
+            continue
+        if queue_auto(path, FLAGGED_REASON):  # нет — попробует следующий круг
+            ear.sent(path)
+            queued.append(path)
+    return queued
 
 
 def refresh() -> None:
@@ -570,6 +608,8 @@ def assess(
         "better": better,
         "place": place,
         "words_checked": words_checked,
+        # Места файла, где слова точно не слышно, — для вставки слова.
+        "quiet": sorted({round(t, 2) for t in quiet}),
     }
 
 
@@ -585,6 +625,172 @@ def _cut(source: Path, at: float, target: Path) -> bool:
     except (subprocess.SubprocessError, OSError) as exc:
         logger.info("Починка: кусок %s не вырезан: %s", source.name, exc)
         return False
+
+
+def _worse_sound(file: Path, candidate: Path) -> list[str]:
+    """Чем версия хуже звуком, словами; не измерилось — не повод отказывать."""
+    from . import soundcheck
+
+    try:
+        now = set(soundcheck.problems(soundcheck.measure(file)))
+        new = set(soundcheck.problems(soundcheck.measure(candidate)))
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Починка: звук %s не измерен: %s", candidate.name, exc)
+        return []
+    return [soundcheck.WORDS[p] for p in sorted(new - now)]
+
+
+def _word_windows(
+    path: str, result: dict, compared: list[dict], synced: list[dict], seconds: float, song: float
+) -> tuple[list, list]:
+    """(места, где слова не слышно; места, где его могли заглушить) — временем
+    файла. Второе — слова, на которых слух только сомневался, и строки с такими
+    словами, если известно, как время текста ложится на файл."""
+    from . import censor
+    from .censor_words import hits
+
+    words = [(at - 0.35, at + 0.9) for at in (*ear.muted_at(path), *result.get("quiet", []))]
+    shift = next(
+        (
+            c["compared"].get("lag", 0.0)
+            for c in compared
+            if c["kind"] == "studio" and c["compared"].get("overall", 0) >= censor.SAME_MIX
+        ),
+        0.0 if abs(seconds - song) <= UPLOAD_SLACK else None,
+    )
+    lines = [(at - 0.35, at + 0.9) for at in ear.doubted_at(path)]
+    if shift is not None and synced:
+        for line, after in zip(synced, [*synced[1:], None], strict=True):
+            if line.get("guess") or not hits(line.get("line") or ""):
+                continue
+            end = after["at"] if after else line["at"] + censor.LAST_LINE_SECONDS
+            lines.append((line["at"] + shift - 1.0, end + shift + 1.0))
+    return words, lines
+
+
+def _same_places(one: list, other: list) -> bool:
+    """Места почти все общие: версии сведены чуть по-разному, и одно из шести
+    слабых мест у другой бывает ниже порога («На трапе»)."""
+    common = sum(any(a[0] < b[1] and b[0] < a[1] for b in other) for a in one)
+    return common >= 0.8 * max(len(one), len(other))
+
+
+def _return_the_word(
+    path: str, file: Path, work: Path, row: dict, compared: list[dict], skip: set[str],
+    windows: tuple[list, list],
+) -> dict | None:  # fmt: skip
+    """Кандидат «тот же файл, но слово слышно» — из уже скачанных версий, потом
+    из найденных шире. Попавший точно на пропавшее слово берётся сразу; иначе
+    пробуются все, и берётся самый верный. Две разные версии поют там, где файл
+    молчит, — это уже не догадка, и верить им больше, чем одной, попавшей в
+    строку текста («На кассе», 25.12). None — нигде не нашлось."""
+    from . import clean_search, ingest, splice
+
+    seconds = float(row.get("duration") or 0.0)
+    if not clean_search.fits(seconds):
+        return None
+
+    enough = splice.AT_WORD if windows[0] else splice.IN_LINE if windows[1] else splice.SOMEWHERE
+    made: list[dict] = []
+
+    def attempt(donor: Path, info: dict) -> bool:
+        name = f"{WORD}-{info['video_id']}"
+        answer = clean_search.splice(file, donor, work / f"{name}.m4a", *windows)
+        if "places" not in answer:
+            logger.info("Починка: %s, %s: %s", path, info["video_id"], answer.get("why"))
+            return False
+        twin = next((m for m in made if _same_places(m["places"], answer["places"])), None)
+        if twin:
+            twin["grade"] = max(twin["grade"], splice.CONFIRMED)
+        made.append({
+            "video_id": name, "kind": WORD, "title": info["title"], "duration": seconds,
+            "explicit": False, "url": info["url"], "from": info["kind"], "same": True, "muted": [],
+            "unsure": [], "scenes": False, "overall": None, "places": answer["places"],
+            "grade": answer["grade"],
+        })  # fmt: skip
+        return bool(answer["grade"] >= enough)
+
+    def best() -> dict | None:
+        found = max(made, key=lambda m: m["grade"], default=None)
+        for other in made:
+            if other is not found:
+                (work / f"{other['video_id']}.m4a").unlink(missing_ok=True)
+        return found
+
+    for cand in compared:
+        donor = work / f"{cand['video_id']}.m4a"
+        if not donor.is_file():
+            continue
+        if attempt(donor, cand):
+            return best()
+    have = skip | {c["video_id"] for c in compared}
+    wider = clean_search.versions(row.get("artist") or "", row.get("title") or "", seconds, have)
+    if wider is None and not made:
+        raise Retry("Поиск YouTube и SoundCloud не ответил")
+    for version in wider or []:
+        try:
+            donor = _download(version, work)
+        except runtime.ShutdownRequested:
+            raise
+        except Exception as exc:  # noqa: BLE001 — один источник — не весь поиск
+            limited = ingest.classify_exception(exc) == "rate_limited"
+            if limited and version.kind != "soundcloud":
+                note_ban()
+                raise Retry("YouTube ограничил скачивания") from exc
+            logger.info("Починка: %s: %s не скачан: %s", path, version.video_id, str(exc)[-200:])
+            continue
+        good = attempt(
+            donor,
+            {
+                "video_id": version.video_id,
+                "title": version.title,
+                "url": version.url,
+                "kind": version.kind,
+            },
+        )
+        donor.unlink(missing_ok=True)
+        if good:
+            break
+    return best()
+
+
+def _improve(
+    path: str, file: Path, work: Path, row: dict, result: dict, compared: list[dict],
+    synced: list[dict], song: float,
+) -> None:  # fmt: skip
+    """После сравнения: лучшая версия не хуже звуком? Слово заглушено, а менять
+    не на что — вставить одно слово. Меняет ``result``."""
+    from . import splice
+
+    entry = _row(path) or {}
+    word_only = all(p["kind"] == "words" for p in result["problems"])
+    if result["better"]:
+        worse = _worse_sound(file, work / f"{result['best']}.m4a")
+        if not worse:
+            return
+        result["better"] = False
+        result["worse"] = worse
+        if not word_only:
+            return
+    asked = entry.get("reason") in (HEARD, NO_SWEARING_REASON, FLAGGED_REASON)
+    if not word_only or not (result["problems"] or asked or ear.muted_word(path)):
+        return
+    windows = _word_windows(path, result, compared, synced, float(row.get("duration") or 0.0), song)
+    skip = {*_tried(entry), _video_id(row.get("source") or "")}
+    made = _return_the_word(path, file, work, row, compared, skip, windows)
+    if made is None:
+        # Версия с тем же заглушённым словом — не предложение.
+        result["nothing"] = not result.get("worse")
+        return
+    # Послушать — там, где слова точно не было; иначе — первая вставка.
+    known = [p for p in made["places"] if any(p[0] < e and p[1] > s for s, e in windows[0])]
+    at = round(max((known or made["places"])[0][0] - 2.0, 0.0), 1)
+    result["candidates"].insert(0, made)
+    result.update(
+        best=made["video_id"],
+        better=made["grade"] > splice.SOMEWHERE,
+        place={"at": at, "candidate_at": at},
+    )
 
 
 def examine(path: str) -> dict:
@@ -605,7 +811,10 @@ def examine(path: str) -> dict:
     reference = next(
         (f.duration for f in sorted(studios, key=lambda f: not f.explicit) if f.duration), None
     )
-    chosen = choose(found, _video_id(row.get("source") or ""), reference or current_seconds)
+    # Уже стояла на этом месте, а слова всё равно не слышно — не предлагать снова.
+    tried = set(_tried(_row(path)))
+    fresh = [f for f in found if f.video_id not in tried]
+    chosen = choose(fresh, _video_id(row.get("source") or ""), reference or current_seconds)
     work = _work_dir(path)
     compared: list[dict] = []
     failed: list[dict] = []
@@ -665,6 +874,7 @@ def examine(path: str) -> dict:
             "compared": len(compared),
         }
     )
+    _improve(path, file, work, row, result, compared, synced, reference or current_seconds)
     place = result.get("place")
     best = result.get("best")
     if place and best:
@@ -682,6 +892,15 @@ def examine(path: str) -> dict:
     return result
 
 
+def usable(result: dict) -> dict | None:
+    """Версия, которую есть смысл предлагать: лучшая, если она та же запись."""
+    best = result.get("best")
+    if result.get("nothing"):
+        return None
+    found = next((c for c in result.get("candidates") or [] if c["video_id"] == best), None)
+    return found if found and found.get("same") else None
+
+
 # ---------------------------------------------------------------------------
 # Очередь
 # ---------------------------------------------------------------------------
@@ -690,7 +909,8 @@ def examine(path: str) -> dict:
 def _next() -> dict | None:
     rows = db.db_query(
         "SELECT * FROM repairs WHERE (status = 'queued'"
-        " OR (status IN ('failed', 'probe') AND attempts < ?)) AND COALESCE(next_at, 0) <= ?"
+        " OR (status IN ('failed', 'probe') AND attempts < ?)"
+        " OR (status = 'ready' AND next_at > 0)) AND COALESCE(next_at, 0) <= ?"
         " ORDER BY updated_at LIMIT 1",
         (MAX_ATTEMPTS, time.time()),
     )
@@ -736,7 +956,7 @@ def process_one() -> bool:
             _probe(row)
             return True
         with _LOCK:
-            if (_row(path) or {}).get("status") not in ("queued", "failed"):
+            if (_row(path) or {}).get("status") not in ("queued", "failed", "ready"):
                 return True
             _set(path, status="working", error=None)
         result = examine(path)
@@ -783,6 +1003,7 @@ def process_one() -> bool:
             and result.get("compared")
             and result.get("words_checked")
             and not result["problems"]
+            and not result.get("better")
             # Отличий нет, но слова не слышно: заглушено во всех версиях.
             and not ear.muted_word(path)
         ):
@@ -791,7 +1012,13 @@ def process_one() -> bool:
             _remove_from_playlist(path)
             logger.info("Починка: %s проверен — отличий нет, убран из «%s»", path, PLAYLIST)
             return True
-        _set(path, status="ready", result=json.dumps(result, ensure_ascii=False), error=None)
+        _set(
+            path,
+            status="ready",
+            result=json.dumps(result, ensure_ascii=False),
+            error=None,
+            next_at=0 if usable(result) else time.time() + AGAIN_SECONDS,
+        )
     logger.info(
         "Починка: %s разобран — %s",
         path,
@@ -801,6 +1028,8 @@ def process_one() -> bool:
 
 
 def _loop() -> None:
+    from . import clean
+
     last_refresh = 0.0
     if runtime.shutdown_event.wait(30):
         return
@@ -810,6 +1039,8 @@ def _loop() -> None:
             if time.monotonic() - last_refresh >= POLL_SECONDS:
                 refresh()
                 queue_no_swearing()
+                queue_flagged()
+                clean.replace_by_itself()
                 last_refresh = time.monotonic()
             if _users_turn() or not process_one():
                 _wake.wait(POLL_SECONDS)
@@ -850,69 +1081,26 @@ class Refused(Exception):
     """Действие нельзя выполнить; текст — для человека."""
 
 
-def listing() -> dict:
-    """Карточки для страницы «Клипов» и счётчик для главной."""
+def listing() -> list[dict]:
+    """Треки «Клипов» с итогом разбора — для экрана «Без цензуры» (clean.py)."""
     refresh()
     items = []
     for path in dict.fromkeys(playlist_paths() or []):
         row = _row(path)
         if row is None:
             continue
-        result = json.loads(row["result"] or "null")
-        item = {
-            "path": path,
-            "status": row["status"],
-            "auto": bool(row["auto"]),
-            "reason": row["reason"] or "",
-            "error": row["error"] or "",
-            "attempts": row["attempts"] or 0,
-        }
-        if result:
-            item.update(
-                {
-                    "problems": result.get("problems", []),
-                    "candidates": result.get("candidates", []),
-                    "best": result.get("best"),
-                    "better": result.get("better", False),
-                    "place": result.get("place"),
-                    "listen": result.get("listen") or {},
-                    "failed": result.get("failed", []),
-                    "lyrics_note": result.get("lyrics_note", ""),
-                    "compared": result.get("compared", 0),
-                }
-            )
-            if not item["problems"] and row["status"] == "ready":
-                word = ear.muted_word(path)
-                if word:
-                    item["problems"] = [
-                        {
-                            "kind": "ear",
-                            "text": f"На слух заглушено «{word['word']}» ({_clock(word['at'])})"
-                            " — чистой версии не нашлось",
-                            "at": word["at"],
-                        }
-                    ]
-        items.append(item)
-    return {
-        "playlist": PLAYLIST,
-        "items": items,
-        "ready": sum(1 for i in items if i["status"] == "ready"),
-        "working": sum(1 for i in items if i["status"] in ("queued", "working")),
-    }
-
-
-def counts() -> dict:
-    """Для главной: сколько в «Клипах» разобрано и сколько ещё разбирается."""
-    present = set(playlist_paths() or [])
-    ready = working = 0
-    for row in db.db_query("SELECT path, status FROM repairs"):
-        if row["path"] not in present:
-            continue
-        if row["status"] == "ready":
-            ready += 1
-        elif row["status"] in ("queued", "working"):
-            working += 1
-    return {"ready": ready, "working": working, "playlist": PLAYLIST}
+        items.append(
+            {
+                **(json.loads(row["result"] or "null") or {}),
+                "path": path,
+                "status": row["status"],
+                "auto": bool(row["auto"]),
+                "reason": row["reason"] or "",
+                "error": row["error"] or "",
+                "attempts": row["attempts"] or 0,
+            }
+        )
+    return items
 
 
 def excerpt(path: str, which: str) -> Path:
@@ -1125,6 +1313,8 @@ def _after_swap(rel: str) -> None:
 
 def replace(path: str, video_id: str) -> dict:
     """«Заменить»: лучший (или названный) кандидат — на место файла."""
+    from . import ingest, library
+
     with _LOCK:
         row = _row(path)
         if row is None or row["status"] != "ready":
@@ -1135,11 +1325,14 @@ def replace(path: str, video_id: str) -> dict:
             raise Refused("Такого кандидата нет")
         file = _work_dir(path) / f"{video_id}.m4a"
         if not file.is_file():
-            raise Refused("Скачанной версии уже нет — вставь ссылку или разбери заново")
+            _search_anew(path)
+            raise Refused("Скачанная версия потерялась — ищу её заново")
         staged = _work_dir(path) / f"{video_id}.staged.m4a"
         shutil.copy2(file, staged)
         try:
-            _swap_in_place(path, staged, cand["url"], result.get("stamp") or "")
+            word = cand["kind"] == WORD
+            url = _source_of(library.library_track(path)) if word else cand["url"]
+            _swap_in_place(path, staged, url, result.get("stamp") or "")
         except Refused as exc:
             staged.unlink(missing_ok=True)
             if "изменился" in str(exc):
@@ -1150,15 +1343,28 @@ def replace(path: str, video_id: str) -> dict:
         except Exception:
             staged.unlink(missing_ok=True)
             raise
-        note = f"Заменён: {KIND_NAMES.get(cand['kind'], cand['kind'])} «{cand['title']}»"
+        note = (
+            "Слово вернулось, остальной звук прежний"
+            if word
+            else f"Заменён: {KIND_NAMES.get(cand['kind'], cand['kind'])} «{cand['title']}»"
+        )
         result["outcome"] = note
-        _set(path, status="done", result=json.dumps(result, ensure_ascii=False))
+        tried = [*_tried(row), video_id.removeprefix(f"{WORD}-")]
+        _set(
+            path,
+            status="done",
+            result=json.dumps(result, ensure_ascii=False),
+            tried=json.dumps(list(dict.fromkeys(tried))),
+        )
         _drop_files(path)
         try:
             _remove_from_playlist(path)
         except Exception as exc:  # noqa: BLE001 — файл уже заменён: это успех
             logger.warning("Починка: %s заменён, но не убран из «%s»: %s", path, PLAYLIST, exc)
             note += " (из «Клипов» убери сам)"
+    if ear.known(path):
+        # Слово искали на слух — на слух и проверить, вернулось ли.
+        ingest.check_by_ear(path)
     logger.info("Починка: %s — %s", path, note)
     return {"path": path, "replaced": True, "note": note}
 
@@ -1255,10 +1461,10 @@ def replaced() -> dict:
 def drop_old_sound() -> dict:
     """«Старый звук не нужен»: снятые версии стираются, «Вернуть» пропадает у
     всех замен. Только кнопкой, по решению владельца (ревью 20.12, п. 40)."""
-    from . import uncensored
+    from . import clean
 
-    if uncensored.all_status()["running"]:
-        raise Refused("Идёт «Заменить все» — старый звук нужен для «Вернуть»")
+    if clean.all_status()["running"]:
+        raise Refused("Идёт замена — старый звук нужен для «Вернуть»")
     with _LOCK:
         freed = replaced()["bytes"]
         if BACKUP_DIR.is_dir():
@@ -1332,13 +1538,17 @@ def keep(path: str) -> dict:
     return {"path": path, "kept": True}
 
 
+def _search_anew(path: str) -> None:
+    _drop_files(path)
+    _set(path, status="queued", attempts=0, next_at=0, error=None, result=None)
+    _wake.set()
+
+
 def retry(path: str) -> dict:
     with _LOCK:
         if _row(path) is None:
             raise Refused("Этого трека нет в «Клипах»")
-        _drop_files(path)
-        _set(path, status="queued", attempts=0, next_at=0, error=None, result=None)
-    _wake.set()
+        _search_anew(path)
     return {"path": path, "queued": True}
 
 
@@ -1362,19 +1572,21 @@ def after_replacement(old_path: str, new_path: str) -> None:
         logger.warning("Починка: %s не убран из «%s»: %s", old_path, PLAYLIST, exc)
 
 
-def queue_auto(path: str, reason: str) -> None:
+def queue_auto(path: str, reason: str) -> bool:
     """Служба сама кладёт трек в «Клипы»: не годятся ни клип, ни студийная
-    (ответ владельца 19.11.2026 — «искать другие источники»)."""
+    (ответ владельца 19.11.2026 — «искать другие источники»). False — не вышло."""
     try:
         with _LOCK:
             row = _row(path)
             if row is not None and row["status"] in ACTIVE:
-                return
+                return True
             _insert(path, "queued", auto=True, reason=reason)
             _add_to_playlist(path)
         _wake.set()
+        return True
     except Exception as exc:  # noqa: BLE001 — добавление трека уже удалось
         logger.warning("Починка: %s не поставлен в «%s»: %s", path, PLAYLIST, exc)
+        return False
 
 
 HEARD = "заглушённое слово услышано на слух"

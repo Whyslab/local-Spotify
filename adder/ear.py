@@ -3,8 +3,8 @@
 Ночной скрипт scripts/ear_check.py берёт из синхронного текста песни слова
 про наркотики и спрашивает модель распознавания речи, слышно ли каждое там,
 где оно должно звучать. Не слышно, а соседние слова слышно — трек попадает в
-список «Послушай» в Настройках. Сама проверка ничего не меняет: решает
-человек кнопкой (правило 20.12: «только по кнопке»).
+поиск чистой записи (repair.queue_flagged) и виден на экране «Без цензуры». Сама
+проверка ничего не меняет: файл — только по кнопке (правило 20.12).
 
 Здесь всё, кроме модели: какие треки ждут проверки, что считать
 «заглушено», запись итогов и список. Модель живёт только в скрипте: служба
@@ -13,7 +13,7 @@
 Почему только слова про наркотики и только русские строки: на 20 треках с
 известным ответом нашлись 12 из 12 заглушённых слов про наркотики при 2
 ложных из 38, а мат — 2 из 5; английские песни модель, слушающая по-русски,
-путает. Опыт и инструменты: .omc/knowledge/tools/censor-ear/README.md.
+путает.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ INTERRUPTED = "проверка дважды оборвалась на этом 
 SKIPPED = "skipped"  # ни один кусок не удалось проверить (длинный, короткий) — до смены файла
 # Решения человека ear_checks.decided
 HEARD = "heard"  # «слышно» — проверка ошиблась
-MUTED = "muted"  # «запикано» — искать чистую
+SENT = "sent"  # решать нечего: трек ушёл в поиск чистой записи (repair.queue_flagged)
 
 
 def _letters(line: str) -> tuple[int, int]:
@@ -276,6 +276,26 @@ def mark_started(rel: str, file_stamp: str) -> None:
     )
 
 
+def before_check(rel: str) -> dict | None:
+    """Строка трека до проверки — чтобы вернуть её, если сломана сама проверка."""
+    rows = db.db_query("SELECT * FROM ear_checks WHERE path = ?", (rel,))
+    return dict(rows[0]) if rows else None
+
+
+def forgive(rel: str, before: dict | None) -> None:
+    """Сбоит не трек, а прослушивание (модель, ffmpeg): вернуть как было. Иначе
+    после одного неудачного обновления треки выбывали бы из проверки навсегда,
+    а прежние слова и решение человека стирались."""
+    if before is None:
+        db.db_exec("DELETE FROM ear_checks WHERE path = ?", (rel,))
+        return
+    names = [name for name in before if name != "path"]
+    db.db_exec(
+        f"UPDATE ear_checks SET {', '.join(f'{name} = ?' for name in names)} WHERE path = ?",
+        (*(before[name] for name in names), rel),
+    )
+
+
 def record_run(checked: int, flagged: int, left: int) -> None:
     db.db_exec(
         "INSERT INTO ear_runs(at, checked, flagged, left_over) VALUES(?, ?, ?, ?)",
@@ -290,56 +310,66 @@ def last_run() -> dict | None:
     return dict(rows[0]) if rows else None
 
 
-def _item(row: dict) -> dict | None:
-    track = library.row_for(row["path"])
-    if track is None:
-        return None
-    words = [w for w in json.loads(row["words"] or "[]") if strongly_muted(w)]
-    return {
-        "path": row["path"],
-        "title": track.get("title") or "",
-        "artist": track.get("artist") or "",
-        "words": [{"word": clean_word(w["w"]), "at": w["at"], "line": w["line"]} for w in words],
-        "checked_at": row["checked_at"],
-    }
-
-
-def listing() -> dict:
-    """«Послушай»: похоже, заглушено, а человек ещё не решил."""
+def unsent() -> list[str]:
+    """Похоже, заглушено, а в поиск ещё не ушло и человек не решал."""
     rows = db.db_query(
-        "SELECT path, words, checked_at FROM ear_checks WHERE state = ? AND decided IS NULL "
-        "ORDER BY checked_at DESC",
+        "SELECT path FROM ear_checks WHERE state = ? AND decided IS NULL ORDER BY checked_at",
         (FLAGGED,),
     )
-    items = [item for item in (_item(r) for r in rows) if item and item["words"]]
-    total = db.db_query(
-        "SELECT COUNT(*) AS n FROM ear_checks WHERE state IN (?, ?)", (CLEAN, FLAGGED)
+    return [r["path"] for r in rows]
+
+
+def sent(rel: str) -> None:
+    db.db_exec(
+        "UPDATE ear_checks SET decided = ?, decided_at = ? WHERE path = ? AND decided IS NULL",
+        (SENT, time.time(), rel),
     )
-    return {"items": items, "checked": total[0]["n"] if total else 0, "last_run": last_run()}
+
+
+def known(rel: str) -> bool:
+    """Трек уже проверяли на слух."""
+    return bool(db.db_query("SELECT 1 FROM ear_checks WHERE path = ?", (rel,)))
+
+
+def _words_of_this_file(rel: str) -> tuple[list[dict], bool]:
+    """(слова последней проверки, человек сказал «слышно») — если проверяли этот
+    самый файл."""
+    rows = db.db_query("SELECT * FROM ear_checks WHERE path = ?", (rel,))
+    if not rows:
+        return [], False
+    try:
+        if rows[0]["stamp"] != stamp(config.LIBRARY / rel):
+            return [], False
+    except OSError:
+        return [], False
+    return json.loads(rows[0]["words"] or "[]"), rows[0]["decided"] == HEARD
+
+
+def _muted_words(rel: str) -> list[dict]:
+    """Слова, которых не слышно, — если человек не сказал «слышно»."""
+    words, heard_by_man = _words_of_this_file(rel)
+    return [] if heard_by_man else [w for w in words if strongly_muted(w)]
+
+
+def muted_at(rel: str) -> list[float]:
+    """Где в файле не слышно слов, с."""
+    return [float(w["at"]) for w in _muted_words(rel)]
+
+
+def doubted_at(rel: str) -> list[float]:
+    """Где слово показалось заглушённым, а второй проход этого не подтвердил, с."""
+    words, _ = _words_of_this_file(rel)
+    return [float(w["at"]) for w in words if muted(w) and not strongly_muted(w)]
 
 
 def muted_word(rel: str) -> dict | None:
-    """Первое слово, которого не слышно, — если проверяли этот самый файл и
-    человек не сказал «слышно». Для «Клипов» (ревью 20.12, п. 8): сравнение
-    версий молчит, когда слово заглушено во всех одинаково."""
-    rows = db.db_query("SELECT * FROM ear_checks WHERE path = ? AND state = ?", (rel, FLAGGED))
-    if not rows or rows[0]["decided"] == HEARD:
+    """Первое такое слово. Для «Клипов» (ревью 20.12, п. 8): сравнение версий
+    молчит, когда слово заглушено во всех одинаково."""
+    words = _muted_words(rel)
+    if not words:
         return None
-    try:
-        if rows[0]["stamp"] != stamp(config.LIBRARY / rel):
-            return None
-    except OSError:
-        return None
-    words = [w for w in json.loads(rows[0]["words"] or "[]") if strongly_muted(w)]
-    return {"word": clean_word(words[0]["w"]), "at": words[0]["at"]} if words else None
-
-
-def waiting() -> int:
-    """Сколько ждут решения — для главной: без чтения тегов каждого трека."""
-    rows = db.db_query(
-        "SELECT COUNT(*) AS n FROM ear_checks WHERE state = ? AND decided IS NULL", (FLAGGED,)
-    )
-    return int(rows[0]["n"]) if rows else 0
+    first = words[0]
+    return {"word": clean_word(first["w"]), "at": first["at"], "line": first["line"]}
 
 
 def status(rel: str) -> dict:
@@ -368,21 +398,17 @@ class Refused(Exception):
     pass
 
 
-def decide(rel: str, verdict: str) -> dict:
-    """«Слышно» — проверка ошиблась; «Запикано» — искать чистую версию."""
-    if verdict not in (HEARD, MUTED):
-        raise Refused("Нет такого решения")
+def heard(rel: str) -> dict:
+    """«Слово слышно»: проверка ошиблась — запомнить и больше не искать."""
     rows = db.db_query("SELECT state, decided FROM ear_checks WHERE path = ?", (rel,))
-    if not rows or rows[0]["state"] != FLAGGED or rows[0]["decided"]:
+    if not rows or rows[0]["state"] != FLAGGED or rows[0]["decided"] == HEARD:
         raise Refused("Этого трека в списке уже нет")
-    result: dict = {"path": rel, "decided": verdict}
-    if verdict == MUTED:
-        from . import repair
+    from . import repair
 
-        # Сначала поиск: не поставился — трек остаётся в списке (рецензия 21.12).
-        result["search"] = repair.ask_clean(rel)
     db.db_exec(
         "UPDATE ear_checks SET decided = ?, decided_at = ? WHERE path = ?",
-        (verdict, time.time(), rel),
+        (HEARD, time.time(), rel),
     )
-    return result
+    if (repair._row(rel) or {}).get("status") in repair.ACTIVE:
+        repair.keep(rel)
+    return {"path": rel, "decided": HEARD}

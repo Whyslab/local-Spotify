@@ -36,7 +36,8 @@ def test_the_other_device_sees_what_played_and_its_queue(client):
     report(client, LAPTOP, at=42)  # место без очереди — та же метка
     now = client.get("/api/now").json()["now"]
     assert now["device"] == LAPTOP and now["label"] == "ноутбуке"
-    assert now["at"] == 42 and now["playing"] is True and now["track"]["path"] == TRACK["path"]
+    assert 42 <= now["at"] < 47  # трек играет: место идёт и между запросами
+    assert now["playing"] is True and now["track"]["path"] == TRACK["path"]
     saved = client.get("/api/now/queue", params={"stamp": 7}).json()
     assert [t["path"] for t in saved["queue"]] == ["A/Singles/a.m4a", "B/Singles/b.m4a"]
     # Метка другая — эта очередь уже не та.

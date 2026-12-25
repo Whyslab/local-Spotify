@@ -1,4 +1,4 @@
-"""Импорт плейлиста YouTube или Spotify — в фоне, а не в запросе.
+"""Импорт плейлиста YouTube или Spotify и альбома Deezer — в фоне, а не в запросе.
 
 Spotify на сотню треков — это сотня поисков на YouTube (секунды каждый), и
 запрос жил минуты: клиент или `tailscale serve` могли оборвать соединение,
@@ -63,8 +63,9 @@ def start(source: str, url: str, queue_source: QueueSource) -> dict:
             "source": source,
             "url": url,
             "state": "running",
-            # reading → matching (только Spotify) → queuing → итог в state.
+            # reading → matching (Spotify и Deezer) → queuing → итог в state.
             "stage": "reading",
+            "album": None,
             "read": 0,
             "done": 0,
             "queued": 0,
@@ -110,6 +111,8 @@ def _run(job: dict, queue_source: QueueSource) -> None:
     try:
         if job["source"] == "spotify":
             _run_spotify(job, queue_source)
+        elif job["source"] == "deezer-album":
+            _run_album(job, queue_source)
         else:
             _run_youtube(job, queue_source)
         _update(job, state="done", stage="done")
@@ -157,7 +160,19 @@ def _run_spotify(job: dict, queue_source: QueueSource) -> None:
         if truncated
         else ""
     )
-    _update(job, read=len(candidates), stage="matching", truncated=truncated, note=note)
+    _update(job, truncated=truncated, note=note)
+    _match_and_queue(job, queue_source, candidates)
+
+
+def _run_album(job: dict, queue_source: QueueSource) -> None:
+    about, candidates = sources.deezer_album(job["url"])
+    _update(job, album=about)
+    _match_and_queue(job, queue_source, candidates, album_hint=about["id"])
+
+
+def _match_and_queue(job: dict, queue_source: QueueSource, candidates: list, **kwargs) -> None:
+    """Названия → ролики YouTube → очередь, пока в ней есть место."""
+    _update(job, read=len(candidates), stage="matching")
     for i, candidate in enumerate(candidates):
         if runtime.shutdown_event.is_set():
             raise RuntimeError("Служба останавливается")
@@ -171,10 +186,10 @@ def _run_spotify(job: dict, queue_source: QueueSource) -> None:
             with _LOCK:
                 job["unmatched"].append({"artist": candidate.artist, "title": candidate.title})
         else:
-            _queue_one(job, queue_source, match["url"])
+            _queue_one(job, queue_source, match["url"], **kwargs)
         _bump(job, done=1)
     if job["not_fit"]:
-        _update(job, note=" ".join(x for x in (note, _full_note(job)) if x))
+        _update(job, note=" ".join(x for x in (job["note"], _full_note(job)) if x))
 
 
 def _full_note(job: dict) -> str:

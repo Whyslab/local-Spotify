@@ -1599,7 +1599,7 @@ def edit_track(
     return cover_result
 
 
-def verify_tags_written(path: Path, expected_title: str) -> bool:
+def verify_tags_written(path: Path) -> bool:
     """Read the title back out. A save that silently did nothing is a real failure mode."""
     try:
         return bool(library.read_tags(path).get("title"))
@@ -2463,10 +2463,7 @@ def swap_into(old_path: str, new_path: str, tid: int | None = None) -> bool:
     else:
         # Прослушивания и текст — туда же, куда подборки.
         library.carry_history(old_path, new_path)
-    with suppress(Exception):
-        db.db_exec(
-            "INSERT OR REPLACE INTO swaps(old_path, new_path) VALUES (?, ?)", (old_path, new_path)
-        )
+    library.remember_swap(old_path, new_path)
     logger.info(
         "Замена: %s → %s, подборок затронуто %d",
         old_path,
@@ -2504,16 +2501,28 @@ def check_by_ear(rel: str) -> None:
         logger.warning("Проверка на слух не запущена: %s", exc)
 
 
-def replace_with_existing(tid: int, existing: str) -> None:
+def replace_with_existing(tid: int, existing: str, own_link: bool = False) -> None:
     """Замена, звук которой уже лежит в фонотеке: старый трек уступает место ``existing``.
 
     Так бывает, когда ссылку уже качали («Как делишки», 05.11.2026: замена
     акустической версии обычной, которая уже была в фонотеке, отвечала 409) или
     когда клип подменён студийной записью, а она уже есть. Ничего не делает,
-    если задача — не замена или заменяет сама себя.
+    если задача — не замена или заменяет сама себя. ``own_link`` — трек нашёлся
+    по самой ссылке задачи, а не по студийной записи вместо клипа.
     """
     old_path = _replace_of(tid)
     if not old_path:
+        return
+    if old_path == existing and own_link:
+        # Ссылка задачи уже в тегах заменяемого трека, а /api/replace такую не
+        # принимает: файл поменяла сама эта задача, и службу перезапустили до
+        # конца. Доделать, а не говорить «менять нечего».
+        from . import repair
+
+        with suppress(Exception):
+            after_swap_in_place(existing)
+            db.task_update(tid, replace_outcome=1)
+        repair.after_replacement(existing, existing)
         return
     if old_path == existing:
         # Клип подменён студийной, а она и есть заменяемый трек: менять нечего.
@@ -2630,7 +2639,7 @@ def ingest_temp_file(
         base_target = kept
         target_dir = kept.parent  # пустую папку канала не создавать
 
-    if not verify_tags_written(temp_path, names.meta_title):
+    if not verify_tags_written(temp_path):
         raise RuntimeError("Metadata write failed verification")
 
     is_valid, error_msg = validate_audio_integrity(temp_path)
@@ -2764,16 +2773,7 @@ def ingest_temp_file(
             from . import repair
 
             if relative == replace_of:
-                # Тот же путь мимо swap_into — на слух проверить и эту запись (рецензия 21.12).
-                best_effort("the ear check", lambda: check_by_ear(relative))
-                # Тот же путь — телефон перекачает его без общего предела.
-                best_effort(
-                    "the in-place mark",
-                    lambda: db.db_exec(
-                        "INSERT OR REPLACE INTO replaced_in_place(path, at) VALUES (?, ?)",
-                        (relative, time.time()),
-                    ),
-                )
+                best_effort("the in-place mark", lambda: after_swap_in_place(relative))
             repair.after_replacement(replace_of, relative)
 
     # Текст — сразу, чтобы он был уже при первом включении. В своём потоке:
@@ -2787,6 +2787,16 @@ def ingest_temp_file(
         ).start,
     )
     return "stored"
+
+
+def after_swap_in_place(relative: str) -> None:
+    """Новый звук лёг под прежним путём, мимо swap_into: проверить его на слух
+    (рецензия 21.12), а телефону — перекачать без общего предела."""
+    check_by_ear(relative)
+    db.db_exec(
+        "INSERT OR REPLACE INTO replaced_in_place(path, at) VALUES (?, ?)",
+        (relative, time.time()),
+    )
 
 
 def _lyrics_for_new_track(relative: str) -> None:

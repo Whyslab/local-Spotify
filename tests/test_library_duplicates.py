@@ -112,6 +112,8 @@ def test_keeping_one_moves_the_rest_to_the_trash_and_playlists_follow(twins):
     assert [e.path for e in playlists.read("Mix").entries] == [keep]
     library.invalidate_library_index()
     assert duplicates.library_groups() == []
+    # Очередь, сохранённая на телефоне, спросит убранный путь — и найдёт оставленный.
+    assert library.replaced_by(gone) == keep
 
 
 def test_a_playlist_that_does_not_follow_leaves_every_copy_in_place(twins, monkeypatch):

@@ -54,9 +54,8 @@ def _lock_for(name: str) -> threading.Lock:
 def _clean_paths(paths: list[str]) -> list[str]:
     """Пути, которые можно записать в .m3u строкой каждый.
 
-    Перевод строки внутри пути превращал его в две строки подборки, путь с
-    «#» в начале читался как комментарий, пустой — пропадал. Такое не
-    принимается вовсе, а не пишется молча.
+    Перевод строки внутри пути превращал его в две строки подборки, пустой
+    пропадал. Такое не принимается вовсе, а не пишется молча.
     """
     for path in paths:
         text = str(path)
@@ -64,7 +63,7 @@ def _clean_paths(paths: list[str]) -> list[str]:
         # Navidrome) и parse(). Файл, в чьём имени остался U+2028 (до 22.10
         # sanitize_filename его пропускал), — одна строка для обоих, и
         # добавить его можно.
-        if not text.strip() or "\n" in text or "\r" in text or text.lstrip().startswith("#"):
+        if not text.strip() or "\n" in text or "\r" in text:
             raise HTTPException(status_code=400, detail=f"Недопустимый путь в подборке: {text!r}")
         # Только пути внутри фонотеки: «/etc/shadow» или «../..» в .m3u сейчас
         # ни к чему не ведут, но внешние клиенты читают эти файлы сами.
@@ -160,7 +159,8 @@ def parse(text: str) -> list[str]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        paths.append(line)
+        # Артист на «#» записан как «./#2Маши/…»: без «./» его строка — комментарий.
+        paths.append(line[2:] if line.startswith("./#") else line)
     return paths
 
 
@@ -184,7 +184,7 @@ def render(paths: list[str]) -> str:
         # line, which other players read as one more track.
         label = "".join(" " if runtime.breaks_lines(ch) else ch for ch in label)
         out.append(f"#EXTINF:{seconds},{label}")
-        out.append(rel)
+        out.append(f"./{rel}" if rel.startswith("#") else rel)
     return "\n".join(out) + "\n"
 
 

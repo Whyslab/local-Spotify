@@ -219,13 +219,18 @@ def backfill(
                 # own, and ctime is part of the stamp the phone checks its copy
                 # by -- silence or a failed measurement would otherwise be
                 # downloaded again after every night.
-                now = path.stat()
-                if (now.st_mtime_ns, now.st_size, now.st_ctime_ns) != (
-                    stat.st_mtime_ns,
-                    stat.st_size,
-                    stat.st_ctime_ns,
-                ):
-                    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                # Трек могли удалить или переименовать, пока шёл замер: это не
+                # повод бросить остаток фонотеки.
+                with contextlib.suppress(OSError):
+                    now = path.stat()
+                    if (now.st_mtime_ns, now.st_size, now.st_ctime_ns) != (
+                        stat.st_mtime_ns,
+                        stat.st_size,
+                        stat.st_ctime_ns,
+                    ):
+                        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            if not path.exists():
+                continue
             if gain is None:
                 failed += 1
                 if failures is not None:

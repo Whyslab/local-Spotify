@@ -43,6 +43,7 @@ It is not built to be a public SaaS or to work around YouTube's restrictions —
 * **Even loudness (ReplayGain)** — every track is measured with ffmpeg (EBU R 128) and tagged; the player applies ReplayGain so everything plays at the same level, and on an iPhone the gain is also written into the Opus stream header. Quiet passages — mostly intros — are additionally lifted by up to 6 dB while they play («Ровная громкость», a switch under «Настройки»): the server measures each track second by second once, the files stay untouched, and the loud parts sound exactly as before.
 * **Headphone correction** — «Поправка под наушники» under «Настройки» evens out the sound of the headphones themselves with filters in the page (`web/eq.js`): Logitech G435 (AutoEq, from RTINGS measurements) or AirPods 5 (fitted to unheardlab's). The choice is per device — a computer starts with the G435, an iPhone with the AirPods, other devices with none; switch it off for speakers. The files stay untouched.
 * **Sound check** — every new file is measured: a cut top, mono instead of stereo, a second lossy encode. For a bad one the service looks for the same recording on YouTube, compares it in 0.15-second windows and by tone, and swaps it in only when it is proven the same and better (the old sound is kept, «⋯» → «Откатить замену»); otherwise it says so under «Настройки» → «Фонотека» and looks again in a month. What was in the library before the check is measured too, but searched for only on request (`adder/soundcheck.py`).
+* **Uncensored, in one place** — words muted in a track are found by itself (synced lyrics, a comparison with other versions, a nightly speech-recognition pass) and shown on one screen, «Без цензуры»: what can be fixed, what needs your ear, what was not found. A clean version is looked for on YouTube Music, YouTube and SoundCloud; when the clean one sounds worse or is sped up, only the missing word is put into your file and the rest of the sound stays. «Исправить всё» fixes everything proven, «Вернуть» brings the old sound back; a switch lets the service fix proven tracks by itself (off by default).
 * **Real album data** — album, track number, release date and every credited artist come from Deezer, and from MusicBrainz (with the Cover Art Archive) when Deezer does not know the track; only when both miss is a track filed as its own single.
 * **HD cover art** — iTunes Search API with a fallback to the YouTube thumbnail; a separate script (`fix_covers.py`) backfills missing artwork afterwards via iTunes → Deezer, and replaces a cover that is not a real JPEG or PNG (or re-encodes it when nothing is found).
 * **Content-based deduplication** — each track is hashed (SHA-256) and compared against what is already in the library, rather than matched on filename.
@@ -258,6 +259,10 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `GET` | `/api/levels` | How much to lift the quiet places of each track, second by second (`ETag`/304) |
 | `GET` | `/api/library/health` | Tracks without cover, album or ReplayGain, unreadable files, and the state of a running fix |
 | `POST` | `/api/library/health/fix` | `{"what": "covers"\|"loudness"}`: find missing covers or measure missing loudness in the background |
+| `GET` | `/api/clean` | «Без цензуры»: tracks with a muted word and what is offered for each, what was replaced, how «fix all» is going |
+| `GET` | `/api/clean/listen` | An excerpt of the place: `which=current`, `candidate` or an excerpt number |
+| `POST` | `/api/clean/{action}` | One track: `replace`, `keep`, `again`, `search`, `retry` or `heard` |
+| `POST` | `/api/clean/replace-all` `/api/clean/drop-old-sound` | Fix everything proven; delete the kept old sound |
 | `GET` | `/` | Web interface |
 | `GET` | `/api/playlists` | List playlists |
 | `POST` | `/api/playlists` | Create a playlist |
@@ -386,9 +391,8 @@ systemctl --user restart music-adder     # after editing adder/.env
 Updating:
 
 ```bash
-git pull
-.venv/bin/pip install -r adder/requirements.txt
-./deploy/install.sh                      # the unit changes between versions
+git fetch origin main:work               # the new version goes to a branch of its own
+./deploy/deploy.sh                       # waits for silence, installs, checks /health, rolls back on failure
 ```
 
 The unit runs with `WorkingDirectory` at the repository root and permits writes only to `adder/` (database and temp files), `trash/` (deleted tracks) and the library path. `ProtectSystem=strict` alone is not enough for that: it mounts `/` read-only but leaves `/home` writable, since `/home` is a separate mount point. `ProtectHome=read-only` closes it, and the paths above are carved back out with `ReadWritePaths`. Deleted files stay in `trash/` for 30 days (counted from when they were moved there); after that the service removes them for good once a day, logging every name.
@@ -468,6 +472,7 @@ local-Spotify/
 │   ├── ingest.py, sources.py, enrich.py                                 # From a link or a name to a tagged track in the library
 │   ├── library.py, library_health.py                                    # The library on disk; what is wrong with it and how to fix it
 │   ├── duplicates.py, censor.py, censor_words.py                        # Duplicate copies; censored vs clean recordings
+│   ├── clean.py, clean_search.py, splice.py, ear.py, uncensored.py      # «Без цензуры»: the one list, the wider search, putting a word back, the check by ear
 │   ├── covers.py, thumbs.py, webcovers.py                               # Playlist covers, thumbnails, Deezer images
 │   ├── artist_photos.py, fix_covers.py                                  # Artist photos; offline backfill of missing covers
 │   ├── loudness.py, leveling.py, opusgain.py, analysis.py               # ReplayGain, lifting quiet places, Opus gain, scheduled audio analysis
