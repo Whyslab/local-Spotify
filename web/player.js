@@ -507,7 +507,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
             const old = track.path;
             for (const entry of player.queue) if (entry.path === old) entry.path = e.replacedBy;
             saveQueueSoon();
-            return playAt(position, skipped, direction, options);
+            return playAt(position, skipped, direction, { ...options, ...heldOptions(generation, options) });
         }
         /* Трек со стороны не успел или не смог скачаться. Тишина вместо
          * музыки хуже, чем пропуск: играем соседний, а этот просим докачать
@@ -531,7 +531,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
             if (isOutside(track)) requestOutside([outsideKey(track)]);
             const next = stepInOrder(direction);
             if (next >= 0 && next !== position) {
-                const played = await playAt(next, skipped + 1, direction);
+                const played = await playAt(next, skipped + 1, direction, heldOptions(generation, options));
                 if (played) {
                     const name = trackNames(track).title;
                     setPlayerNote(offlineMiss ? `Нет сети: «${name}» не скачан — пропущен`
@@ -684,6 +684,11 @@ function labelPlaying(track) {
     if (player.playingDeck) deckTick();
 }
 
+/* «Пауза», нажатая, пока трек грузился, держится и на том, что встал вместо него. */
+function heldOptions(generation, options) {
+    return options.paused || player.heldFor === generation ? { paused: true } : {};
+}
+
 /* Включённый трек со стороны ещё не скачан: сразу к ближайшему по маршруту,
  * который можно играть, — свой или уже скачанный. Нет такого — остановиться и
  * сказать об этом: перебор остальных только жёг просьбы скачать. */
@@ -711,7 +716,7 @@ async function skipToReady(track, generation, skipped, direction, options) {
     const found = ahead.find(at => entry(at) && (!isOutside(entry(at)) || states[outsideKey(entry(at))] === "ready"));
     if (found !== undefined && skipped < player.queue.length) {
         player.orderAt = found;
-        const played = await playAt(player.order[found], skipped + 1, direction);
+        const played = await playAt(player.order[found], skipped + 1, direction, heldOptions(generation, options));
         if (played) setPlayerNote(`«${name}» ${why} — пропущен`);
         return played;
     }
@@ -3438,7 +3443,11 @@ function seekBy(seconds) {
     };
     on("play", () => { if (audioPaused()) togglePlay(); });
     on("pause", () => {
-        if (audioPaused()) return;
+        if (audioPaused()) {
+            // Прежний трек доиграл, ссылка на новый ещё едет — новый не включать.
+            if (player.switching) player.heldFor = player.generation;
+            return;
+        }
         player.pauseReason = "кнопка наушников или системы";
         togglePlay();
     });
@@ -4078,7 +4087,7 @@ function commitSeek(value) {
  * секунда на слух не отличается от «ничего не произошло». */
 function seekByKey(event) {
     const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[event.key];
-    if (!step || !Number.isFinite(player.audio.duration)) return;
+    if (!step || !seekTotal()) return;
     event.preventDefault();
     commitSeek(seekPosition() + step);
 }
@@ -6992,7 +7001,7 @@ document.addEventListener("keydown", (event) => {
         if (event.shiftKey) {
             if (event.repeat) return;
             if (forward) nextTrack("key"); else prevTrack();
-        } else if (Number.isFinite(player.audio.duration)) {
+        } else if (seekTotal()) {
             commitSeek(seekPosition() + (forward ? 5 : -5));
         }
         return;

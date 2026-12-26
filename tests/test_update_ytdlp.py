@@ -85,6 +85,8 @@ def test_a_broken_new_version_is_rolled_back(world):
     assert update_ytdlp.update() == 0
     assert w.installed == OLD
     assert w.pip_calls[-1] == ("yt-dlp==2026.8.19", "yt-dlp-ejs==0.8.0")
+    # yt-dlp-ejs ставит сам yt-dlp: порознь она ушла бы вперёд, а чужую он не берёт.
+    assert w.pip_calls[0] == ("--upgrade", "yt-dlp[default]")
     assert w.notes == ["yt-dlp: обновление откатено"]
 
 
@@ -139,3 +141,10 @@ def test_the_note_is_out_before_the_script_ends(monkeypatch):
     monkeypatch.setattr(notifications, "send", lambda *a, **k: None)
     update_ytdlp.notify("Обновление откатено", "почему")
     assert shown == ["Обновление откатено"]
+
+
+def test_the_unit_may_queue_the_note():
+    """Без экрана sys-notify кладёт заметку в свою очередь: юнит без права
+    записи туда терял «обновление откатено» молча."""
+    unit = (update_ytdlp.REPO / "deploy" / "music-ytdlp-update.service.template").read_text()
+    assert "\nReadWritePaths=-%h/.local/state/sys-checks\n" in unit

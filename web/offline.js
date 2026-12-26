@@ -31,6 +31,7 @@ const PENDING_PLAYS_MAX = 500;
 const offline = {
     supported: "caches" in window && "serviceWorker" in navigator && window.isSecureContext,
     paths: new Set(),     // что скачано
+    known: false,         // paths прочитан: до этого «пусто» не значит «не скачано»
     running: null,        // {name, done, total, stop} — идущее скачивание подборки или фонотеки
     epoch: 0,             // растёт при «удалить всё»: начатые до него скачивания не сохраняются
 };
@@ -47,6 +48,7 @@ async function loadOfflineIndex() {
     try {
         const keys = await (await caches.open(OFFLINE_META)).keys();
         offline.paths = new Set(keys.map(r => new URL(r.url).searchParams.get("path")).filter(Boolean));
+        offline.known = true;
     } catch (e) {
         offline.paths = new Set();
     }
@@ -428,8 +430,9 @@ async function downloadEntries(pl, topUp) {
     const tracks = uniqueTracks(pl.entries).filter(t => !isOutside(t) && !held["track:" + t.path]);
     /* waiting, spent, fetched — для «ещё ~N мин». Время — только удачно
      * скачанных: сбой приходит быстро и занизил бы среднее. */
-    const waiting = new Set(tracks.filter(t => !isDownloaded(t.path)).map(t => t.path));
-    const job = { name: pl.name, done: 0, total: tracks.length, failed: 0, stop: false, waiting, spent: 0, fetched: 0 };
+    const missing = tracks.filter(t => !isDownloaded(t.path));
+    const waiting = new Set(missing.map(t => t.path));
+    const job = { name: pl.name, done: tracks.length - missing.length, total: tracks.length, failed: 0, stop: false, waiting, spent: 0, fetched: 0 };
     offline.running = job;
     if (!topUp) {
         rememberOfflinePlaylist(pl.name, true);
@@ -437,7 +440,7 @@ async function downloadEntries(pl, topUp) {
     }
     renderPlaylistOffline();
     try {
-        for (const track of tracks) {
+        for (const track of missing) {
             if (job.stop) break;
             if (!isDownloaded(track.path)) {
                 if (topUp) await yieldToPlayer(job);
@@ -490,11 +493,13 @@ function hold(keys, on) {
 }
 
 async function topUpPlaylists() {
-    if (!offline.supported || !token() || reconciling || offline.running) return;
+    if (!offline.supported || !offline.known || !token() || reconciling || offline.running) return;
     if (Date.now() - toppedUpAt < TOP_UP_EVERY_MS) return;
     toppedUpAt = Date.now();
     await listEarlierDownloads();
-    for (const pl of await otherOfflinePlaylists()) {
+    const playlists = await otherOfflinePlaylists();
+    if (!playlists.length) toppedUpAt = 0;  // нет связи — не ждать десять минут
+    for (const pl of playlists) {
         const held = readMap(HELD_KEY);
         // Пока качалась прежняя, эту могли убрать с телефона.
         if (held["playlist:" + pl.name] || !offlinePlaylists().includes(pl.name)) continue;
@@ -561,7 +566,7 @@ function moveOfflinePlaylist(from, to) {
 const LISTED_KEY = "offlineListed";
 
 async function listEarlierDownloads() {
-    if (readNumber(LISTED_KEY)) return;
+    if (!offline.known || readNumber(LISTED_KEY)) return;
     try {
         if (!offline.paths.size) { localStorage.setItem(LISTED_KEY, "1"); return; }  // до 25.12 не качали
         const r = await fetchWithin("/api/playlists", { headers: headers() }, ANSWER_MS);
@@ -998,7 +1003,7 @@ async function flushPendingPlays() {
     if (moved) syncDeck();
 }
 
-window.addEventListener("online", () => { flushPendingPlays(); reconcileDownloads().then(topUpPlaylists); });
+window.addEventListener("online", () => { toppedUpAt = 0; flushPendingPlays(); reconcileDownloads().then(topUpPlaylists); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) topUpPlaylists(); });
 
 (function initOffline() {

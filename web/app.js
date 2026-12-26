@@ -354,8 +354,11 @@ const SERVER_STARTS = [
 
 function humanError(e) {
     const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
+    if (/^ERROR:/.test(text) && /private|unavailable|not available|does not exist|removed/i.test(text)) return "На YouTube это закрыто или удалено";
     // Сырое от yt-dlp; русским в нём бывает только системное «Имя неизвестно».
-    if (/\bErrno\b|^ERROR:|unable to (download|connect)/i.test(text)) return "YouTube не ответил — попробуй позже";
+    if (/^ERROR:|unable to (download|connect)/i.test(text)) return "YouTube не ответил — попробуй позже";
+    // «Deezer не ответил: <urlopen error [Errno 111]…>» — без технического хвоста.
+    if (/\bErrno\b/.test(text)) return text.match(/^[^:<[]*[а-яё][^:<[]*(?=:)/i)?.[0] || "Сервис не ответил — попробуй позже";
     if (/[а-яё]/i.test(text)) return text;
     if (SERVER_WORDS[text]) return SERVER_WORDS[text];
     const start = SERVER_STARTS.find(([words]) => text.startsWith(words));
@@ -3161,7 +3164,7 @@ function playlistImportText(data) {
             data.unmatched.slice(0, 3).map(t => `${t.artist} — ${t.title}`).join("; ") +
             (data.unmatched.length > 3 ? " и другие" : ""));
     }
-    if (data.state === "error") parts.push("не вышло: " + (data.error || "ошибка"));
+    if (data.state === "error") parts.push("не вышло: " + (data.error ? humanError(data.error).replace(/^./, c => c.toLowerCase()) : "ошибка"));
     if (data.note) parts.push(data.note);
     return parts.join(". ");
 }
@@ -3309,7 +3312,7 @@ async function runArtistSearch() {
         const r = await fetch("/api/artists/search?q=" + encodeURIComponent(query), { headers: headers() });
         const found = await jsonOf(r);
         if (ticket !== artistTicket) return;
-        if (!r.ok) { artistSay(found.detail || ("Ошибка " + r.status)); return; }
+        if (!r.ok) { artistSay(humanError(found.detail || ("Ошибка " + r.status))); return; }
         artistSay(found.length ? "Какой из них?" : "Такого артиста Deezer не знает");
         for (const artist of found) artistBox().appendChild(artistChoiceRow(artist));
     } catch (e) {

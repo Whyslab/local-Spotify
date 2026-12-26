@@ -787,6 +787,7 @@ _jobs: queue.Queue = queue.Queue()
 _pending: set[str] = set()
 _pending_lock = threading.Lock()
 _worker: threading.Thread | None = None
+_fetching = ""  # что качается прямо сейчас
 
 # Сколько треков со стороны можно скачать за час. Радио и подборка недели
 # просят скачивать сами, без человека у кнопки, и без потолка за ночь
@@ -824,7 +825,7 @@ def hour_is_full() -> bool:
 def player_status(key: str) -> str:
     """Для плеера: ``later`` — ждёт, но место в этом часе кончилось."""
     state = status(key)
-    waits = state in ("wanted", "pending") and key not in _asked_by_hand
+    waits = state in ("wanted", "pending") and key not in _asked_by_hand and key != _fetching
     return "later" if waits and hour_is_full() else state
 
 
@@ -867,7 +868,7 @@ def request(keys: list[str], keep: bool = False) -> dict[str, str]:
 
 
 def _work() -> None:
-    global _worker
+    global _worker, _fetching
     try:
         while not runtime.shutdown_event.is_set():
             try:
@@ -895,6 +896,7 @@ def _work() -> None:
                     logger.info("Трек со стороны %s отложен: за час уже %d", key, limit)
                     continue
                 times.append(time.monotonic())
+                _fetching = key
                 fetch(key)
             except runtime.ShutdownRequested:
                 return
@@ -917,6 +919,7 @@ def _work() -> None:
                 except OSError as write_error:
                     logger.warning("Не записал неудачу %s: %s", key, write_error)
             finally:
+                _fetching = ""
                 with _pending_lock:
                     _pending.discard(key)
                     _asked_by_hand.discard(key)

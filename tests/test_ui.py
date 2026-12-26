@@ -8727,6 +8727,60 @@ def test_pause_pressed_while_the_next_track_loads_is_kept(page):
     page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
 
 
+def test_pause_holds_when_the_track_does_not_load_and_another_takes_its_place(page):
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    gone = "{path: 'No/Singles/Such.opus', title: 'Нет', artist: 'Нет', duration: 12}"
+    page.evaluate(SLOW_LINK)
+    page.evaluate(  # два пропавших подряд: пауза держится через оба
+        f"player.queue.splice(1, 0, {gone}, {gone}); player.order = [0, 1, 2, 3]; player.orderAt = 0;"
+        " nextStream = null; laterStreams.clear(); void playAt(1)"
+    )
+    page.locator("#playerToggle").click()
+    page.wait_for_function("player.index === 3 && !player.switching")
+    page.wait_for_timeout(400)
+    assert page.evaluate("player.audio.paused") is True
+    page.locator("#playerToggle").click()
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+def test_headphones_pause_between_two_tracks_is_kept(page):
+    """Прежний доиграл сам, ссылка на новый ещё едет: звука нет, «пауза» терялась."""
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate(SLOW_LINK)
+    page.evaluate(
+        "player.pauseReason = 'смена трека'; player.audio.pause(); nextStream = null;"
+        " laterStreams.clear(); void playAt(1); mediaHandlers.pause(); true"
+    )
+    page.wait_for_function("!player.switching")
+    page.wait_for_timeout(400)
+    assert page.evaluate("[player.index, player.audio.paused]") == [1, True]
+    page.evaluate("mediaHandlers.play(); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+def test_only_the_missing_tracks_are_walked_on_a_top_up(page):
+    """1150 скачанных из 1151: проход по всем замораживал страницу перерисовками."""
+    draws = page.evaluate(
+        """async () => {
+            const real = [renderPlaylistOffline, downloadTrack, offline.paths];
+            let draws = 0;
+            renderPlaylistOffline = () => { draws += 1; };
+            downloadTrack = async (t) => { offline.paths.add(t.path); };
+            const entries = Array.from({ length: 1151 }, (_, i) => ({ path: `X/${i}.m4a`, title: String(i) }));
+            offline.paths = new Set(entries.slice(1).map(t => t.path));
+            await downloadEntries({ name: "Большая", entries }, true);
+            const all = entries.every(t => offline.paths.has(t.path));
+            [renderPlaylistOffline, downloadTrack, offline.paths] = real;
+            return [all, draws];
+        }"""
+    )
+    assert draws[0] is True and draws[1] <= 4
+
+
 def test_seeking_before_the_first_play_moves_the_start(page):
     """После перезапуска звука ещё нет: ползунок отскакивал назад."""
     page.evaluate(
@@ -8736,6 +8790,10 @@ def test_seeking_before_the_first_play_moves_the_start(page):
     )
     page.evaluate("previewSeek(8); commitSeek(8); true")
     assert page.evaluate("[player.resumeAt, playerElapsed.textContent]") == [8, "0:08"]
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    page.keyboard.press("ArrowLeft")
+    assert page.evaluate("player.resumeAt") == 3
+    page.evaluate("commitSeek(8)")
     page.evaluate("togglePlay(); true")
     page.wait_for_function("!player.audio.paused && player.audio.currentTime > 8")
     page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
@@ -8850,6 +8908,20 @@ def test_what_is_new_in_a_downloaded_playlist_downloads_itself(page):
     try:
         page.evaluate(top_up)  # не скачанную на телефон — не трогает
         assert page.evaluate(have) == [False, False]
+        # Скачанное ещё не прочитано: «пусто» — не повод решать, что ничего нет.
+        page.evaluate(
+            "async () => { localStorage.removeItem('offlineListed'); offline.known = false;"
+            " toppedUpAt = 0; await topUpPlaylists(); await listEarlierDownloads(); }"
+        )
+        assert page.evaluate("localStorage.getItem('offlineListed')") is None
+        page.evaluate("offline.known = true; true")
+        # Без связи ничего не вышло — десять минут не ждать.
+        page.evaluate(
+            "async () => { const real = window.fetch; window.fetch = () => Promise.reject(new TypeError());"
+            " toppedUpAt = 0; rememberOfflinePlaylist('Своя', true); await topUpPlaylists();"
+            " rememberOfflinePlaylist('Своя', false); window.fetch = real; }"
+        )
+        assert page.evaluate("toppedUpAt") == 0
         page.evaluate(
             "async (rows) => { player.playlist = {name: 'Своя', entries: rows};"
             " await downloadPlaylist(); }",
@@ -10499,3 +10571,17 @@ def test_heard_censored_asks_for_a_clean_version_or_shows_the_row(page, clean_sc
         f"document.activeElement.dataset.cleanPath === {QUIET_PATH!r}"
     )  # уже есть — показать, а не искать второй раз
     assert len(clean_screen["sent"]) == 1
+
+
+def test_raw_youtube_errors_are_said_in_plain_words(page):
+    say = page.evaluate
+    closed = "ERROR: [youtube:tab] PLx: YouTube said: The playlist does not exist."
+    assert say("humanError", closed) == "На YouTube это закрыто или удалено"
+    dead = "ERROR: Unable to download API page: [Errno -2] Имя или служба не известны"
+    assert say("humanError", dead) == "YouTube не ответил — попробуй позже"
+    deezer = "Deezer не ответил: <urlopen error [Errno 111] Connection refused>"
+    assert say("humanError", deezer) == "Deezer не ответил"
+    assert say("humanError", "[Errno 111] Connection refused").startswith("Сервис не ответил")
+    assert say("humanError", "Не удалось сохранить: 500") == "Не удалось сохранить: 500"
+    text = say("(e) => playlistImportText({state: 'error', read: 0, queued: 0, error: e})", closed)
+    assert text.endswith("не вышло: на YouTube это закрыто или удалено")

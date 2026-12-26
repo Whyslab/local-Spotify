@@ -88,6 +88,9 @@ def test_the_player_is_told_when_the_hour_is_full(monkeypatch, running):
     assert wait_for(lambda: not outside._pending)
     assert outside.player_status(KEY) == "ready"
     assert outside.player_status(other) == "later"
+    monkeypatch.setattr(outside, "_fetching", other)  # двадцатый — уже качается
+    assert outside.player_status(other) == "wanted"
+    monkeypatch.setattr(outside, "_fetching", "")
     outside._fetch_times[0] -= 3601
     assert outside.player_status(other) == "wanted"
 

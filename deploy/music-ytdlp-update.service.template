@@ -17,6 +17,9 @@ ProtectHome=read-only
 # probe reads for COOKIES_FROM_BROWSER.
 ReadWritePaths="%REPO%/.venv"
 ReadWritePaths="%REPO%/adder"
+# Очередь уведомлений sys-notify: экрана на сервере нет, и без этой строки
+# «обновление откатено» пропадало бы молча.
+ReadWritePaths=-%h/.local/state/sys-checks
 
 [Install]
 WantedBy=default.target

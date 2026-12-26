@@ -117,7 +117,9 @@ def update() -> int:
         return 0
     before = versions()
     try:
-        pip("--upgrade", *PACKAGES)
+        # [default] — чтобы версию yt-dlp-ejs выбрал сам yt-dlp: чужую он не берёт
+        # (2026.12.12 принимает только 0.9.0), а порознь она ушла бы вперёд.
+        pip("--upgrade", "yt-dlp[default]")
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         output = getattr(exc, "stderr", "") or ""
         logger.error("pip could not upgrade yt-dlp: %s", output.strip().splitlines()[-1:] or exc)

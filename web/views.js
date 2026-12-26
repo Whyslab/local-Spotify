@@ -830,7 +830,9 @@ async function playWeekly(tracks, from, note) {
     const start = order.find((i) => tracks[i].state === "ready");
     if (start === undefined) {
         requestOutside(order.slice(0, 3).map((i) => keys[i]));
-        note.textContent = "Подборка ещё скачивается — попробуйте через минуту";
+        note.textContent = tracks[order[0]].state === "later"
+            ? "На этот час скачиваний хватит — подборка докачается позже"
+            : "Подборка ещё скачивается — попробуйте через минуту";
         return;
     }
     playQueue(tracks, start, "manual", { kind: "weekly" });
