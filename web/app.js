@@ -354,6 +354,7 @@ const SERVER_STARTS = [
 
 function humanError(e) {
     const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
+    if (/\bErrno 28\b|No space left/i.test(text)) return "На сервере кончилось место";
     if (/confirm your age|age.restricted/i.test(text)) return "YouTube просит подтвердить возраст — это видео так не скачать";
     const passing = /HTTP Error (429|5\d\d)|try again later|rate.?limit|requested format/i.test(text);
     if (/^ERROR:/.test(text) && !passing && /private|unavailable|not available|does not exist|removed/i.test(text)) return "На YouTube это закрыто или удалено";

@@ -10718,6 +10718,13 @@ def test_raw_youtube_errors_are_said_in_plain_words(page):
     assert say("humanError", dead) == "YouTube не ответил — попробуй позже"
     busy = "ERROR: [youtube:tab] PLx: Unable to fetch: HTTP Error 503: Service Unavailable"
     assert say("humanError", busy) == "YouTube не ответил — попробуй позже"
+    assert (
+        say("humanError", "[Errno 28] No space left on device: '/x'")
+        == "На сервере кончилось место"
+    )
+    assert "место" in say(
+        "humanError", "ERROR: unable to write data: [Errno 28] No space left on device"
+    )
     adult = "ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate"
     assert "возраст" in say("humanError", adult)
     deezer = "Deezer не ответил: <urlopen error [Errno 111] Connection refused>"
