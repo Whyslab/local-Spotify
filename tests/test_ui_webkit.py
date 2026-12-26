@@ -20,6 +20,7 @@ playwright = pytest.importorskip("playwright.sync_api")
 OWN_RUNTIME = True
 
 from test_ui import (  # noqa: E402, F401
+    QUIET,
     TOKEN,
     XSS_TITLE,
     csp_safe_wait,
@@ -82,3 +83,22 @@ def test_an_aac_track_plays(page):
     open_library(page)
     row_action(page, "Quiet", "Играть")
     page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2", timeout=15000)
+
+
+def test_a_broken_track_is_skipped_by_itself(page, server):  # noqa: F811
+    """Сбой на паузе музыку не включает (abb4b75) — значит, битый трек на «паузу»
+    походить не должен: иначе плеер встал бы на нём вместо следующего."""
+    broken = server["root"] / "Broken.m4a"
+    broken.write_bytes(b"not audio at all " * 4096)
+    try:
+        page.evaluate(
+            "playQueue([{path: 'Broken.m4a', title: 'Битый', artist: 'A', duration: 30}, "
+            + QUIET
+            + "], 0); true"
+        )
+        page.wait_for_function(
+            "player.index === 1 && !player.audio.paused && player.audio.currentTime > 0.2",
+            timeout=20000,
+        )
+    finally:
+        broken.unlink()
