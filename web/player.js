@@ -133,15 +133,17 @@ function reportPlay(finished) {
      * как полное прослушивание. */
     if (!current || player.reported || !player.started) return;
     player.reported = true;
+    // Звук оборвался на паузе (обработчик error): место — в resumeAt, у элемента уже ноль.
+    const heard = (notLoadedYet() ? player.resumeAt : player.audio.currentTime) || 0;
     if (typeof journal === "function") {
         journal("player:heard", {
-            finished, at: +(player.audio.currentTime || 0).toFixed(1),
+            finished, at: +heard.toFixed(1),
             dur: Number.isFinite(player.audio.duration) ? +player.audio.duration.toFixed(1) : null,
             mode: player.playingMode || player.queueMode,
         }, current.path);
     }
 
-    const played = player.audio.currentTime || 0;
+    const played = heard;
     const body = {
         path: current.path,
         played_seconds: Number(played.toFixed(2)),
@@ -2987,6 +2989,7 @@ function togglePlay() {
          * вернулась после перезапуска (restoreQueue) — с того же места. */
         const startAt = player.resumeAt || 0;
         player.resumeAt = 0;
+        if (startAt > 0) player.started = false;  // то же прослушивание продолжается, а не кончилось
         playAt(player.index, 0, 1, startAt > 0 ? { startAt } : {});
         return;
     }
@@ -3186,9 +3189,9 @@ onAudio("error", async () => {
     if (!track || !error || error.code === MediaError.MEDIA_ERR_ABORTED) return;
     const generation = player.generation;
     const at = player.audio.currentTime;
-    /* Стояла пауза посреди трека — музыка сама включаться не должна: место запомнить, а
+    /* Стояла пауза — музыка сама включаться не должна: место запомнить, а
      * свежую ссылку возьмёт «играть» (togglePlay без src). */
-    if (at > 0 && audioPaused()) {
+    if (audioPaused()) {
         player.resumeAt = at;
         player.audio.removeAttribute("src");
         player.audio.load();
@@ -3209,7 +3212,9 @@ onAudio("error", async () => {
             const quiet = held();
             player.audio.src = url;
             player.audio.currentTime = at;
-            if (!quiet) await player.audio.play();
+            if (!quiet) await player.audio.play().catch((e) => {
+                if (e.name !== "AbortError") throw e;  // прервала «пауза» — ссылка годная
+            });
             return;
         } catch (e) {
             if (generation !== player.generation) return;

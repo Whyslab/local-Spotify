@@ -7955,6 +7955,10 @@ def test_decoder_failures_stop_after_three_skips_instead_of_running_the_queue(pa
         let jumps = 0;
         playAt = async (i) => { jumps += 1; player.index = i; return true; };
         Object.defineProperty(player.audio, 'error', {configurable: true, get: () => ({code: 4, message: ''})});
+        // Битый трек «играет», пока его не остановят: сбой загрузки паузу не ставит.
+        let still = false;
+        Object.defineProperty(player.audio, 'paused', {configurable: true, get: () => still});
+        player.audio.pause = () => { still = true; };
         for (let n = 0; n < 8; n += 1) {
             // Перед остановкой у элемента есть (битая) ссылка — как в жизни.
             if (n === 3) player.audio.setAttribute('src', '/api/stream-gone');
@@ -8147,8 +8151,12 @@ def test_a_track_chosen_by_hand_after_a_sound_failure_stop_may_skip_again(page, 
         player.switching = false;
         const realPlayAt = playAt;
         let jumps = 0;
-        playAt = async (i) => { jumps += 1; player.index = i; return true; };
+        playAt = async (i) => { jumps += 1; player.index = i; still = false; return true; };
         Object.defineProperty(player.audio, 'error', {configurable: true, get: () => ({code: 4, message: ''})});
+        // Битый трек «играет», пока его не остановят: сбой загрузки паузу не ставит.
+        let still = false;
+        Object.defineProperty(player.audio, 'paused', {configurable: true, get: () => still});
+        player.audio.pause = () => { still = true; };
         try {
             for (let n = 0; n < 4; n += 1) {
                 player.audio.dispatchEvent(new Event('error'));
@@ -8165,6 +8173,8 @@ def test_a_track_chosen_by_hand_after_a_sound_failure_stop_may_skip_again(page, 
         } finally {
             playAt = realPlayAt;
             delete player.audio.error;
+            delete player.audio.paused;
+            delete player.audio.pause;
         }
     }""",
         how,
@@ -8807,6 +8817,68 @@ def test_pause_pressed_during_a_recovery_is_kept(page, way, paused):
         page.evaluate("togglePlay(); true")
     page.wait_for_timeout(2500)
     assert page.evaluate("[player.index, player.audio.paused]") == [int(way == "skip"), paused]
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+def test_pause_while_the_fresh_link_is_still_loading_keeps_the_track(page):
+    """Ссылка пришла, звук ещё грузится, «пауза» — плеер уходил на следующий трек."""
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate(
+        "const el = player.audio, play = el.play; window.__name = '';"
+        " el.play = function () { delete el.play; const started = play.call(el);"
+        "   started.catch((e) => { window.__name = e.name; }); togglePlay(); return started; };"
+        " Object.defineProperty(el, 'error', {configurable: true,"
+        "   value: {code: MediaError.MEDIA_ERR_NETWORK, message: 'сеть'}});"
+        " el.dispatchEvent(new Event('error')); delete el.error; true"
+    )
+    page.wait_for_function("window.__name !== ''")
+    assert page.evaluate("window.__name") == "AbortError"
+    page.wait_for_timeout(700)
+    assert page.evaluate("[player.index, player.audio.paused]") == [0, True]
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+FAIL_SOUND = """(code) => { Object.defineProperty(player.audio, 'error', {configurable: true,
+    value: {code, message: 'сеть'}}); player.audio.dispatchEvent(new Event('error')); delete player.audio.error; }"""
+SEEN_PLAYS = """(() => { window.__plays = []; const real = window.fetch; window.fetch = (u, o) => {
+    if (String(u) === '/api/plays') window.__plays.push(JSON.parse(o.body)); return real(u, o); }; })()"""
+
+
+@pytest.mark.parametrize("then", ["play", "next"])
+def test_a_link_that_dies_on_pause_does_not_spoil_the_statistics(page, then):
+    """В журнал уходил «пропуск на 0 с», хотя трек слушали."""
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 2")
+    page.evaluate(SEEN_PLAYS)
+    page.evaluate("player.audio.pause(); true")
+    page.evaluate(FAIL_SOUND, 2)
+    page.wait_for_timeout(300)
+    if then == "play":  # то же прослушивание — новой записи нет
+        page.evaluate("togglePlay(); true")
+        page.wait_for_function("!player.audio.paused && player.audio.currentTime > 2.2")
+        assert page.evaluate("window.__plays") == []
+    page.evaluate("nextTrack(); true")
+    page.wait_for_function("window.__plays.length > 0")
+    plays = page.evaluate("window.__plays")
+    assert len(plays) == 1 and plays[0]["played_seconds"] > 1.9, plays
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+@pytest.mark.parametrize("code", [2, 4])
+def test_a_failure_on_pause_at_the_very_start_stays_quiet(page, code):
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate(SLOW_LINK)
+    page.evaluate("nextStream = null; laterStreams.clear(); void playAt(1); togglePlay(); true")
+    page.wait_for_function("!player.switching")
+    page.evaluate(FAIL_SOUND, code)
+    page.wait_for_timeout(1500)
+    assert page.evaluate("[player.index, player.audio.paused]") == [1, True]
+    page.evaluate("togglePlay(); true")  # «играть» работает
+    page.wait_for_function(
+        "!player.audio.paused && player.audio.currentTime > 0.1 && player.index === 1"
+    )
     page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
 
 
