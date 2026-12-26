@@ -78,7 +78,9 @@ def _from_search(item: dict) -> dict:
     }
     if status == "failed":
         over = item["attempts"] >= repair.MAX_ATTEMPTS
-        out["offer"] = "Поиск не удался." + ("" if over else " Попробую ещё раз сам через час.")
+        out["offer"] = "Поиск не удался." + (
+            " Попробую ещё раз сам через " + ("месяц." if over else "час.")
+        )
         return {**out, "state": "none", "retry": True}
     if status != "ready":
         out["offer"] = "Ищу и сравниваю…" if status == "working" else "В очереди на поиск."

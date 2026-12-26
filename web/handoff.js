@@ -151,7 +151,10 @@ async function handoffReport() {
             player.pauseReason = "продолжили на другом устройстве";
             /* Звучит хвост перехода, а уходящий уже доиграл — как кнопка «пауза». */
             if (player.audio.paused && typeof mixPauseOnNext === "function") mixPauseOnNext();
-            else player.audio.pause();
+            else {
+                if (player.switching) player.heldFor = player.generation;
+                player.audio.pause();
+            }
             setPlayerNote("Продолжили на " + (answer.to || "другом устройстве"));
         }
     } catch (e) { /* без сети — следующий отчёт (claimDue остаётся) */ } finally {

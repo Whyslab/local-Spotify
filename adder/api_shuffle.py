@@ -714,11 +714,13 @@ class OutsideKeysRequest(BaseModel):
 
 @router.get("/api/outside/status")
 def outside_status(keys: str = "", authenticated: bool = Depends(verify_token)):
-    """Состояние треков со стороны: wanted, pending, ready, failed, unknown."""
+    """Состояние треков со стороны: wanted, pending, later, ready, failed, unknown."""
     wanted = [key for key in keys.split(",") if key][:50]
     return {
         "status": {
-            key: outside.status(key) for key in wanted if outside.track_key(outside.PREFIX + key)
+            key: outside.player_status(key)
+            for key in wanted
+            if outside.track_key(outside.PREFIX + key)
         }
     }
 

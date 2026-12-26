@@ -815,6 +815,19 @@ def _hour_has_room(times: deque[float] | None = None, limit: int | None = None) 
     return len(times) < limit
 
 
+def hour_is_full() -> bool:
+    """Предел часа выбран: просьба плеера сейчас ничего не скачает."""
+    now = time.monotonic()  # очередь меняет только поток скачивания — здесь копия
+    return sum(now - began <= 3600 for began in list(_fetch_times)) >= FETCHES_PER_HOUR
+
+
+def player_status(key: str) -> str:
+    """Для плеера: ``later`` — ждёт, но место в этом часе кончилось."""
+    state = status(key)
+    waits = state in ("wanted", "pending") and key not in _asked_by_hand
+    return "later" if waits and hour_is_full() else state
+
+
 def _wait_for_users_downloads() -> None:
     """Своё — первым. Пока очередь добавления занята (``PROCESSING_URLS`` —
     и ждущие, и идущие задачи), трек со стороны ждёт: он не должен отнимать

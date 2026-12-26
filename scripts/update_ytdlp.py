@@ -28,8 +28,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-# The pins in requirements.txt hold during the upgrade too: a bare
-# "pip install --upgrade" would step past "<2027" the day 2027.1 appears.
+# The lower bounds and the other packages' pins in requirements.txt hold during
+# the upgrade too; yt-dlp itself has no upper bound there.
 CONSTRAINTS = REPO / "adder" / "requirements.txt"
 NETWORK_WAIT_SECONDS = 600
 
@@ -99,13 +99,15 @@ def probe() -> tuple[bool, str]:
     return False, ingest.ytdlp_error(result.stderr)
 
 
-def notify(summary: str, body: str, urgent: bool = False) -> None:
-    """Tell the person at the desktop, when the service knows how to."""
+def notify(summary: str, body: str) -> None:
+    """Tell the person at the desktop, when the service knows how to. Through the
+    night queue and not notify.send: that one shows from a daemon thread, and this
+    script is over before the thread runs (16 notes of 20 were lost)."""
     try:
         from adder import notify as notifications
     except ImportError:
         return
-    notifications.send(summary, body, urgent=urgent)
+    notifications.night(summary, body)
 
 
 def update() -> int:
@@ -154,7 +156,6 @@ def update() -> int:
         notify(
             "yt-dlp: YouTube недоступен",
             f"Ни новая, ни прежняя версия yt-dlp не читают YouTube: {old_reason[:150]}",
-            urgent=True,
         )
     # Handled and reported above, once. Returning 1 here also fired the
     # unit's generic failure notice: two messages for one event.

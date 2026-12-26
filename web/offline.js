@@ -89,6 +89,7 @@ window.addEventListener("offline", renderNetworkState);
 /* Сколько ждать начала ответа: спящий туннель молчит, и без предела «уже идёт»
  * не снималось бы до перезагрузки страницы. */
 const ANSWER_MS = 30000;
+const TRACK_MS = 5 * 60 * 1000;  // весь файл: связь, замолчавшая посреди, держала бы очередь вечно
 
 /* Один трек. Сначала звук, потом запись о нём: запись — признак того, что
  * трек скачан целиком. Удаление — в обратном порядке. */
@@ -98,9 +99,19 @@ async function downloadTrack(track, force = false) {
     const epoch = offline.epoch;
     const stream = await streamUrlFor(track.path, true);
     // fresh=1 и здесь: при перекачке sw.js иначе отдал бы прежнюю копию.
-    const response = await fetchWithin(stream.url + "&fresh=1", { cache: "no-store" }, ANSWER_MS);
-    if (!response.ok) throw new Error(`не скачался (${response.status})`);
-    const blob = await response.blob();
+    const control = new AbortController();
+    let timer = setTimeout(() => control.abort(), ANSWER_MS);
+    let response;
+    let blob;
+    try {
+        response = await fetch(stream.url + "&fresh=1", { cache: "no-store", signal: control.signal });
+        if (!response.ok) throw new Error(`не скачался (${response.status})`);
+        clearTimeout(timer);
+        timer = setTimeout(() => control.abort(), TRACK_MS);
+        blob = await response.blob();
+    } finally {
+        clearTimeout(timer);
+    }
     const expected = Number(response.headers.get("Content-Length"));
     if (expected && blob.size !== expected) throw new Error("скачался не целиком");
     // Пока качалось, скачанное могли удалить целиком — тогда не возвращать.
@@ -155,7 +166,7 @@ async function saveExtras(path) {
     const urls = COVER_SIZES.map(size => coverKey(path, size)).concat([lyricsKey(path)]);
     for (const url of urls) {
         try {
-            const r = await fetch(url, { headers: headers(), cache: "no-store" });
+            const r = await fetchWithin(url, { headers: headers(), cache: "no-store" }, ANSWER_MS);
             if (r.ok) await extras.put(url, r);
         } catch (e) { /* без неё */ }
     }
@@ -265,13 +276,13 @@ async function fetchLibraryRows() {
     }
 }
 
-/* Пути, которые сервер сам назвал заменёнными на месте («Починка», замена
+/* Пути, которые сервер сам назвал заменёнными на месте («Без цензуры», замена
  * по ссылке на тот же путь): их копия перекачивается без MAX_REFRESHES —
  * предел защищает от перекачки всего после восстановления из бэкапа, а не от
  * замены, о которой сервер знает. Пусто — не вышло спросить. */
 async function fetchReplacedPaths() {
     try {
-        const r = await fetch("/api/library/replaced", { headers: headers(), cache: "no-store" });
+        const r = await fetchWithin("/api/library/replaced", { headers: headers(), cache: "no-store" }, ANSWER_MS);
         if (!r.ok) return new Set();
         const data = await r.json();
         return new Set((data.replaced || []).map(item => item.path));
@@ -405,18 +416,32 @@ async function downloadPlaylist() {
     const pl = player.playlist;
     if (!offline.supported || !pl || offline.running) return;
     await askToKeepStorage();
-    const tracks = uniqueTracks(pl.entries).filter(t => !isOutside(t));
+    if (!offline.paths.size) await listEarlierDownloads();
+    await downloadEntries(pl, false);
+}
+
+/* topUp — новое само (topUpPlaylists): уступает музыке и молчит о сбоях,
+ * попробует в другой раз. */
+async function downloadEntries(pl, topUp) {
+    if (offline.running) return;
+    const held = topUp ? readMap(HELD_KEY) : {};
+    const tracks = uniqueTracks(pl.entries).filter(t => !isOutside(t) && !held["track:" + t.path]);
     /* waiting, spent, fetched — для «ещё ~N мин». Время — только удачно
      * скачанных: сбой приходит быстро и занизил бы среднее. */
     const waiting = new Set(tracks.filter(t => !isDownloaded(t.path)).map(t => t.path));
     const job = { name: pl.name, done: 0, total: tracks.length, failed: 0, stop: false, waiting, spent: 0, fetched: 0 };
     offline.running = job;
-    rememberOfflinePlaylist(pl.name, true);
+    if (!topUp) {
+        rememberOfflinePlaylist(pl.name, true);
+        hold(["playlist:" + pl.name, ...tracks.map(t => "track:" + t.path)], false);
+    }
     renderPlaylistOffline();
     try {
         for (const track of tracks) {
             if (job.stop) break;
             if (!isDownloaded(track.path)) {
+                if (topUp) await yieldToPlayer(job);
+                if (job.stop) break;
                 const began = Date.now();
                 try {
                     await downloadTrack(track);
@@ -427,6 +452,7 @@ async function downloadPlaylist() {
                 } catch (e) {
                     if (isQuotaError(e)) {
                         setOfflineNote("На устройстве кончилось место — скачано не всё.");
+                        hold(["playlist:" + pl.name], true);
                         break;
                     }
                     job.failed += 1;
@@ -441,12 +467,47 @@ async function downloadPlaylist() {
         offline.running = null;
         refreshOfflineMarks();
     }
+    if (topUp) return;
     if (job.failed) setOfflineNote(`Не скачалось: ${job.failed}. Нажми ещё раз — докачает.`);
     else if (!job.stop) setOfflineNote("");
 }
 
+/* Новое в скачанных подборках — на телефон само: ♥ ставит трек в начало
+ * «Любимого», и без сети не играл именно он (25.12: 1125 из 1149). Нажали
+ * «Стоп» или кончилось место — подборка ждёт кнопки; убранный с телефона
+ * руками трек тоже сам не возвращается. */
+const HELD_KEY = "offlineHeld";
+const TOP_UP_EVERY_MS = 10 * 60 * 1000;
+let toppedUpAt = 0;
+
+function hold(keys, on) {
+    const held = readMap(HELD_KEY);
+    for (const key of keys) {
+        if (on) held[key] = 1;
+        else delete held[key];
+    }
+    writeMap(HELD_KEY, held);
+}
+
+async function topUpPlaylists() {
+    if (!offline.supported || !token() || reconciling || offline.running) return;
+    if (Date.now() - toppedUpAt < TOP_UP_EVERY_MS) return;
+    toppedUpAt = Date.now();
+    await listEarlierDownloads();
+    for (const pl of await otherOfflinePlaylists()) {
+        const held = readMap(HELD_KEY);
+        // Пока качалась прежняя, эту могли убрать с телефона.
+        if (held["playlist:" + pl.name] || !offlinePlaylists().includes(pl.name)) continue;
+        const fresh = pl.entries.some(t => !isOutside(t) && !isDownloaded(t.path) && !held["track:" + t.path]);
+        if (fresh) await downloadEntries(pl, true);
+    }
+}
+
 function stopDownloading() {
-    if (offline.running) offline.running.stop = true;
+    if (offline.running) {
+        offline.running.stop = true;
+        if (!offline.running.library) hold(["playlist:" + offline.running.name], true);
+    }
     renderPlaylistOffline();
 }
 
@@ -454,6 +515,7 @@ async function removePlaylistDownloads() {
     const pl = player.playlist;
     if (!pl) return;
     if (offline.running && offline.running.name === pl.name) stopDownloading();
+    await listEarlierDownloads();
     rememberOfflinePlaylist(pl.name, false);
     /* Трек бывает в двух скачанных подборках: из второй он пропадать не должен. */
     const others = await otherOfflinePlaylists();
@@ -488,9 +550,35 @@ function moveOfflinePlaylist(from, to) {
     if (!offlinePlaylists().includes(from)) return;
     rememberOfflinePlaylist(from, false);
     rememberOfflinePlaylist(to, true);
+    if (readMap(HELD_KEY)["playlist:" + from]) {
+        hold(["playlist:" + from], false);
+        hold(["playlist:" + to], true);
+    }
 }
 
-/* Остальные скачанные подборки: [{name, paths}] (без сети состав отдаёт sw.js). */
+/* До 25.12 скачанные подборки не записывались: «убрать» у другой стёрло бы их
+ * общие треки. Один раз занести те, что лежат на телефоне почти целиком. */
+const LISTED_KEY = "offlineListed";
+
+async function listEarlierDownloads() {
+    if (readNumber(LISTED_KEY)) return;
+    try {
+        if (!offline.paths.size) { localStorage.setItem(LISTED_KEY, "1"); return; }  // до 25.12 не качали
+        const r = await fetchWithin("/api/playlists", { headers: headers() }, ANSWER_MS);
+        if (!r.ok) return;
+        for (const { name } of await r.json()) {
+            if (offlinePlaylists().includes(name)) continue;
+            const t = await fetchWithin("/api/playlists/" + encodeURIComponent(name) + "/tracks", { headers: headers() }, ANSWER_MS);
+            if (!t.ok) return;
+            const own = ((await t.json()).entries || []).filter(e => !isOutside(e));
+            const have = own.filter(e => isDownloaded(e.path)).length;
+            if (own.length && have >= own.length * 0.9) rememberOfflinePlaylist(name, true);
+        }
+        localStorage.setItem(LISTED_KEY, "1");
+    } catch (e) { /* не узнать — в другой раз */ }
+}
+
+/* Остальные скачанные подборки: [{name, entries, paths}] (без сети состав отдаёт sw.js). */
 async function otherOfflinePlaylists() {
     const others = [];
     for (const name of offlinePlaylists()) {
@@ -499,7 +587,8 @@ async function otherOfflinePlaylists() {
                 { headers: headers() }, ANSWER_MS);
             if (r.status === 404) { rememberOfflinePlaylist(name, false); continue; }
             if (!r.ok) continue;
-            others.push({ name, paths: new Set(((await r.json()).entries || []).map(e => e.path)) });
+            const entries = (await r.json()).entries || [];
+            others.push({ name, entries, paths: new Set(entries.map(e => e.path)) });
         } catch (e) { /* состав не узнать */ }
     }
     return others;
@@ -520,7 +609,9 @@ async function removeAllDownloads() {
 
 async function toggleTrackDownload(track) {
     try {
-        if (isDownloaded(track.path)) await removeDownloaded(track.path);
+        const had = isDownloaded(track.path);
+        hold(["track:" + track.path], had);
+        if (had) await removeDownloaded(track.path);
         else { await askToKeepStorage(); await downloadTrack(track); }
     } catch (e) {
         setOfflineNote(isQuotaError(e) ? "На устройстве кончилось место." : `«${track.title}»: ${humanError(e)}`);
@@ -907,12 +998,13 @@ async function flushPendingPlays() {
     if (moved) syncDeck();
 }
 
-window.addEventListener("online", () => { flushPendingPlays(); reconcileDownloads(); });
+window.addEventListener("online", () => { flushPendingPlays(); reconcileDownloads().then(topUpPlaylists); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) topUpPlaylists(); });
 
 (function initOffline() {
     if (offline.supported) {
         navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => { offline.supported = false; });
-        loadOfflineIndex().then(() => setTimeout(reconcileDownloads, 15000));
+        loadOfflineIndex().then(() => setTimeout(() => reconcileDownloads().then(topUpPlaylists), 15000));
     }
     flushPendingPlays();
 })();

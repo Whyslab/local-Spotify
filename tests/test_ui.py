@@ -6280,6 +6280,8 @@ def test_add_to_playlist_puts_the_track_first(page, server):
 def test_the_heart_puts_the_playing_track_into_monday_and_takes_it_out(page, server):
     """♥ — это подборка Monday: решение пользователя 20.10.2026."""
     monday = server["root"] / "Monday.m3u"
+    # Список подборок, запрошенный до записи файла, спрятал бы ♥ своим «Monday нет».
+    page.wait_for_function("playlistsLoaded !== null")
     monday.write_text(QUIET_PATH + "\n", encoding="utf-8")
     note = "playerNote.textContent"
     try:
@@ -8509,6 +8511,7 @@ def test_hotkeys_work_on_a_laptop_in_any_keyboard_layout(page):
         commitSeek = (t) => window.__calls.push("seek:" + Math.round(t));
         player.queue = [{ path: "A/Singles/a.m4a", artist: "A", title: "a" }];
         player.index = 0;
+        notLoadedYet = () => false;  // звук понарошку, без src
         Object.defineProperty(player.audio, "duration", { value: 200, configurable: true });
         Object.defineProperty(player.audio, "currentTime", { value: 50, configurable: true, writable: true });
         document.activeElement && document.activeElement.blur();
@@ -8675,6 +8678,69 @@ def test_next_onto_a_track_still_downloading_goes_to_the_nearest_ready_one(page)
         page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
 
 
+@pytest.mark.parametrize(
+    ("state", "said", "again"),
+    [("failed", "не нашёлся на YouTube", False), ("later", "скачается позже", True)],
+)
+def test_a_track_that_is_not_downloading_is_not_called_downloading(page, state, said, again):
+    page.route("**/api/outside/prefetch", lambda route: route.fulfill(json={"status": {}}))
+    page.route(
+        "**/api/outside/status*",
+        lambda route: route.fulfill(json={"status": {OUTSIDE_KEYS[0]: state}}),
+    )
+    try:
+        page.evaluate(f"playQueue({_outside_queue()}, 0, 'manual', {{kind: 'weekly'}}); true")
+        page.get_by_text(f"«Чужая 0» {said}").wait_for()
+        assert page.get_by_role("button", name="Повторить").count() == int(again)
+    finally:
+        page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+SLOW_LINK = """(() => { const real = window.fetch; window.fetch = (u, o) =>
+    String(u).includes('/api/stream-url')
+        ? new Promise(r => setTimeout(r, 800)).then(() => real(u, o)) : real(u, o); })()"""
+
+
+def test_pause_pressed_while_the_next_track_loads_is_kept(page):
+    """Ревью 25.12: ссылку ждали до 7 с, «пауза» в это время терялась — музыка
+    включалась сама."""
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate(SLOW_LINK)
+    page.evaluate("nextStream = null; laterStreams.clear(); void playAt(1)")
+    assert page.evaluate("player.switching") is True
+    page.locator("#playerToggle").click()
+    page.wait_for_function("!player.switching")
+    page.wait_for_timeout(500)
+    assert page.evaluate("[player.index, player.audio.paused]") == [1, True]
+    page.locator("#playerToggle").click()
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    assert page.evaluate("player.fadeLevel") == 1
+
+    # «Пауза» и сразу «играть» — играет.
+    page.evaluate("nextStream = null; laterStreams.clear(); void playAt(0)")
+    page.locator("#playerToggle").click()
+    page.locator("#playerToggle").click()
+    page.wait_for_function(
+        "!player.switching && !player.audio.paused && player.audio.currentTime > 0.2"
+    )
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+def test_seeking_before_the_first_play_moves_the_start(page):
+    """После перезапуска звука ещё нет: ползунок отскакивал назад."""
+    page.evaluate(
+        "player.audio.removeAttribute('src'); player.audio.load();"
+        f" player.queue = [{{...{LOUD}, duration: 12}}]; player.index = 0;"
+        " buildOrder(0); player.resumeAt = 3; renderPlayer(); true"
+    )
+    page.evaluate("previewSeek(8); commitSeek(8); true")
+    assert page.evaluate("[player.resumeAt, playerElapsed.textContent]") == [8, "0:08"]
+    page.evaluate("togglePlay(); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 8")
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
 def test_a_failed_start_keeps_the_place_in_the_track(page):
     """Ярлык открыт, туннель ещё спит: «играть» не вышло — «Повторить» начинало с нуля."""
     page.route("**/api/stream-url*", lambda route: route.fulfill(status=503, body=""))
@@ -8747,6 +8813,67 @@ def test_removing_one_downloaded_playlist_leaves_what_another_needs(page):
         page.evaluate("player.playlist = null; removeAllDownloads()")
         for name in entries:
             playlists.playlist_path(name).unlink()
+
+
+def test_a_playlist_downloaded_before_the_list_was_kept_is_not_robbed(page):
+    """Скачанное до 25.12 нигде не записано: «убрать» у другой подборки стирало
+    общие треки и у неё, без слова."""
+    tracks = [{"path": LOUD_PATH, "title": "Loud"}, {"path": QUIET_PATH, "title": "Quiet"}]
+    playlists.create("Ранняя", [t["path"] for t in tracks])
+    playlists.create("Новая", [LOUD_PATH])
+    _controlled(page)
+    try:
+        page.evaluate(
+            "async (rows) => { player.playlist = {name: 'Ранняя', entries: rows};"
+            " await downloadPlaylist(); localStorage.removeItem('offlinePlaylists');"
+            " localStorage.removeItem('offlineListed');"
+            " player.playlist = {name: 'Новая', entries: rows.slice(0, 1)};"
+            " await removePlaylistDownloads(); }",
+            tracks,
+        )
+        assert page.evaluate(f"isDownloaded('{LOUD_PATH}')") is True
+        kept = page.evaluate("offlinePlaylists()")
+        assert "Ранняя" in kept and "Новая" not in kept
+    finally:
+        page.evaluate("player.playlist = null; removeAllDownloads()")
+        for name in ("Ранняя", "Новая"):
+            playlists.playlist_path(name).unlink()
+
+
+def test_what_is_new_in_a_downloaded_playlist_downloads_itself(page):
+    """25.12: ♥ ставит трек в начало «Любимого», и без сети не играл именно он."""
+    playlists.create("Своя", [LOUD_PATH])
+    _controlled(page)
+    top_up = "async () => { toppedUpAt = 0; await topUpPlaylists(); }"
+    have = f"[isDownloaded('{LOUD_PATH}'), isDownloaded('{QUIET_PATH}')]"
+    quiet = f"{{path: '{QUIET_PATH}', title: 'Quiet'}}"
+    try:
+        page.evaluate(top_up)  # не скачанную на телефон — не трогает
+        assert page.evaluate(have) == [False, False]
+        page.evaluate(
+            "async (rows) => { player.playlist = {name: 'Своя', entries: rows};"
+            " await downloadPlaylist(); }",
+            [{"path": LOUD_PATH, "title": "Loud"}],
+        )
+        playlists.playlist_path("Своя").write_text(f"{QUIET_PATH}\n{LOUD_PATH}\n", encoding="utf-8")
+        page.evaluate(top_up)
+        assert page.evaluate(have) == [True, True]
+        # Убранный руками трек и остановленная подборка сами не возвращаются.
+        page.evaluate(f"toggleTrackDownload({quiet})")
+        page.evaluate(top_up)
+        assert page.evaluate(have) == [True, False]
+        page.evaluate(
+            f"async () => {{ await toggleTrackDownload({quiet});"
+            f" await removeDownloaded('{QUIET_PATH}'); hold(['playlist:Своя'], true); }}"
+        )
+        page.evaluate(top_up)
+        assert page.evaluate(have) == [True, False]
+        page.evaluate("hold(['playlist:Своя'], false); removeAllDownloads()")
+        page.evaluate(top_up)
+        assert page.evaluate(have) == [False, False]
+    finally:
+        page.evaluate("player.playlist = null; removeAllDownloads()")
+        playlists.playlist_path("Своя").unlink()
 
 
 def test_the_reason_of_a_failed_download_is_on_the_screen(page):
@@ -10025,7 +10152,7 @@ def clean_screen(page):
     page.route("**/api/clean", lambda route: route.fulfill(json=state["answer"]))
     page.route("**/api/clean/*", decide)
     page.route("**/api/clean/listen*", listen)
-    page.evaluate("clean = null; cleanDrawn = ''; true")
+    page.evaluate("clean = null; cleanDrawn = ''; cleanFixing = false; true")
     yield state
     for url in ("**/api/clean", "**/api/clean/*", "**/api/clean/listen*"):
         page.unroute(url)
@@ -10083,6 +10210,80 @@ def test_everything_censored_is_on_one_screen_in_order(page, clean_screen):
         ".filter(b => { const r = b.getBoundingClientRect(); return r.height && r.height < 44; }).length"
     )
     assert small == 0
+
+
+def _hold_first_answer(page, state):
+    """Первый ответ /api/clean снят до решения, а приходит после него."""
+    page.evaluate(
+        """(old) => { const real = window.fetch; let first = true; window.__free = null;
+            window.__realFetch = real;
+            window.fetch = (u, o) => {
+                if (u !== '/api/clean' || !first) return real(u, o);
+                first = false;
+                return new Promise(r => { window.__free = () => r(new Response(JSON.stringify(old))); });
+            }; }""",
+        json.loads(json.dumps(state["answer"])),
+    )
+
+
+def test_a_decision_during_a_slow_answer_is_not_lost(page, clean_screen):
+    """Ревью 25.12: второй loadClean отдавал запрос, начатый до решения."""
+    items = [_clean_item(QUIET_PATH, "Quiet"), _clean_item(LOUD_PATH, "Loud")]
+    _open_clean(page, clean_screen, items)
+    _hold_first_answer(page, clean_screen)
+    try:
+        page.evaluate("void loadClean()")
+        page.locator(".clean-row").first.get_by_role("button", name="Оставить как есть").click()
+        page.get_by_text("остаётся как есть").wait_for()
+        page.evaluate("window.__free()")
+        page.wait_for_function("!cleanLoading")
+        assert page.evaluate("cleanItems().map(i => i.title)") == ["Loud"]
+        assert _names(page) == ["Loud"]
+    finally:
+        page.evaluate("window.fetch = window.__realFetch; true")
+
+
+def test_fix_all_during_a_slow_answer_shows_the_work_and_its_end(page, clean_screen):
+    _open_clean(page, clean_screen, [_clean_item(QUIET_PATH, "Quiet")])
+    _hold_first_answer(page, clean_screen)
+    try:
+        page.evaluate("void loadClean(); void fixAllClean()")
+        page.wait_for_function("cleanRunning()")
+        page.evaluate("window.__free()")
+        page.wait_for_function("!cleanLoading")
+        assert page.evaluate("cleanRunning()") is True
+        page.locator("#cleanBody").get_by_text("Исправляю: 0 из 1").wait_for()
+        clean_screen["answer"] = _clean([])
+        clean_screen["answer"]["all"] = {"running": False, "done": 1, "total": 1, "failed": []}
+        page.get_by_text("исправлено 1").wait_for()
+    finally:
+        page.evaluate("window.fetch = window.__realFetch; true")
+
+
+def test_a_silent_tunnel_ends_in_a_retry_button(page, clean_screen):
+    page.evaluate(
+        "window.__realWithin = fetchWithin; window.__asked = [];"
+        " fetchWithin = (u, o, ms) => { window.__asked.push([u, ms]);"
+        "   return window.__realWithin('/api/clean', o, 50); };"
+        " window.__realFetch = window.fetch;"
+        " window.fetch = (u, o) => u === '/api/clean' ? new Promise((_, no) =>"
+        "   o.signal.addEventListener('abort', () => no(o.signal.reason))) : window.__realFetch(u, o); true"
+    )
+    try:
+        page.evaluate("openClean()")
+        page.locator("#cleanBody").get_by_role("button", name="Повторить").wait_for()
+        assert page.evaluate("window.__asked.some(([u, ms]) => u === '/api/clean' && ms <= 30000)")
+    finally:
+        page.evaluate("fetchWithin = window.__realWithin; window.fetch = window.__realFetch; true")
+
+
+def test_a_refusal_that_moves_the_row_still_says_why(page, clean_screen):
+    _open_clean(page, clean_screen, [_clean_item(QUIET_PATH, "Quiet")])
+    clean_screen["refuse"] = "Скачанная версия потерялась — ищу её заново"
+    clean_screen["answer"] = _clean([_clean_item(QUIET_PATH, "Quiet", "search")])
+    page.locator(".clean-row").get_by_role("button", name="Исправить").click()
+    page.locator("#cleanBody h2", has_text="Ищу").wait_for()
+    page.get_by_text("«Quiet»: Скачанная версия потерялась").wait_for()
 
 
 def test_a_decision_takes_the_row_away_and_can_be_taken_back(page, clean_screen):

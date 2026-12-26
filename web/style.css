@@ -2514,7 +2514,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .o-section-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 16px 10px; }
 .o-section-head h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.012em; }
 .o-section-note { margin: -4px 16px 12px; color: var(--text-2); font-size: 15px; }
-.o-section-actions { padding: 0 16px; }
 .o-link { color: var(--accent); font-size: 17px; }
 .o-link.is-danger { color: #ff453a; }
 .o-muted { color: var(--text-2); font-size: 15px; }
@@ -2754,6 +2753,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     .side-label { margin: 16px 10px 4px; font-size: 13px; font-weight: 600; color: var(--text-3); }
     .side-label-row { display: flex; align-items: center; justify-content: space-between; padding-right: 4px; }
     .side-label-row .side-label { margin-bottom: 4px; }
+    .side-label-row .rail-add { margin-top: 12px; }
     .rail-list { flex: 0 1 auto; overflow-y: auto; min-height: 0; }
     .rail-item { gap: 10px; padding: 5px 10px; }
     .rail-item .rail-art { width: 26px; height: 26px; border-radius: 4px; font-size: 11px; }

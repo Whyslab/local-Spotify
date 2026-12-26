@@ -39,9 +39,9 @@ RestrictNamespaces=true
 
 # The installer replaces %LIBRARY% with the configured library path.
 # Scoped to adder/ (adder.db and tmp/) and trash/ (deleted tracks) rather than
-# the whole repo, so the service can't write to its own source, the web/
-# frontend it serves, deploy/ scripts, or .git even if it were ever tricked
-# into an arbitrary file write. This only holds because ProtectHome=read-only
+# the whole repo, so the service can't write to the web/ frontend it serves,
+# scripts/, deploy/ or .git even if it were ever tricked into an arbitrary
+# file write (its own adder/*.py lie next to the database and stay writable). This only holds because ProtectHome=read-only
 # is set above; ProtectSystem=strict alone leaves /home writable.
 ReadWritePaths="%REPO%/adder"
 ReadWritePaths="%REPO%/trash"

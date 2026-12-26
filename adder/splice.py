@@ -98,7 +98,9 @@ class Speed:
 
     @property
     def changed(self) -> bool:
-        return abs(self.slope - 1) > 0.0005 or abs(self.pitch - 1) > 0.003
+        # У одинаковых записей замер расходится до 0,00002 (55 пар, 25.12), а
+        # 0,0004 к двухсотой секунде уводят слово на 80 мс — дальше LOCAL.
+        return abs(self.slope - 1) > 0.0001 or abs(self.pitch - 1) > 0.003
 
 
 def decode(path: Path, rate: int, channels: int = 1, at: float = 0.0, seconds: float = 0.0):
@@ -452,7 +454,8 @@ def insert(
         ["nice", "-n", "10", "ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE),
          "-ac", "2", "-i", "-", "-c:a", "libopus", "-b:a", BITRATE, "-f", "mp4",
          "-movflags", "+faststart", str(target)],
-        input=y.data, capture_output=True, timeout=600, env=_env(),
+        # Байтами: Python 3.12 у двумерного массива посылает лишь первую восьмую.
+        input=y.data.cast("B"), capture_output=True, timeout=600, env=_env(),
     )  # fmt: skip
     if encoded.returncode != 0 or not target.is_file():
         raise Failed("Файл со вставкой не записался")

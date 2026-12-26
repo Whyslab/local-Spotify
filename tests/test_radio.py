@@ -77,6 +77,21 @@ def test_no_more_than_the_hourly_limit_is_fetched(monkeypatch, running):
     assert sorted(outside.status(k) for k in keys) == ["ready"] * 3 + ["wanted"] * 2
 
 
+def test_the_player_is_told_when_the_hour_is_full(monkeypatch, running):
+    """«Ещё скачивается» про отложенный на час — неправда."""
+    monkeypatch.setattr(outside, "fetch", fake_fetch([]))
+    monkeypatch.setattr(outside, "FETCHES_PER_HOUR", 1)
+    other = "f" * 16
+    remember(KEY, other)
+    assert outside.player_status(KEY) == "wanted"
+    outside.request([KEY])
+    assert wait_for(lambda: not outside._pending)
+    assert outside.player_status(KEY) == "ready"
+    assert outside.player_status(other) == "later"
+    outside._fetch_times[0] -= 3601
+    assert outside.player_status(other) == "wanted"
+
+
 def test_the_hour_frees_up_as_old_fetches_age(monkeypatch, running):
     fetched: list[str] = []
     monkeypatch.setattr(outside, "fetch", fake_fetch(fetched))

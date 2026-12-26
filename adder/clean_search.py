@@ -100,9 +100,9 @@ def _search(prefix: str, query: str, count: int) -> list[dict] | None:
         return None
 
 
-def versions(artist: str, title: str, seconds: float, have: set[str]) -> list[Version] | None:
+def versions(artist: str, title: str, seconds: float, have: set[str]) -> tuple[list[Version], bool]:
     """Чем ещё может быть чистая запись: сперва SoundCloud (не тратит предел
-    YouTube), внутри — ближние по длине. None — не ответил ни один поиск."""
+    YouTube), внутри — ближние по длине. Второе — какой-то из поисков не ответил."""
     first = artist.split("•")[0].split(",")[0].strip()
     name = _core(title)
     everyone = artist.replace("•", " ").replace(",", " ")
@@ -115,12 +115,12 @@ def versions(artist: str, title: str, seconds: float, have: set[str]) -> list[Ve
         asked.insert(1, ("soundcloud", "scsearch", f"{everyone} {name}", 10))
     slack = max(NEAR_SECONDS, seconds * NEAR_SHARE)
     found: dict[str, Version] = {}
-    answered = False
+    silent = False
     for kind, prefix, query, count in asked:
         entries = _search(prefix, query, count)
         if entries is None:
+            silent = True
             continue
-        answered = True
         for entry in entries:
             key, label = str(entry.get("id") or ""), str(entry.get("title") or "")
             length = entry.get("duration")
@@ -140,12 +140,9 @@ def versions(artist: str, title: str, seconds: float, have: set[str]) -> list[Ve
             else:
                 url = f"https://www.youtube.com/watch?v={key}"
             found[key] = Version(key, label, float(length), kind, url)
-    if not answered:
-        return None
     ordered = sorted(found.values(), key=lambda v: abs((v.duration or 0) - seconds))
-    return [v for v in ordered if v.kind == "soundcloud"][:SOUNDCLOUD_MAX] + [
-        v for v in ordered if v.kind == "upload"
-    ][:YOUTUBE_MAX]
+    sound = [v for v in ordered if v.kind == "soundcloud"][:SOUNDCLOUD_MAX]
+    return sound + [v for v in ordered if v.kind == "upload"][:YOUTUBE_MAX], silent
 
 
 def splice(file: Path, clean: Path, out: Path, words: list, lines: list) -> dict:

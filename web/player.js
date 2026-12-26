@@ -547,6 +547,8 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         return false;
     }
     if (generation !== player.generation) return false;
+    /* Пока ждали ссылку, нажали «пауза» — трек готов, но не звучит. */
+    if (player.heldFor === generation) options = { ...options, paused: true };
     // Only now: an older, slower call must not leave its gain on this track.
     player.trackGain = gain;
     player.boost = boostAt(track.path, options.startAt || 0);
@@ -693,25 +695,29 @@ async function skipToReady(track, generation, skipped, direction, options) {
         ahead.push(at);
     }
     const entry = at => player.queue[player.order[at]];
-    const keys = ahead.map(entry).filter(isOutside).slice(0, 50).map(outsideKey);
+    const own = outsideKey(track);
+    // Сервер отвечает не больше чем о пятидесяти за раз.
+    const keys = [own, ...ahead.map(entry).filter(isOutside).slice(0, 49).map(outsideKey)];
     let states = {};
     try {
-        const r = keys.length
-            ? await fetchWithin("/api/outside/status?keys=" + keys.join(","), { headers: headers() }, STREAM_URL_TIMEOUT_MS)
-            : null;
-        if (r && r.ok) states = (await r.json()).status || {};
+        const r = await fetchWithin("/api/outside/status?keys=" + keys.join(","), { headers: headers() }, STREAM_URL_TIMEOUT_MS);
+        if (r.ok) states = (await r.json()).status || {};
     } catch (e) { /* не узнать — остаются свои треки */ }
     if (generation !== player.generation) return false;
     const name = trackNames(track).title;
+    const missing = states[own] === "failed";
+    const why = missing ? "не нашёлся на YouTube"
+        : states[own] === "later" ? "скачается позже: на этот час хватит" : "ещё скачивается";
     const found = ahead.find(at => entry(at) && (!isOutside(entry(at)) || states[outsideKey(entry(at))] === "ready"));
     if (found !== undefined && skipped < player.queue.length) {
         player.orderAt = found;
         const played = await playAt(player.order[found], skipped + 1, direction);
-        if (played) setPlayerNote(`«${name}» ещё скачивается — пропущен`);
+        if (played) setPlayerNote(`«${name}» ${why} — пропущен`);
         return played;
     }
     stopOnFailed(options);
-    setPlayerNoteAction(`«${name}» ещё скачивается`, "Повторить", () => { if (generation === player.generation) togglePlay(); });
+    if (missing) setPlayerNote(`«${name}» ${why}`);  // повтор не поможет
+    else setPlayerNoteAction(`«${name}» ${why}`, "Повторить", () => { if (generation === player.generation) togglePlay(); });
     return false;
 }
 
@@ -2979,6 +2985,7 @@ function togglePlay() {
         return;
     }
     if (player.audio.paused) {
+        player.heldFor = 0;
         if (typeof mixAttach === "function" && graphEnabled()) mixAttach(player.audio);
         /* play() отказывает вслух — трек не грузится, браузер не разрешил. Без
          * catch это была немая ошибка в консоли и кнопка, которая «не жмётся». */
@@ -2988,6 +2995,7 @@ function togglePlay() {
         });
     } else {
         player.pauseReason = player.pauseReason || "кнопка в плеере";
+        if (player.switching) player.heldFor = player.generation;
         player.audio.pause();
     }
     renderPlayer();
@@ -3606,8 +3614,9 @@ function loadLyrics(track, force = false) {
                     line.textContent = item.line || "♪";
                     /* Нажал на строку — песня с этой строки, как в Spotify. */
                     line.onclick = () => {
-                        player.audio.currentTime = item.at;
-                        if (player.audio.paused) player.audio.play().catch(() => {});
+                        if (notLoadedYet()) { player.resumeAt = item.at; togglePlay(); }
+                        else player.audio.currentTime = item.at;
+                        if (player.audio.paused && player.audio.getAttribute("src")) player.audio.play().catch(() => {});
                         lyrics.follow = true;
                         updateSyncButton();
                         highlightLyric(true);
@@ -4008,19 +4017,36 @@ function renderProgress() {
     document.getElementById("playerTotal").textContent = formatTime(total);
 }
 
+/* Очередь вернулась после перезапуска, звука ещё нет: место и длина — из
+ * памяти, и перемотка меняет место, с которого «играть» начнёт. */
+function notLoadedYet() {
+    return !player.switching && !player.audio.getAttribute("src") && Boolean(player.queue[player.index]);
+}
+
+function seekTotal() {
+    const total = notLoadedYet() ? player.queue[player.index].duration : player.audio.duration;
+    return Number.isFinite(total) && total > 0 ? total : 0;
+}
+
+function seekPosition() {
+    return (notLoadedYet() ? player.resumeAt : player.audio.currentTime) || 0;
+}
+
 function previewSeek(value) {
     seekDragging = true;
     seekInputAt = Date.now();
-    const total = Number.isFinite(player.audio.duration) ? player.audio.duration : 0;
+    const total = seekTotal();
     paintSeek(Number(value), total);
     document.getElementById("playerElapsed").textContent = formatTime(Number(value));
 }
 
 function commitSeek(value) {
     seekDragging = false;
-    const total = player.audio.duration;
-    if (typeof journal === "function") journal("player:seek", { from: +(player.audio.currentTime || 0).toFixed(1), to: Number(value) || 0 });
-    if (Number.isFinite(total) && total) player.audio.currentTime = Math.min(total, Math.max(0, Number(value) || 0));
+    const total = seekTotal();
+    if (typeof journal === "function") journal("player:seek", { from: +seekPosition().toFixed(1), to: Number(value) || 0 });
+    const to = Math.min(total, Math.max(0, Number(value) || 0));
+    if (total && notLoadedYet()) player.resumeAt = to;
+    else if (total) player.audio.currentTime = to;
     renderProgress();
 }
 
@@ -4054,7 +4080,7 @@ function seekByKey(event) {
     const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[event.key];
     if (!step || !Number.isFinite(player.audio.duration)) return;
     event.preventDefault();
-    commitSeek((player.audio.currentTime || 0) + step);
+    commitSeek(seekPosition() + step);
 }
 
 /* Сменился только играющий трек, списки те же: снять отметку с прежних строк и
@@ -6967,7 +6993,7 @@ document.addEventListener("keydown", (event) => {
             if (event.repeat) return;
             if (forward) nextTrack("key"); else prevTrack();
         } else if (Number.isFinite(player.audio.duration)) {
-            commitSeek((player.audio.currentTime || 0) + (forward ? 5 : -5));
+            commitSeek(seekPosition() + (forward ? 5 : -5));
         }
         return;
     }

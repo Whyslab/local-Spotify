@@ -1,10 +1,14 @@
 """The weekly yt-dlp update: upgrade, probe, roll back when the new one is broken."""
 
 import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+
+from adder import notify as notifications
 
 spec = importlib.util.spec_from_file_location(
     "update_ytdlp", Path(__file__).resolve().parents[1] / "scripts" / "update_ytdlp.py"
@@ -116,3 +120,22 @@ def test_the_upgrade_keeps_to_the_pins_in_requirements(monkeypatch):
     update_ytdlp.pip("--upgrade", "yt-dlp")
     assert seen[0][seen[0].index("-c") + 1] == str(update_ytdlp.CONSTRAINTS)
     assert update_ytdlp.CONSTRAINTS.is_file()
+
+
+def test_next_years_yt_dlp_is_allowed():
+    """Версия yt-dlp — дата: «<2027» с января молча остановила бы обновления."""
+    lines = [
+        line.split("#")[0].strip() for line in update_ytdlp.CONSTRAINTS.read_text().splitlines()
+    ]
+    pin = next(Requirement(line) for line in lines if re.match(r"yt-dlp\b(?!-)", line))
+    assert "2027.1.5" in pin.specifier and "2031.1.1" in pin.specifier
+    assert "2025.1.1" not in pin.specifier
+
+
+def test_the_note_is_out_before_the_script_ends(monkeypatch):
+    """notify.send показывает из фонового потока: скрипт кончался раньше него."""
+    shown = []
+    monkeypatch.setattr(notifications, "night", lambda title, text: shown.append(title))
+    monkeypatch.setattr(notifications, "send", lambda *a, **k: None)
+    update_ytdlp.notify("Обновление откатено", "почему")
+    assert shown == ["Обновление откатено"]

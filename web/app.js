@@ -354,6 +354,8 @@ const SERVER_STARTS = [
 
 function humanError(e) {
     const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
+    // Сырое от yt-dlp; русским в нём бывает только системное «Имя неизвестно».
+    if (/\bErrno\b|^ERROR:|unable to (download|connect)/i.test(text)) return "YouTube не ответил — попробуй позже";
     if (/[а-яё]/i.test(text)) return text;
     if (SERVER_WORDS[text]) return SERVER_WORDS[text];
     const start = SERVER_STARTS.find(([words]) => text.startsWith(words));
@@ -2993,7 +2995,7 @@ function askRemove(card, t) {
     head.textContent = "Удалить «" + t.title + "»?";
 
     const note = document.createElement("p");
-    note.textContent = "Файл переедет в корзину на ноутбуке, а не сотрётся. Вернуть можно.";
+    note.textContent = "Файл переедет в корзину на ноутбуке, а не сотрётся. Кнопки «вернуть» нет: достать можно только из папки trash.";
 
     const row = document.createElement("div");
     row.className = "row";

@@ -94,6 +94,10 @@ class Retry(Exception):
     delay = RETRY_SECONDS
 
 
+class SearchedInPart(Exception):
+    """Поиск или скачивание сорвались, а в остальном чистого нет."""
+
+
 class NoLyricsYet(Retry):
     """Синхронного текста у песни пока нет: появится — сверить (ревью 20.12, п. 6)."""
 
@@ -249,10 +253,14 @@ def queue_flagged() -> list[str]:
     return queued
 
 
-def refresh() -> None:
+def refresh(wait: bool = True) -> None:
     """Сверить таблицу с подборкой: новое в «Клипах» — в очередь, убранное
-    руками — забыть, заменённый мимо починки файл — разобрать заново."""
-    with _LOCK:
+    руками — забыть, заменённый мимо починки файл — разобрать заново.
+
+    ``wait=False`` — для показа: идёт замена (6–20 с) — сверит следующий раз."""
+    if not _LOCK.acquire(blocking=wait):
+        return
+    try:
         paths = playlist_paths()
         if paths is None:
             return
@@ -287,10 +295,11 @@ def refresh() -> None:
                     db.db_exec("DELETE FROM repairs WHERE path = ?", (path,))
                 _drop_files(path)
 
-
-# ---------------------------------------------------------------------------
-# Пределы YouTube
-# ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------------
+    # Пределы YouTube
+    # ---------------------------------------------------------------------------
+    finally:
+        _LOCK.release()
 
 
 def _users_turn() -> bool:
@@ -724,17 +733,18 @@ def _return_the_word(
         if attempt(donor, cand):
             return best()
     have = skip | {c["video_id"] for c in compared}
-    wider = clean_search.versions(row.get("artist") or "", row.get("title") or "", seconds, have)
-    if wider is None and not made:
-        raise Retry("Поиск YouTube и SoundCloud не ответил")
-    for version in wider or []:
+    wider, silent = clean_search.versions(
+        row.get("artist") or "", row.get("title") or "", seconds, have
+    )
+    for version in wider:
         try:
             donor = _download(version, work)
         except runtime.ShutdownRequested:
             raise
         except Exception as exc:  # noqa: BLE001 — один источник — не весь поиск
-            limited = ingest.classify_exception(exc) == "rate_limited"
-            if limited and version.kind != "soundcloud":
+            kind = ingest.classify_exception(exc)
+            silent = silent or kind in ("rate_limited", "network_error")
+            if kind == "rate_limited" and version.kind != "soundcloud":
                 note_ban()
                 raise Retry("YouTube ограничил скачивания") from exc
             logger.info("Починка: %s: %s не скачан: %s", path, version.video_id, str(exc)[-200:])
@@ -751,6 +761,9 @@ def _return_the_word(
         donor.unlink(missing_ok=True)
         if good:
             break
+    if silent and not made:
+        # «Не нашлось» здесь было бы неправдой, а повтор — через месяц.
+        raise SearchedInPart("Не все источники ответили — искал не везде")
     return best()
 
 
@@ -777,7 +790,12 @@ def _improve(
         return
     windows = _word_windows(path, result, compared, synced, float(row.get("duration") or 0.0), song)
     skip = {*_tried(entry), _video_id(row.get("source") or "")}
-    made = _return_the_word(path, file, work, row, compared, skip, windows)
+    try:
+        made = _return_the_word(path, file, work, row, compared, skip, windows)
+    except SearchedInPart:
+        if not result.get("worse"):
+            raise
+        made = None  # есть что предложить и так: чистая версия звуком похуже
     if made is None:
         # Версия с тем же заглушённым словом — не предложение.
         result["nothing"] = not result.get("worse")
@@ -909,7 +927,7 @@ def usable(result: dict) -> dict | None:
 def _next() -> dict | None:
     rows = db.db_query(
         "SELECT * FROM repairs WHERE (status = 'queued'"
-        " OR (status IN ('failed', 'probe') AND attempts < ?)"
+        " OR status = 'failed' OR (status = 'probe' AND attempts < ?)"
         " OR (status = 'ready' AND next_at > 0)) AND COALESCE(next_at, 0) <= ?"
         " ORDER BY updated_at LIMIT 1",
         (MAX_ATTEMPTS, time.time()),
@@ -985,12 +1003,15 @@ def process_one() -> bool:
                     next_at=time.time() + RETRY_SECONDS,
                 )
             elif current and current["status"] == "working":
+                tries = (current["attempts"] or 0) + 1
+                # Трижды подряд не вышло — дальше раз в месяц, а не никогда.
+                delay = RETRY_SECONDS if tries < MAX_ATTEMPTS else AGAIN_SECONDS
                 _set(
                     path,
                     status="failed",
                     error=str(exc)[-300:],
-                    attempts=(current["attempts"] or 0) + 1,
-                    next_at=time.time() + RETRY_SECONDS,
+                    attempts=tries,
+                    next_at=time.time() + delay,
                 )
         return True
     with _LOCK:
@@ -1017,6 +1038,7 @@ def process_one() -> bool:
             status="ready",
             result=json.dumps(result, ensure_ascii=False),
             error=None,
+            attempts=0,
             next_at=0 if usable(result) else time.time() + AGAIN_SECONDS,
         )
     logger.info(
@@ -1083,7 +1105,7 @@ class Refused(Exception):
 
 def listing() -> list[dict]:
     """Треки «Клипов» с итогом разбора — для экрана «Без цензуры» (clean.py)."""
-    refresh()
+    refresh(wait=False)
     items = []
     for path in dict.fromkeys(playlist_paths() or []):
         row = _row(path)
@@ -1139,6 +1161,8 @@ def _copy_aside(target: Path, rel: str) -> Path:
     # Через .part: оборванная копия не должна сойти за бэкап.
     part = copy.with_name(copy.name + ".part")
     shutil.copy2(target, part)
+    with open(part, "rb+") as f:  # пропадёт питание — «Вернуть» не вернёт пустоту
+        os.fsync(f.fileno())
     os.replace(part, copy)
     return copy
 

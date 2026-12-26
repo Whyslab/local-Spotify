@@ -1415,9 +1415,7 @@ def word_only(lib, monkeypatch):
     state = {"wider": [sound], "windows": [], "tried": [], "clean": {"111"}, "ear": []}
 
     def versions(artist, title, seconds, have):
-        if state["wider"] is None:
-            return None
-        return [v for v in state["wider"] if v.video_id not in have]
+        return [v for v in state["wider"] or [] if v.video_id not in have], state["wider"] is None
 
     def splice(file, donor, out, words, lines):
         state["windows"].append((words, lines))
@@ -1553,12 +1551,31 @@ def test_nothing_found_is_said_so_and_looked_for_again_in_a_month(word_only, lib
     assert not repair.process_one()
 
 
-def test_a_dead_search_is_tried_again_soon_not_in_a_month(word_only, lib):
-    word_only["wider"] = None
+@pytest.mark.parametrize("broken", ["search", "download"])
+def test_a_dead_search_is_tried_again_soon_and_is_not_nothing_found(
+    word_only, lib, monkeypatch, broken
+):
+    if broken == "search":
+        word_only["wider"] = None
+    else:
+
+        def download(cand, into):
+            raise RuntimeError("ERROR: Unable to download webpage: Connection reset by peer")
+
+        monkeypatch.setattr(repair, "_download", download)
     repair.ask_clean(TRACK)
-    repair.process_one()
-    row = _row()
-    assert row["status"] == "queued" and 0 < row["next_at"] - time.time() <= 2 * 3600
+    waits = []
+    for _ in range(3):
+        assert repair.process_one()
+        row = _row()
+        assert row["status"] == "failed"
+        waits.append((row["next_at"] - time.time()) / 3600)
+        assert "не нашлось" not in clean.items()[0]["offer"]
+        db.db_exec("UPDATE repairs SET next_at = 1 WHERE path = ?", (TRACK,))
+    # Дважды через час, дальше — раз в месяц: не никогда и не каждый час.
+    assert waits[0] <= 1 and waits[1] <= 1 and waits[2] > 24 * 29
+    assert "через месяц" in clean.items()[0]["offer"]
+    assert repair.process_one()
 
 
 def test_without_a_known_place_the_ear_decides(word_only, lib, monkeypatch):
@@ -1578,7 +1595,7 @@ def test_a_clean_version_with_worse_sound_gives_only_the_word(examined, lib, mon
 
     monkeypatch.setattr(repair, "_worse_sound", lambda a, b: ["верх срезан"])
     monkeypatch.setattr(clean_search, "fits", lambda seconds: True)
-    monkeypatch.setattr(clean_search, "versions", lambda *a: [])
+    monkeypatch.setattr(clean_search, "versions", lambda *a: ([], True))  # поиск молчит
 
     def splice(file, donor, out, words, lines):
         assert words  # места тишины из сравнения
@@ -1663,3 +1680,25 @@ def test_by_itself_does_not_repeat_a_failure_in_a_circle(audited):
     finished = _wait_all()["finished"]
     clean.replace_by_itself()
     assert clean.all_status()["finished"] == finished
+
+
+def test_the_list_does_not_wait_for_a_replacement(lib):
+    """Замена держит замок до 20 с — главная и экран ждали её конца."""
+    repair.ask_clean(TRACK)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with repair._LOCK:
+            held.set()
+            done.wait(10)
+
+    worker = threading.Thread(target=hold)
+    worker.start()
+    try:
+        assert held.wait(5)
+        began = time.monotonic()
+        assert [i["path"] for i in repair.listing()] == [TRACK]
+        assert time.monotonic() - began < 2
+    finally:
+        done.set()
+        worker.join()

@@ -142,3 +142,10 @@ def test_the_service_runs_it_as_a_process(songs, tmp_path, monkeypatch):
     assert "другая запись" in refused["why"] and not out.exists()
     broken = clean_search.splice(songs["file"], tmp_path / "нет.m4a", out, [], [])
     assert "why" in broken and json.dumps(broken)
+
+
+def test_a_hair_of_speed_is_evened_out_and_noise_is_not():
+    """0,04 % к двухсотой секунде — 80 мс мимо; у одинаковых записей замер
+    расходится до 0,00002 — их не пересчитывать."""
+    assert splice.Speed(1.0004, 0.0, 1.0, 1.0).changed
+    assert not splice.Speed(1.00002, 0.0, 1.0, 1.0).changed

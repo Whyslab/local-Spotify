@@ -8,6 +8,7 @@
 const CLIPS_PLAYLIST = "Клипы";
 const CLEAN_POLL_MS = 15000;      // пока что-то ищется, а экран открыт
 const CLEAN_FIXING_POLL_MS = 3000; // пока идёт «Исправить всё»
+const CLEAN_ANSWER_MS = 20000;    // туннель молчит — показать «Повторить», а не ждать вечно
 const CLEAN_GROUPS = [
     ["ready", "Можно исправить"],
     ["choose", "Послушай и реши"],
@@ -17,6 +18,8 @@ const CLEAN_GROUPS = [
 
 let clean = null;            // ответ /api/clean; null — ещё не приходил
 let cleanLoading = null;
+let cleanStale = false;      // пока ехал ответ, что-то решили — он уже не тот
+let cleanFixing = false;     // видели «Исправить всё» в работе — сказать, чем кончилось
 let cleanFailed = false;
 let cleanTimer = 0;
 let cleanDrawn = "";
@@ -29,28 +32,31 @@ const cleanRunning = () => Boolean(clean && clean.all && clean.all.running);
 const cleanName = (item) => (item.artist ? item.artist + " — " : "") + item.title;
 
 function loadClean() {
-    if (cleanLoading) return cleanLoading;
-    const wasRunning = cleanRunning();
-    cleanLoading = (async () => {
-        try {
-            const r = await fetch("/api/clean", { headers: headers(), cache: "no-store" });
-            if (!r.ok) throw new Error("Ошибка " + r.status);
-            clean = await r.json();
-            cleanFailed = false;
-            serviceLoaded("loadClean");
-        } catch (e) {
-            cleanFailed = true;  // что было, то и показано
-            serviceLoadFailed("loadClean");
-        }
-    })().finally(() => { cleanLoading = null; });
+    if (cleanLoading) { cleanStale = true; return cleanLoading; }
+    cleanLoading = (async () => { do { cleanStale = false; await fetchClean(); } while (cleanStale); })()
+        .finally(() => { cleanLoading = null; });
     return cleanLoading.then(() => {
         drawCleanEverywhere();
-        if (wasRunning && clean && !cleanRunning()) finishedFixing();
+        if (cleanFixing && clean && !cleanRunning()) { cleanFixing = false; finishedFixing(); }
         clearTimeout(cleanTimer);
         const wait = cleanRunning() ? CLEAN_FIXING_POLL_MS
             : activeView === "viewClean" && cleanItems("search").length ? CLEAN_POLL_MS : 0;
         if (wait) cleanTimer = setTimeout(loadClean, wait);
     });
+}
+
+async function fetchClean() {
+    try {
+        const r = await fetchWithin("/api/clean", { headers: headers(), cache: "no-store" }, CLEAN_ANSWER_MS);
+        if (!r.ok) throw new Error("Ошибка " + r.status);
+        clean = await r.json();
+        cleanFixing = cleanFixing || cleanRunning();
+        cleanFailed = false;
+        serviceLoaded("loadClean");
+    } catch (e) {
+        cleanFailed = true;  // что было, то и показано
+        serviceLoadFailed("loadClean");
+    }
 }
 
 function drawCleanEverywhere() {
@@ -330,7 +336,9 @@ async function decideClean(what, item, li, note) {
     } catch (e) {
         for (const b of li.querySelectorAll("button")) b.disabled = false;
         note.textContent = humanError(e);
-        await loadClean();  // список прежний — причина останется в строке
+        await loadClean();
+        // Отказ сам изменил список («ищу заново») — строки с причиной уже нет.
+        if (!note.isConnected) setPlayerNote(`«${item.title}»: ${humanError(e)}`);
         return;
     }
     if (li.contains(document.activeElement) || document.activeElement === document.body) {
@@ -368,6 +376,7 @@ async function cleanFixed(item, answer) {
 async function fixAllClean() {
     try {
         clean.all = await postDecision("/api/clean/replace-all", "");
+        cleanFixing = true;
     } catch (e) { setPlayerNote(humanError(e)); }
     drawCleanEverywhere();
     await loadClean();

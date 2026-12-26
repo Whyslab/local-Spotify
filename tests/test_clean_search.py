@@ -66,7 +66,8 @@ def test_only_versions_worth_downloading_are_taken(search):
             None,
         ],
     }
-    found = real_versions("Платина, Гость", "Гламур (prod. X)", 180.0, {"known______"})
+    found, silent = real_versions("Платина, Гость", "Гламур (prod. X)", 180.0, {"known______"})
+    assert not silent
     assert [v.video_id for v in found] == ["112", "111", "near_______"]
     assert [v.kind for v in found] == ["soundcloud", "soundcloud", "upload"]
     assert found[2].url == "https://www.youtube.com/watch?v=near_______"
@@ -74,13 +75,15 @@ def test_only_versions_worth_downloading_are_taken(search):
 
 def test_a_remix_is_looked_for_when_the_track_is_a_remix(search):
     search["answers"] = {"ytsearch": [_entry("remix______", "Гламур remix")], "scsearch": []}
-    assert real_versions("Платина", "Гламур (Remix)", 180.0, set())
+    assert real_versions("Платина", "Гламур (Remix)", 180.0, set())[0]
 
 
 def test_silence_of_every_search_is_not_nothing_found(search):
-    assert real_versions("Платина", "Гламур", 180.0, set()) is None
-    search["answers"] = {"ytsearch": []}
-    assert real_versions("Платина", "Гламур", 180.0, set()) == []
+    assert real_versions("Платина", "Гламур", 180.0, set()) == ([], True)
+    search["answers"] = {"ytsearch": []}  # SoundCloud молчит — искали не везде
+    assert real_versions("Платина", "Гламур", 180.0, set()) == ([], True)
+    search["answers"] = {"ytsearch": [], "scsearch": []}
+    assert real_versions("Платина", "Гламур", 180.0, set()) == ([], False)
 
 
 def test_too_short_and_too_long_tracks_are_not_spliced():
