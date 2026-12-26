@@ -9151,6 +9151,8 @@ def test_the_player_menu_takes_the_room_it_has(page):
 def test_no_answer_is_not_shown_as_no_music(page):
     """Сервер не ответил, а показывать нечего: «Подборок пока нет» и пустая
     «Фонотека» читались как пропажа музыки."""
+    # Запрос, начатый при открытии, ещё в пути — его ответ пришёл бы поверх сбоя.
+    page.wait_for_function("playlistsLoaded !== null")
     broken = lambda route: route.fulfill(status=503, body="{}")  # noqa: E731
     page.route("**/api/playlists", broken)
     page.route("**/api/library?*", broken)
