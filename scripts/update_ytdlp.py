@@ -19,9 +19,11 @@ Run weekly by deploy/music-ytdlp-update.timer, or by hand:
 from __future__ import annotations
 
 import logging
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from importlib import metadata
 from pathlib import Path
@@ -51,15 +53,19 @@ def versions() -> dict[str, str | None]:
 
 
 def pip(*args: str) -> None:
-    # --no-cache-dir: ~/.cache is read-only under the systemd unit.
-    subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir",
-         "-c", str(CONSTRAINTS), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )  # fmt: skip
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as pins:
+        # pip refuses extras («yt-dlp[default]») in a constraints file.
+        pins.write(re.sub(r"\[[\w,-]+\]", "", CONSTRAINTS.read_text(encoding="utf-8")))
+        pins.flush()
+        # --no-cache-dir: ~/.cache is read-only under the systemd unit.
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir",
+             "-c", pins.name, *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )  # fmt: skip
 
 
 def network_up(host: str = "pypi.org", port: int = 443) -> bool:

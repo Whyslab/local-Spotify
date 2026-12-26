@@ -456,6 +456,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
      * «дальше» ещё раз — тогда этот запуск устарел и не должен ни играть,
      * ни пропускать, ни рисовать. */
     const generation = ++player.generation;
+    if (options.held) player.heldFor = generation;  // «играть» её по-прежнему снимает
     /* Место, с которого просили, — до успеха: не пришла ссылка (туннель ещё
      * спит) — «Повторить» и сохранённая очередь не начнут трек с начала. */
     player.resumeAt = options.startAt || 0;
@@ -686,7 +687,7 @@ function labelPlaying(track) {
 
 /* «Пауза», нажатая, пока трек грузился, держится и на том, что встал вместо него. */
 function heldOptions(generation, options) {
-    return options.paused || player.heldFor === generation ? { paused: true } : {};
+    return { paused: options.paused, held: player.heldFor === generation };
 }
 
 /* Включённый трек со стороны ещё не скачан: сразу к ближайшему по маршруту,

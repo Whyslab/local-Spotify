@@ -8745,6 +8745,24 @@ def test_pause_holds_when_the_track_does_not_load_and_another_takes_its_place(pa
     page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
 
 
+def test_play_pressed_while_the_replacement_loads_plays_it(page):
+    """«Пауза», трек не загрузился, грузится соседний, «играть» — играет с первого нажатия."""
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    gone = "{path: 'No/Singles/Such.opus', title: 'Нет', artist: 'Нет', duration: 12}"
+    page.evaluate(SLOW_LINK)
+    page.evaluate(
+        f"player.queue.splice(1, 0, {gone}); player.order = [0, 1, 2]; player.orderAt = 0;"
+        " nextStream = null; laterStreams.clear(); void playAt(1); togglePlay(); true"
+    )
+    page.wait_for_function("player.index === 2 && player.switching")
+    page.evaluate("togglePlay(); true")
+    page.wait_for_function("!player.switching")
+    page.wait_for_timeout(400)
+    assert page.evaluate("player.audio.paused") is False
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
 def test_headphones_pause_between_two_tracks_is_kept(page):
     """Прежний доиграл сам, ссылка на новый ещё едет: звука нет, «пауза» терялась."""
     page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
@@ -10579,9 +10597,13 @@ def test_raw_youtube_errors_are_said_in_plain_words(page):
     assert say("humanError", closed) == "На YouTube это закрыто или удалено"
     dead = "ERROR: Unable to download API page: [Errno -2] Имя или служба не известны"
     assert say("humanError", dead) == "YouTube не ответил — попробуй позже"
+    busy = "ERROR: [youtube:tab] PLx: Unable to fetch: HTTP Error 503: Service Unavailable"
+    assert say("humanError", busy) == "YouTube не ответил — попробуй позже"
     deezer = "Deezer не ответил: <urlopen error [Errno 111] Connection refused>"
     assert say("humanError", deezer) == "Deezer не ответил"
     assert say("humanError", "[Errno 111] Connection refused").startswith("Сервис не ответил")
     assert say("humanError", "Не удалось сохранить: 500") == "Не удалось сохранить: 500"
     text = say("(e) => playlistImportText({state: 'error', read: 0, queued: 0, error: e})", closed)
     assert text.endswith("не вышло: на YouTube это закрыто или удалено")
+    text = say("(e) => playlistImportText({state: 'error', read: 0, queued: 0, error: e})", busy)
+    assert "не вышло: YouTube не ответил" in text

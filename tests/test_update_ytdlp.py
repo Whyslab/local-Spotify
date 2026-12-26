@@ -118,10 +118,17 @@ def test_a_pip_failure_fails_the_unit_without_a_traceback(world, monkeypatch):
 
 def test_the_upgrade_keeps_to_the_pins_in_requirements(monkeypatch):
     seen = []
-    monkeypatch.setattr(update_ytdlp.subprocess, "run", lambda cmd, **kw: seen.append(cmd))
+    monkeypatch.setattr(
+        update_ytdlp.subprocess,
+        "run",
+        lambda cmd, **kw: seen.append(Path(cmd[cmd.index("-c") + 1]).read_text(encoding="utf-8")),
+    )
     update_ytdlp.pip("--upgrade", "yt-dlp")
-    assert seen[0][seen[0].index("-c") + 1] == str(update_ytdlp.CONSTRAINTS)
-    assert update_ytdlp.CONSTRAINTS.is_file()
+    pins = [Requirement(x) for x in (y.split("#")[0].strip() for y in seen[0].splitlines()) if x]
+    ours = [x.split("#")[0].strip() for x in update_ytdlp.CONSTRAINTS.read_text().splitlines()]
+    assert [str(p.specifier) for p in pins] == [str(Requirement(x).specifier) for x in ours if x]
+    # Дополнения («[default]») в списке ограничений pip не принимает.
+    assert not any(p.extras for p in pins)
 
 
 def test_next_years_yt_dlp_is_allowed():

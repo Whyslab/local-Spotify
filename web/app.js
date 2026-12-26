@@ -354,7 +354,8 @@ const SERVER_STARTS = [
 
 function humanError(e) {
     const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
-    if (/^ERROR:/.test(text) && /private|unavailable|not available|does not exist|removed/i.test(text)) return "На YouTube это закрыто или удалено";
+    const passing = /HTTP Error (429|5\d\d)|try again later|rate.?limit|requested format/i.test(text);
+    if (/^ERROR:/.test(text) && !passing && /private|unavailable|not available|does not exist|removed/i.test(text)) return "На YouTube это закрыто или удалено";
     // Сырое от yt-dlp; русским в нём бывает только системное «Имя неизвестно».
     if (/^ERROR:|unable to (download|connect)/i.test(text)) return "YouTube не ответил — попробуй позже";
     // «Deezer не ответил: <urlopen error [Errno 111]…>» — без технического хвоста.
@@ -3164,7 +3165,7 @@ function playlistImportText(data) {
             data.unmatched.slice(0, 3).map(t => `${t.artist} — ${t.title}`).join("; ") +
             (data.unmatched.length > 3 ? " и другие" : ""));
     }
-    if (data.state === "error") parts.push("не вышло: " + (data.error ? humanError(data.error).replace(/^./, c => c.toLowerCase()) : "ошибка"));
+    if (data.state === "error") parts.push("не вышло: " + (data.error ? humanError(data.error).replace(/^[А-ЯЁ]/, c => c.toLowerCase()) : "ошибка"));
     if (data.note) parts.push(data.note);
     return parts.join(". ");
 }

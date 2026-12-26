@@ -13,8 +13,8 @@ python-dotenv>=1.0,<2
 # Без верхней границы: номер версии yt-dlp — это дата, «<2027» с января молча
 # остановила бы обновления. От плохой версии бережёт scripts/update_ytdlp.py:
 # проба на YouTube и откат.
-yt-dlp>=2026.7
-yt-dlp-ejs>=0.8
+# [default] ставит yt-dlp-ejs той версии, которую этот yt-dlp принимает.
+yt-dlp[default]>=2026.7
 httpx>=0.27,<1
 # YouTube Music search: the studio recording (and its explicit version) of a
 # song instead of the clip (adder/studio.py).
