@@ -3186,16 +3186,30 @@ onAudio("error", async () => {
     if (!track || !error || error.code === MediaError.MEDIA_ERR_ABORTED) return;
     const generation = player.generation;
     const at = player.audio.currentTime;
+    /* Стояла пауза посреди трека — музыка сама включаться не должна: место запомнить, а
+     * свежую ссылку возьмёт «играть» (togglePlay без src). */
+    if (at > 0 && audioPaused()) {
+        player.resumeAt = at;
+        player.audio.removeAttribute("src");
+        player.audio.load();
+        renderPlayer();
+        return;
+    }
     const expired = error.code === MediaError.MEDIA_ERR_NETWORK || at > 1;
+
+    // «Пауза», нажатая, пока ищем замену сбойному звуку, держится.
+    const wasPlaying = !player.audio.paused;
+    const held = () => wasPlaying && player.audio.paused;
 
     if (expired && errorRetry !== generation) {
         errorRetry = generation;
         try {
             const { url } = await streamUrlFor(track.path);
             if (generation !== player.generation) return;
+            const quiet = held();
             player.audio.src = url;
             player.audio.currentTime = at;
-            await player.audio.play();
+            if (!quiet) await player.audio.play();
             return;
         } catch (e) {
             if (generation !== player.generation) return;
@@ -3228,7 +3242,7 @@ onAudio("error", async () => {
         renderPlayer();
         return;
     }
-    const played = await playAt(next);
+    const played = await playAt(next, 0, 1, { held: held() });
     if (played) setPlayerNote(`«${title}» не играет — пропущен`);
 });
 
@@ -3240,10 +3254,10 @@ async function reloadCurrentSource(from = null) {
     if (!track) return;
     const generation = player.generation;
     const at = from === null ? player.audio.currentTime : from;
-    const wasPlaying = !player.audio.paused;
     try {
         const { url, gain } = await streamUrlFor(track.path, true);
         if (generation !== player.generation) return "stale";
+        const wasPlaying = !player.audio.paused;  // сейчас, а не до ожидания: могли нажать «пауза»
         /* Громкость — от того файла, что теперь лежит по пути: после замены
          * играющего трека оставалась поправка старого (ревью 20.12, п. 14). */
         player.trackGain = gain;
@@ -5158,7 +5172,7 @@ async function watchReplacement(tid, name, entry = null) {
             task = await r.json();
         } catch (e) { continue; }
         if (task.status === "error") {
-            showNotice("Замена не удалась: " + (task.error || "ошибка загрузки"));
+            showNotice("Замена не удалась: " + (task.error ? humanError(task.error) : "ошибка загрузки"));
             return;
         }
         if (task.status !== "done") continue;

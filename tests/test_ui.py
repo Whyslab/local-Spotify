@@ -8763,6 +8763,53 @@ def test_play_pressed_while_the_replacement_loads_plays_it(page):
     page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
 
 
+def test_a_link_that_dies_on_pause_does_not_start_the_music(page):
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 2")
+    page.evaluate(
+        "player.audio.pause(); window.__at = player.audio.currentTime;"
+        " Object.defineProperty(player.audio, 'error', {configurable: true,"
+        "   value: {code: MediaError.MEDIA_ERR_NETWORK, message: 'сеть'}});"
+        " player.audio.dispatchEvent(new Event('error')); delete player.audio.error; true"
+    )
+    page.wait_for_timeout(800)
+    assert page.evaluate("[player.index, player.audio.paused]") == [0, True]
+    page.evaluate("togglePlay(); true")  # «играть» — с того же места по свежей ссылке
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > window.__at")
+    assert page.evaluate("player.audio.currentTime < window.__at + 3")
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
+@pytest.mark.parametrize("paused", [True, False])
+@pytest.mark.parametrize("way", ["link", "skip", "reload"])
+def test_pause_pressed_during_a_recovery_is_kept(page, way, paused):
+    """Связь пропала посреди трека, нажали «пауза» — музыка включалась сама."""
+    page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2")
+    page.evaluate(SLOW_LINK)
+    if way == "skip":  # ссылка не пришла — следующий трек
+        page.evaluate(
+            "const link = streamUrlFor; let first = true;"
+            " streamUrlFor = async (...a) => { if (!first) return link(...a); first = false;"
+            "   await new Promise(r => setTimeout(r, 500)); throw new Error('нет ссылки'); }; true"
+        )
+    if way == "reload":
+        page.evaluate(
+            "window.__done = false; reloadCurrentSource().then(() => { window.__done = true; }); true"
+        )
+    else:
+        page.evaluate(
+            "Object.defineProperty(player.audio, 'error', {configurable: true,"
+            "   value: {code: MediaError.MEDIA_ERR_NETWORK, message: 'сеть'}});"
+            " player.audio.dispatchEvent(new Event('error')); delete player.audio.error; true"
+        )
+    if paused:
+        page.evaluate("togglePlay(); true")
+    page.wait_for_timeout(2500)
+    assert page.evaluate("[player.index, player.audio.paused]") == [int(way == "skip"), paused]
+    page.evaluate("player.audio.pause(); player.queue = []; player.index = -1; true")
+
+
 def test_headphones_pause_between_two_tracks_is_kept(page):
     """Прежний доиграл сам, ссылка на новый ещё едет: звука нет, «пауза» терялась."""
     page.evaluate(f"playQueue([{LOUD}, {LOUD}], 0); true")
@@ -10599,6 +10646,8 @@ def test_raw_youtube_errors_are_said_in_plain_words(page):
     assert say("humanError", dead) == "YouTube не ответил — попробуй позже"
     busy = "ERROR: [youtube:tab] PLx: Unable to fetch: HTTP Error 503: Service Unavailable"
     assert say("humanError", busy) == "YouTube не ответил — попробуй позже"
+    adult = "ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate"
+    assert "возраст" in say("humanError", adult)
     deezer = "Deezer не ответил: <urlopen error [Errno 111] Connection refused>"
     assert say("humanError", deezer) == "Deezer не ответил"
     assert say("humanError", "[Errno 111] Connection refused").startswith("Сервис не ответил")
