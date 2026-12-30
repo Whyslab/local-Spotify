@@ -102,3 +102,42 @@ def test_a_broken_track_is_skipped_by_itself(page, server):  # noqa: F811
         )
     finally:
         broken.unlink()
+
+
+def test_the_engine_does_not_start_the_music_when_the_app_opens(page):
+    """Safari, показав страницу, сам включает то, что стояло на паузе в кармане, —
+    мимо play() страницы. Плеер останавливает; нажатие человека — нет."""
+    open_library(page)
+    row_action(page, "Quiet", "Играть")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2", timeout=15000)
+    page.evaluate("togglePlay()")
+    page.wait_for_function("player.audio.paused")
+    page.wait_for_timeout(300)
+    page.evaluate(
+        """() => {
+            document.dispatchEvent(new Event('visibilitychange'));  // приложение открыли
+            HTMLMediaElement.prototype.play.call(player.audio).catch(() => {});
+        }"""
+    )
+    page.wait_for_timeout(1000)
+    assert page.evaluate("player.audio.paused")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange')); togglePlay()")
+    at = page.evaluate("player.audio.currentTime")
+    page.wait_for_function(
+        f"!player.audio.paused && player.audio.currentTime > {at} + 0.2", timeout=15000
+    )
+
+
+def test_a_rested_element_is_silent_and_wakes_up(page):
+    """Отыгравший элемент — «без звука»: иначе экран блокировки показывает его
+    паузу. Свежий элемент на его месте играет в голос."""
+    open_library(page)
+    row_action(page, "Quiet", "Играть")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2", timeout=15000)
+    page.evaluate(
+        "() => { window.__old = player.audio; freshDeck(player.audio); playAt(player.index); }"
+    )
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0.2", timeout=15000)
+    assert page.evaluate(
+        "[__old !== player.audio, __old.muted, __old.paused, player.audio.muted]"
+    ) == [True, True, True, False]

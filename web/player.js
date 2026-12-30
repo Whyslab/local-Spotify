@@ -72,6 +72,7 @@ const player = {
  * который готовится или доигрывает приглушённым, плеера не касаются. */
 const deck = [player.audio];
 const deckListeners = [];
+watchSelfStart(player.audio);
 if (typeof journalWatchAudio === "function") journalWatchAudio(player.audio, "a");
 
 function onAudio(name, handler) {
@@ -85,6 +86,7 @@ function spareDeck() {
     let spare = deck.find(el => el !== player.audio);
     if (!spare) {
         spare = new Audio();
+        watchSelfStart(spare);
         for (const [name, guarded] of deckListeners) spare.addEventListener(name, guarded);
         deck.push(spare);
         if (typeof journalWatchAudio === "function") journalWatchAudio(spare, "b");
@@ -100,6 +102,7 @@ function spareDeck() {
 let freshDecks = 0;
 function freshDeck(old) {
     const el = new Audio();
+    watchSelfStart(el);
     for (const [name, guarded] of deckListeners) el.addEventListener(name, guarded);
     const at = deck.indexOf(old);
     if (at >= 0) deck[at] = el; else deck.push(el);
@@ -107,9 +110,82 @@ function freshDeck(old) {
     if (typeof journalWatchAudio === "function") journalWatchAudio(el, "fresh" + freshDecks);
     el.muted = old.muted;
     if (player.audio === old) player.audio = el;
-    try { old.pause(); old.removeAttribute("src"); old.load(); } catch (e) { /* уже пуст */ }
+    restDeck(old);
     return el;
 }
+
+/* Элемент отыграл: опустошить и убрать с экрана блокировки. iOS рисует там
+ * состояние одного элемента и выбирает его сама — того, которого касались
+ * последним. Адрес трека (currentSrc) остаётся и у пустого, поэтому после
+ * перехода «как диджей» она брала тот, что ушёл: музыка играет, а на экране
+ * блокировки треугольник (жалоба 30.12.2026). Элемент «без звука» в выбор не
+ * попадает (WebKit: MediaElementSession::canShowControlsManager). Звук ему
+ * возвращает mixOpenNext — до play(). */
+function restDeck(el) {
+    el.muted = true;
+    try { el.pause(); el.removeAttribute("src"); el.load(); } catch (e) { /* уже пуст */ }
+}
+
+/* ---------------- Сама не включается ----------------
+ *
+ * Паузу поставили в кармане, а при открытии приложения музыка пошла сама — около
+ * 24 раз с 26.11 по 28.12.2026 (журнал). Наш код её не включал: WebKit помнит, что
+ * элемент играл до «прерывания» (ухода в фон), и, показав страницу, вызывает
+ * play() сам, мимо страницы. Поэтому помним свои запуски: событие «play» без
+ * них сразу после открытия — чужое, и элемент встаёт обратно. Пошло в кармане
+ * (конец звонка, «играть» на экране блокировки) — пусть играет. Система моргнула
+ * звуком и сама его вернула — тоже: музыка и не кончалась. */
+const SELF_START_MS = 3000;       // столько после открытия запуск мимо нас — не человек
+const SELF_START_EARLY_MS = 1000; // он бывает и чуть раньше, чем страница узнаёт об открытии
+let pageShownAt = document.hidden ? 0 : Date.now();
+const ownStarts = new WeakSet();  // элементы, которые после последней паузы включали мы
+
+function watchSelfStart(el) {
+    let ownPause = false;
+    let pausedAt = 0;
+    const forget = () => { if (el.paused) ownStarts.delete(el); };
+    el.pause = () => {
+        ownPause = true;
+        HTMLMediaElement.prototype.pause.call(el);
+    };
+    el.play = () => {
+        ownPause = false;
+        ownStarts.add(el);
+        const started = HTMLMediaElement.prototype.play.call(el);
+        started.catch(forget);  // отказали — запуска не было
+        return started;
+    };
+    /* Раньше всех остальных обработчиков: handoff.js на «play» отбирает музыку у
+     * другого устройства. */
+    el.addEventListener("play", (event) => {
+        if (ownStarts.has(el) || el.paused) return;
+        if (el !== player.audio) { el.pause(); return; }  // пустой запасной
+        if (!ownPause && Date.now() - pausedAt < SELF_START_EARLY_MS) { ownStarts.add(el); return; }
+        el.selfStartedAt = Date.now();
+        if (document.hidden || Date.now() - pageShownAt > SELF_START_MS) return;
+        event.stopImmediatePropagation();
+        stopSelfStart(el);
+    });
+    el.addEventListener("pause", () => { pausedAt = Date.now(); forget(); });
+    el.addEventListener("emptied", forget);
+}
+
+function stopSelfStart(el) {
+    if (typeof journal === "function") {
+        const now = player.queue[player.index];
+        journal("player:self-start", { at: +el.currentTime.toFixed(1), after: Date.now() - pageShownAt }, now ? now.path : "");
+    }
+    if (typeof handoff === "object") handoff.claimDue = false;  // «играю здесь» — не о чем
+    player.pauseReason = "включилась сама при открытии";
+    el.pause();
+}
+
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    pageShownAt = Date.now();
+    const el = player.audio;
+    if (!el.paused && !ownStarts.has(el) && pageShownAt - (el.selfStartedAt || 0) < SELF_START_EARLY_MS) stopSelfStart(el);
+});
 
 /* Сделать el текущим. Состояние «без звука» — кнопка плеера, а не трека. */
 function swapDeck(el) {
@@ -3461,7 +3537,13 @@ function seekBy(seconds) {
         mediaHandlers[action] = handler;
         try { navigator.mediaSession.setActionHandler(action, handler); } catch (e) { /* не поддерживается */ }
     };
-    on("play", () => { if (audioPaused()) togglePlay(); });
+    on("play", () => {
+        if (audioPaused()) { togglePlay(); return; }
+        /* «Играть» при играющей музыке: у системы нарисована не та кнопка
+         * (жалоба 30.12.2026, см. restDeck) — или это наушники, надетые снова.
+         * В журнал: по нему видно, не вернулось ли. */
+        if (typeof journal === "function") journal("player:system-play-while-playing", { hidden: document.hidden });
+    });
     on("pause", () => {
         if (audioPaused()) {
             // Прежний трек доиграл, ссылка на новый ещё едет — новый не включать.

@@ -1439,6 +1439,245 @@ def test_a_click_prepares_the_spare_element_for_ios(server, browser):
         context.close()
 
 
+# ---------------- Экран блокировки айфона и самозапуск (30.12.2026) ----------------
+#
+# Самого экрана блокировки здесь нет — проверяется то, по чему его рисует iOS
+# (исходники WebKit, MediaElementSession::canShowControlsManager и
+# HTMLMediaElement::selectBestMediaSession).
+
+
+def test_the_track_that_left_is_no_candidate_for_the_lock_screen(opened):
+    """Музыка играет, а на экране блокировки треугольник: iOS показывала паузу
+    элемента, который доиграл до перехода. Адрес трека (currentSrc) у него
+    остаётся и пустого, а касались его позже — он и выигрывал. Элемент «без
+    звука» iOS не берёт вовсе."""
+    page, _, _ = opened
+    page.evaluate(
+        """() => {
+            window.__started = [];
+            const real = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function () {
+                window.__started.push(this.muted);
+                return real.call(this);
+            };
+        }"""
+    )
+    start_and_reach_the_bridge(page)
+    wait(page, "player.index === 1", timeout=25)
+    spare = "deck.filter(el => el !== player.audio)"
+    state = page.evaluate(f"{spare}.map(el => [el.muted, el.paused, el.getAttribute('src')])")
+    assert state == [[True, True, None]]
+    assert page.evaluate("player.audio.muted") is False
+
+    # Второй переход: тот же элемент снова играет — уже со звуком, с самого пуска.
+    wait(page, "mix.prep && mix.prep.status === 'ready' && mix.prep.from === player.queue[1].path")
+    at = page.evaluate("mix.prep.plan.a_from")
+    page.evaluate(f"player.audio.currentTime = {at - 1.0}")
+    wait(page, "player.index === 2", timeout=25)
+    assert page.evaluate("window.__started") == [False] * page.evaluate("window.__started.length")
+    assert page.evaluate("player.audio.muted") is False
+    assert page.evaluate(f"{spare}.every(el => el.muted && el.paused)")
+    page.wait_for_timeout(1200)
+    assert _power(page) > -40
+
+
+def test_a_cancelled_transition_leaves_no_candidate_either(opened):
+    page, _, _ = opened
+    start_and_reach_the_bridge(page)
+    wait(page, "mix.run && mix.run.phase === 'bridge' && mix.run.b", timeout=15)
+    page.evaluate("togglePlay()")
+    wait(page, "!mix.run && player.audio.paused")
+    assert page.evaluate(
+        "deck.filter(el => el !== player.audio).every(el => el.muted && el.paused)"
+    )
+    assert page.evaluate("player.audio.muted") is False
+
+
+HIDEABLE = """
+    Object.defineProperty(document, 'hidden', { get: () => window.__hidden === true, configurable: true });
+    Object.defineProperty(document, 'visibilityState', {
+        get: () => (window.__hidden === true ? 'hidden' : 'visible'), configurable: true });
+    window.__show = (visible) => {
+        window.__hidden = !visible;
+        document.dispatchEvent(new Event('visibilitychange'));
+    };
+    // Так запускает сам WebKit: мимо play() страницы.
+    window.__system = (el) => HTMLMediaElement.prototype.play.call(el);
+    window.__playing = 0;
+"""
+
+
+@pytest.fixture()
+def pocket(server, browser):
+    """Трек играет, страницу можно «убрать в карман»; ловится журнал."""
+    context, page, errors, _, events = _open(server, browser, HIDEABLE)
+    page.evaluate(CATCH_JOURNAL)
+    page.evaluate(START_DJ)
+    wait(
+        page,
+        "!player.audio.paused && player.audio.currentTime > 0.5 && mix.nodes.has(player.audio)",
+    )
+    yield page, events
+    context.close()
+    assert errors == [], f"JavaScript errors on the page: {errors}"
+
+
+def test_opening_the_app_does_not_start_the_music(pocket):
+    """Паузу поставили наушниками в кармане, а через полчаса, когда открыли
+    приложение, WebKit «закончил прерывание» и включил трек сам. Около 24 раз
+    за месяц. Ещё и отбирал музыку у ноутбука: запуск считался нажатием."""
+    page, _ = pocket
+    page.evaluate("__show(false); mediaHandlers.pause()")
+    wait(page, "player.audio.paused")
+    page.wait_for_timeout(300)
+    at = page.evaluate("player.audio.currentTime")
+    page.evaluate("handoff.lastPlayingAt = 0; handoff.claimDue = false; window.__j.length = 0")
+    page.evaluate("__show(true); __system(player.audio).catch(() => {}); true")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("player.audio.paused")
+    assert abs(page.evaluate("player.audio.currentTime") - at) < 0.1
+    assert page.evaluate("handoff.claimDue") is False
+    assert page.evaluate("document.getElementById('playerToggle').getAttribute('aria-label')") == (
+        "Играть"
+    )
+    assert journaled(page, "player:self-start", timeout=3)
+    # Нажали сами — играет, даже в ту же секунду.
+    page.evaluate("__show(false); __show(true); togglePlay()")
+    page.wait_for_timeout(800)
+    assert page.evaluate("!player.audio.paused")
+
+
+def test_a_start_just_before_the_page_is_shown_is_caught_too(pocket):
+    """WebKit включает трек и раньше, чем страница узнаёт, что её открыли."""
+    page, _ = pocket
+    page.evaluate("__show(false); mediaHandlers.pause()")
+    wait(page, "player.audio.paused")
+    page.wait_for_timeout(300)
+    page.evaluate("handoff.lastPlayingAt = 0; handoff.lastSent = 0; handoff.claimDue = false")
+    page.evaluate(
+        """() => {
+            window.__claims = 0;
+            const real = window.fetch;
+            window.fetch = (url, options = {}) => {
+                if (url === '/api/now' && String(options.body).includes('"claim":true')) window.__claims += 1;
+                return real(url, options);
+            };
+        }"""
+    )
+    page.evaluate("__system(player.audio).catch(() => {}); true")
+    page.wait_for_timeout(600)
+    page.evaluate("__show(true)")
+    page.wait_for_timeout(800)
+    assert page.evaluate("player.audio.paused")
+    assert page.evaluate("window.__claims") == 0  # ноутбук играет дальше
+
+
+def test_music_started_in_the_pocket_goes_on(pocket):
+    """Кнопка «играть» на экране блокировки, пока страница о ней не знает, или
+    конец звонка: музыка пошла в кармане — открытие её не трогает."""
+    page, _ = pocket
+    page.evaluate("__show(false); mediaHandlers.pause()")
+    wait(page, "player.audio.paused")
+    page.wait_for_timeout(300)
+    page.evaluate("__system(player.audio).catch(() => {}); true")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("!player.audio.paused")
+    page.evaluate("__show(true)")
+    page.wait_for_timeout(800)
+    assert page.evaluate("!player.audio.paused")
+    wait(page, "!handoff.claimDue", timeout=8)  # заявка «играю здесь» всё же ушла
+
+
+def test_a_play_from_the_system_while_playing_leaves_a_trace(pocket):
+    """Треугольник на экране блокировки при играющей музыке: нажали — музыка
+    идёт дальше, а в журнале видно, что у системы была не та кнопка."""
+    page, _ = pocket
+    page.evaluate("__show(false); mediaHandlers.play()")
+    assert journaled(page, "player:system-play-while-playing", timeout=3)[0]["d"] == {
+        "hidden": True
+    }
+    page.wait_for_timeout(300)
+    assert page.evaluate("!player.audio.paused")
+
+
+def test_a_blink_of_the_system_does_not_stop_the_music(pocket):
+    """Система на миг отняла звук и сама вернула — как раз когда открыли
+    приложение. Музыка играла, она и должна играть."""
+    page, _ = pocket
+    page.evaluate("__show(false); __show(true)")
+    page.evaluate(
+        """async () => {
+            const el = player.audio;
+            HTMLMediaElement.prototype.pause.call(el);
+            await new Promise((r) => el.addEventListener('pause', r, { once: true }));
+            await new Promise((r) => setTimeout(r, 200));
+            __system(el).catch(() => {});
+        }"""
+    )
+    page.wait_for_timeout(800)
+    assert page.evaluate("!player.audio.paused")
+
+
+def test_quick_presses_are_still_the_persons(pocket):
+    """Пауза и снова «играть» подряд сразу после открытия: оба события «play»
+    вызваны нажатием, хотя между ними была пауза."""
+    page, _ = pocket
+    page.evaluate("__show(false); __show(true)")
+    page.evaluate("togglePlay(); togglePlay(); togglePlay(); togglePlay()")
+    page.wait_for_timeout(800)
+    assert page.evaluate("!player.audio.paused")
+    # И смена трека сразу после открытия.
+    page.evaluate("__show(false); __show(true); nextTrack()")
+    wait(page, "player.index === 1 && !player.audio.paused && player.audio.currentTime > 0.5")
+
+
+def test_the_empty_spare_never_plays_by_itself(pocket):
+    """Запасной элемент система «включает» и пустым (журнал айфона: paused
+    false, сети нет) — и держала бы его кандидатом на экран блокировки."""
+    page, _ = pocket
+    page.evaluate("__system(spareDeck()).catch(() => {}); true")
+    page.wait_for_timeout(300)
+    assert page.evaluate("spareDeck().paused && !player.audio.paused")
+
+
+@pytest.mark.parametrize(("ago", "plays"), [(5, True), (219, False)])
+def test_sound_back_on_opening_goes_on_only_after_a_short_cut(pocket, ago, plays):
+    """17.12.2026: звук прервала система, приложение открыли через 219 с — и
+    музыка пошла сама. Только что прервали — продолжить можно."""
+    page, _ = pocket
+    page.evaluate(
+        """() => {
+            __show(false);
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            mix.ctx.resume = () => Promise.resolve();
+            mix.ctx.suspend();
+        }"""
+    )
+    wait(page, "player.audio.paused && mix.cut && mix.cut.held", timeout=6)
+    page.evaluate(f"mix.cut.when = Date.now() - {ago * 1000}")
+    page.evaluate("__show(true); mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+    wait(page, "mix.ctx.state === 'running'")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("!player.audio.paused") is plays
+
+
+def test_sound_back_in_the_pocket_goes_on(pocket):
+    """Кончился звонок, телефон в кармане — музыка идёт дальше, как и шла."""
+    page, _ = pocket
+    page.evaluate(
+        """() => {
+            __show(false);
+            window.__realResume = mix.ctx.resume.bind(mix.ctx);
+            mix.ctx.resume = () => Promise.resolve();
+            mix.ctx.suspend();
+        }"""
+    )
+    wait(page, "player.audio.paused && mix.cut && mix.cut.held", timeout=6)
+    page.evaluate("mix.cut.when = Date.now() - 200000")
+    page.evaluate("mix.ctx.resume = window.__realResume; mix.ctx.resume()")
+    wait(page, "!player.audio.paused && mix.ctx.state === 'running'", timeout=6)
+
+
 # ---------------- Поправка под наушники (19.12.2026) ----------------
 
 IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15"

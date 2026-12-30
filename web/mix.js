@@ -26,7 +26,8 @@
  * Громкость в графе ведут узлы: окно не слушает volume и muted элемента,
  * подключённого к Web Audio (проверено 09.10), а Chromium, наоборот, при muted
  * отдаёт в граф тишину — и переход бы ничего не услышал. Поэтому у такого
- * элемента muted всегда снят, а «без звука» (player.muted) — тоже узлом.
+ * элемента muted снят, пока он на сцене (отдыхающий — restDeck в player.js), а
+ * «без звука» (player.muted) — тоже узлом.
  */
 
 const MIX_LISTEN = 1.2;      // с: столько слушать A (две половины — для сверки)
@@ -122,6 +123,7 @@ function mixContext() {
  * играть дальше, если человек тем временем ничего не трогал. */
 const MIX_CUT_GRACE_MS = 1500;
 const MIX_CUT_RESUME_MS = 15 * 60 * 1000;  // дольше — не включать само
+const MIX_CUT_OPEN_MS = 15 * 1000;         // открыли приложение — только если прервали только что
 
 function mixStateChanged() {
     const state = mix.ctx.state;
@@ -172,8 +174,17 @@ function mixAfterCut() {
     mix.cut = null;
     if (!cut || !cut.held) return;
     if (player.audio !== cut.el || player.generation !== cut.generation || !cut.el.paused) return;
-    if (Date.now() - cut.when > MIX_CUT_RESUME_MS) return;
-    cut.el.play().catch((e) => {
+    const ago = Date.now() - cut.when;
+    if (ago > MIX_CUT_RESUME_MS) return;
+    /* Звук вернулся, потому что открыли приложение, а не потому, что кончился
+     * звонок: музыка сама не включается (17.12.2026 — через 219 с). Открыли
+     * сразу, как пропал звук, — ради него и открыли. */
+    const recent = ago < MIX_CUT_OPEN_MS;
+    if (!recent && !document.hidden && Date.now() - pageShownAt < SELF_START_MS) return;
+    /* В фоне — мимо своих запусков (watchSelfStart): если это всё же
+     * открывают приложение, а страница ещё не знает, он остановит. */
+    const started = recent ? cut.el.play() : HTMLMediaElement.prototype.play.call(cut.el);
+    started.catch((e) => {
         if (typeof journal === "function") journal("mix:resume-refused", { name: e.name, message: e.message });
         renderPlayer();
     });
@@ -791,6 +802,7 @@ async function mixOpenNext(run) {
     nB.held = true;
     nB.gain.gain.cancelScheduledValues(0);
     nB.gain.gain.setValueAtTime(0, ctx.currentTime);
+    b.muted = false;  // отдыхал «без звука» (restDeck)
     b.src = stream.url;
     b.playbackRate = 1;
     run.playing = b.play();
@@ -942,9 +954,7 @@ function mixAdopt(run, docked, delta) {
     mixRelease(run);
     if (next < 0 || !player.queue[next] || player.queue[next].path !== prep.to) {
         // Очередь поменяли посреди перехода: честнее включить то, что теперь следующее.
-        b.pause();
-        b.removeAttribute("src");
-        b.load();
+        restDeck(b);
         if (next >= 0) playAt(next);
         else renderPlayer();
         return;
@@ -954,9 +964,7 @@ function mixAdopt(run, docked, delta) {
         misses: run.misses || 0, stale: run.stale || 0, trace: (run.trace || []).map(([ms]) => ms),
         hidden: document.hidden }, prep.to);
     swapDeck(b);
-    a.pause();
-    a.removeAttribute("src");
-    a.load();
+    restDeck(a);
     player.generation += 1;
     player.index = next;
     player.reported = false;
@@ -1039,9 +1047,7 @@ function mixCancel(reason, follow = true) {
         && player.repeat !== "one" && Boolean(ahead) && ahead.path === to;
     mixRelease(run);
     if (run.b) {
-        run.b.pause();
-        run.b.removeAttribute("src");
-        run.b.load();
+        restDeck(run.b);
         const n = mix.nodes.get(run.b);
         if (n) n.gain.gain.setValueAtTime(0, mix.ctx.currentTime);
     }

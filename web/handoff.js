@@ -179,7 +179,12 @@ onAudio("play", () => {
     handoff.claimed = true;
     handoff.lastPlayingAt = Date.now();
     hideHandoffOffer();
-    if (claim) { handoff.claimDue = true; handoffReport(); }
+    if (!claim) return;
+    handoff.claimDue = true;
+    /* Включили не мы (watchSelfStart в player.js): может быть, это открывают
+     * приложение, и через миг музыку остановят, — заявить чуть позже. */
+    if (ownStarts.has(player.audio)) handoffReport();
+    else handoff.lastSent = Date.now() - HANDOFF_EVERY_MS + 2 * SELF_START_EARLY_MS;
 });
 onAudio("timeupdate", () => {
     if (audioPaused()) return;

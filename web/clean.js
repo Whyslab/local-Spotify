@@ -289,6 +289,7 @@ let excerptTurn = 0;
 function stopExcerpt() {
     excerptTurn += 1;
     if (!excerpt) return;
+    excerpt.sound.muted = true;  // иначе iOS рисует на экране блокировки его паузу (restDeck)
     excerpt.sound.pause();
     URL.revokeObjectURL(excerpt.sound.src);
     excerpt.button.setAttribute("aria-pressed", "false");
