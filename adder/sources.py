@@ -204,6 +204,10 @@ def _search_in_process(query: str, count: int) -> list[dict] | None:
                 # ~/.config/yt-dlp/config сюда не читается: --force-ipv4 оттуда
                 # (IPv6 дома ломается, и yt-dlp молча висит) — здесь.
                 "source_address": "0.0.0.0",
+                # Без brotli и zstd: yt-dlp просит то, что стоит в папке сейчас, а
+                # распаковывает requests, загруженный при запуске службы. 26.12 brotli
+                # поставили после запуска — и поиск в процессе не вышел ни разу.
+                "http_headers": {"Accept-Encoding": "gzip, deflate"},
                 # Тот же кэш, что у отдельного процесса (ingest.ytdlp_env).
                 "cachedir": str(runtime.CACHE_DIR / "yt-dlp"),
             }

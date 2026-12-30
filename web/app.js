@@ -649,16 +649,30 @@ async function addTracks() {
             return;
         }
 
-        const n = (data.added || []).length;
-        result.textContent = n
-            ? `В очереди: ${n}`
-            : "Ничего не добавлено — возможно, эти треки уже есть.";
+        result.textContent = addedText(data);
         field.value = "";
         tasks();
         health();  // новая загрузка — в рельсе сразу, не через полминуты
     } catch (e) {
         result.textContent = humanError(e);
     }
+}
+
+/* Что стало со ссылками — и с теми, что не поставлены: почему. */
+function addedText(data) {
+    const added = (data.added || []).length;
+    const skipped = data.skipped || [];
+    const have = skipped.filter((s) => s.why === "have");
+    const active = skipped.length - have.length;
+    const names = have.filter((s) => s.track).slice(0, 3).map((s) => `«${s.track.title}»`);
+    const more = have.length - names.length;
+    const parts = [];
+    if (added) parts.push(`В очереди: ${added}`);
+    if (have.length) {
+        parts.push("Уже в фонотеке: " + (names.length ? names.join(", ") + (more ? ` и ещё ${more}` : "") : have.length));
+    }
+    if (active) parts.push(active === 1 ? "Уже качается" : `Уже качаются: ${active}`);
+    return (parts.join(". ") || "Ничего не добавлено") + ".";
 }
 
 /* ---------------- Queue ---------------- */
@@ -722,6 +736,7 @@ async function tasks() {
             duplicates();
         }
         empty.hidden = queue.length > 0;
+        paintSearchTasks(data);
         box.replaceChildren();
 
         for (const t of queue) {
@@ -1453,6 +1468,34 @@ function foldText(text) {
     return (text || "").normalize("NFC").toLowerCase().replace(/ё/g, "е");
 }
 
+/* Найдено ли набранное (обе строки — через foldText): подряд, как набрано; или
+ * все слова в любом порядке — «Гной темный принц» это «тёмный принц — гной»,
+ * каждое началом слова; или слитно — «Бла бла бла» это «БлаБлаБла». Слитно —
+ * только длинное: у короткого нашёлся бы стык чужих слов. Сервер сравнивает
+ * так же (library.matches). */
+const SEARCH_TIGHT_MIN = 5;
+const wordFormsKnown = new Map();
+
+function wordForms(folded) {
+    let forms = wordFormsKnown.get(folded);
+    if (!forms) {
+        const words = (folded.match(/[\p{L}\p{N}]+/gu) || []).map((word) => " " + word).join("");
+        forms = { words, tight: words.replaceAll(" ", "") };
+        if (wordFormsKnown.size > 8192) wordFormsKnown.clear();
+        wordFormsKnown.set(folded, forms);
+    }
+    return forms;
+}
+
+function matchesText(folded, needle) {
+    if (folded.includes(needle)) return true;
+    const want = wordForms(needle);
+    if (!want.words) return false;
+    const has = wordForms(folded);
+    if (want.words.trim().split(" ").every((word) => has.words.includes(" " + word))) return true;
+    return want.tight.length >= SEARCH_TIGHT_MIN && has.tight.includes(want.tight);
+}
+
 const LIBRARY_PAGE = 200;
 let libraryLimit = LIBRARY_PAGE;
 let librarySignature = "";
@@ -1627,7 +1670,7 @@ function rowMatches(row, needle) {
         const text = quote ? row.textContent.replace(quote.textContent, "") : row.textContent;
         row._fold = foldText(text);
     }
-    return row._fold.includes(needle);
+    return matchesText(row._fold, needle);
 }
 
 /* Строки прячем, а не пересобираем список: у каждой строки записан её номер в
@@ -2204,7 +2247,10 @@ const coverObserver = "IntersectionObserver" in window
             const host = entry.target;
             if (entry.isIntersecting) {
                 const seen = seenOnScreen(entry);
-                if (seen !== undefined) host._coverOnScreen = seen;
+                if (seen !== undefined) {
+                    host._coverOnScreen = seen;
+                    host._coverSeenAt = entry.time;
+                }
                 /* Отменённый запрос (строка уходила с экрана) места не держит:
                  * вернувшись, строка встаёт в очередь сразу, не дожидаясь его
                  * конца — пачка, в которой он был, может ещё идти. */
@@ -2230,11 +2276,16 @@ const coverObserver = "IntersectionObserver" in window
     : null;
 
 /* Видна ли строка сейчас, без запаса, — его отмечает второй наблюдатель.
+ * Опоздал и говорит о времени до отметки первого — не слушать: «ещё не видна»
+ * стирало её, и строки экрана шли по одной вместо пачки (30.12.2026).
  * Спрашивать положение у самой строки нельзя: после каждой вставленной
  * картинки это пересчитывало раскладку страницы (на телефоне — десятки мс). */
 const coverOnScreen = coverObserver
     ? new IntersectionObserver((entries) => {
-        for (const entry of entries) entry.target._coverOnScreen = entry.isIntersecting;
+        for (const entry of entries) {
+            const host = entry.target;
+            if (entry.time >= (host._coverSeenAt || 0)) host._coverOnScreen = entry.isIntersecting;
+        }
     })
     : null;
 
@@ -3615,6 +3666,7 @@ async function runSearch() {
  * length and in channel, and picking automatically is what filled the library
  * with live versions the last time. */
 function searchRow(item) {
+    if (item.have && item.have.path) return ownedRow(item.have, item);
     const row = document.createElement("div");
     row.className = "track";
 
@@ -3627,32 +3679,83 @@ function searchRow(item) {
     meta.className = "result-meta";
     meta.textContent = [item.channel, item.duration ? formatTime(item.duration) : null]
         .filter(Boolean).join(" · ");
-    info.append(title, meta);
+    const why = document.createElement("div");
+    why.className = "track-album track-why";
+    why.setAttribute("role", "status");
+    info.append(title, meta, why);
 
     const add = document.createElement("button");
     add.className = "ghost";
-    add.textContent = "Добавить";
+    const show = (label, disabled, reason = "") => {
+        add.textContent = label;
+        add.disabled = disabled;
+        if (why.textContent !== reason) why.textContent = reason;  // вслух — один раз
+    };
+    row.watched = Boolean(item.active);  // следить за загрузкой (paintSearchTasks)
+    if (item.have) show("Уже есть", true);  // файл есть, а строки фонотеки нет
+    else if (item.active) show("Качается", true);
+    else show("Добавить", false);
     add.onclick = async () => {
-        add.disabled = true;
-        add.textContent = "…";
+        const focused = document.activeElement === add;
+        show("…", true);
         try {
             const r = await fetch("/api/add", {
                 method: "POST",
                 headers: { ...headers(), "Content-Type": "application/json" },
                 body: JSON.stringify({ links: [item.url] }),
             });
-            add.textContent = r.ok ? "В очереди" : "Ошибка";
-            /* Не вышло — пусть можно нажать ещё раз, а не застрять. */
-            add.disabled = r.ok;
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(data.detail || ("Ошибка " + r.status));
+            /* «В очереди» — только если правда поставлено. До 30.12.2026 так
+             * отвечала любая: «Бла бла бла» нажимали четыре раза за три дня, а
+             * трек давно лежал в фонотеке, и в загрузках не появлялось ничего. */
+            const skipped = (data.skipped || [])[0];
+            row.watched = !skipped || skipped.why === "active";
+            if (!skipped) show("В очереди", true);
+            else if (skipped.why === "active") show("Качается", true);
+            else if (skipped.track) {
+                const owned = ownedRow(skipped.track, item);
+                row.replaceWith(owned);
+                if (focused) owned.focus();
+            } else show("Уже есть", true);
         } catch (e) {
-            add.textContent = "Ошибка";
-            add.disabled = false;
+            /* Не вышло — пусть можно нажать ещё раз, а не застрять. */
+            show("Ещё раз", false, humanError(e));
         }
         tasks();
+    };
+    row.dataset.url = item.url;
+    row.paintTask = (task) => {
+        if (task.status === "error") show("Ещё раз", false, humanError(task.error || "Не скачалось"));
+        else if (task.status === "done") show(task.gone ? "Добавить" : "Готово", !task.gone);
+        else show(SEARCH_TASK_LABEL[task.status] || "В очереди", true);
     };
 
     row.append(info, add);
     return row;
+}
+
+const SEARCH_TASK_LABEL = { queued: "В очереди", downloading: "Качаю…", tagging: "Теги…" };
+
+/* Найденное, что уже лежит в фонотеке: сама её строка — играет по нажатию, а в
+ * «⋯» есть «В подборку». Своего названия у ролика нет — оно в подписи. */
+function ownedRow(track, item) {
+    const row = libraryRow(track, [track]);
+    const note = document.createElement("div");
+    note.className = "result-meta owned-note";
+    note.textContent = "Уже в фонотеке" + (item.title && item.title !== track.title ? ` · на YouTube «${item.title}»` : "");
+    row.querySelector(".track-info").appendChild(note);
+    return row;
+}
+
+/* Загрузка видна там же, где нажали: список загрузок на телефоне — далеко
+ * внизу. Нажатое сейчас («…») не трогаем: ответ на него ещё идёт. */
+function paintSearchTasks(list) {
+    const byUrl = new Map(list.map((task) => [task.url, task]));
+    for (const row of document.querySelectorAll("#searchResults [data-url]")) {
+        const task = byUrl.get(row.dataset.url);
+        if (task && row.watched && row.querySelector("button").textContent !== "…") row.paintTask(task);
+    }
 }
 
 /* ---------------- Files from disk ---------------- */

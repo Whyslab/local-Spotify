@@ -192,6 +192,130 @@ def test_duplicate_url_is_not_added_twice(client):
     assert second.json()["added"] == []
 
 
+def _library_track(rel, artist, title, source=""):
+    """Настоящий файл в фонотеке теста — с тегами и ссылкой, откуда он."""
+    import shutil
+
+    from mutagen.mp4 import MP4
+
+    from adder import ingest, library
+
+    path = config.LIBRARY / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(Path(__file__).parent / "fixtures" / "tone.m4a", path)
+    tags = MP4(path)
+    tags["\xa9ART"], tags["\xa9nam"] = [artist], [title]
+    tags.save()
+    if source:
+        ingest.write_source(path, source)
+    library.invalidate_library_index()
+    return rel
+
+
+def test_a_link_already_in_the_library_is_named_and_not_just_ignored(client):
+    """25–28.12.2026 «Бла бла бла» и «Гной» добавляли по три раза: ответ был
+    пустым, кнопка говорила «В очереди», а трек давно лежал в фонотеке."""
+    url = "https://www.youtube.com/watch?v=blablabla11"
+    rel = _library_track("Scally/Singles/БлаБлаБла.m4a", "Scally", "БлаБлаБла")
+    db.db_exec("INSERT INTO tasks(url, status, result_path) VALUES (?, 'done', ?)", (url, rel))
+
+    body = client.post("/api/add", json={"links": [url]}, headers=auth_headers()).json()
+
+    assert body["added"] == []
+    [skipped] = body["skipped"]
+    assert (skipped["url"], skipped["why"]) == (url, "have")
+    assert skipped["track"]["path"] == rel and skipped["track"]["title"] == "БлаБлаБла"
+    assert "haystack" not in skipped["track"]
+
+
+def test_a_link_on_its_way_is_named_too(client):
+    url = "https://www.youtube.com/watch?v=onitsway111"
+    new = "https://www.youtube.com/watch?v=brandnew111"
+    client.post("/api/add", json={"links": [url]}, headers=auth_headers())
+
+    body = client.post("/api/add", json={"links": [url, new]}, headers=auth_headers()).json()
+
+    assert len(body["added"]) == 1
+    assert body["skipped"] == [{"url": url, "why": "active"}]
+
+
+def test_a_track_of_that_link_is_found_by_its_file_too(client):
+    """Задачи нет (или её файл переименован), а трек по этой ссылке — вот он:
+    второй раз его не качать."""
+    url = "https://www.youtube.com/watch?v=bysource111"
+    rel = _library_track("A/Singles/renamed.m4a", "A", "B", source=url)
+    db.db_exec(
+        "INSERT INTO tasks(url, status, result_path) VALUES (?, 'done', 'A/Singles/old.m4a')",
+        (url,),
+    )
+
+    body = client.post("/api/add", json={"links": [url]}, headers=auth_headers()).json()
+
+    assert body["added"] == [] and body["skipped"][0]["track"]["path"] == rel
+
+
+def test_search_results_say_what_is_already_here(client, monkeypatch):
+    from adder import sources
+
+    have, active, new = (
+        f"https://www.youtube.com/watch?v={name}"
+        for name in ("have1111111", "wait1111111", "new11111111")
+    )
+    rel = _library_track("A/Singles/B.m4a", "A", "B")
+    db.db_exec("INSERT INTO tasks(url, status, result_path) VALUES (?, 'done', ?)", (have, rel))
+    client.post("/api/add", json={"links": [active]}, headers=auth_headers())
+    found = [{"url": u, "title": "x", "channel": "", "duration": 1} for u in (have, active, new)]
+    monkeypatch.setattr(sources, "search_youtube", lambda q, limit: [dict(row) for row in found])
+
+    rows = client.get("/api/search", params={"q": "x"}, headers=auth_headers()).json()["results"]
+
+    assert rows[0]["have"]["path"] == rel and "active" not in rows[0]
+    assert rows[1]["active"] is True and "have" not in rows[1]
+    assert rows[2] == found[2]
+
+
+def test_a_task_put_back_in_the_queue_is_on_the_list(client):
+    """Удалённый трек добавили снова: у задачи прежний номер, а список брал 50
+    самых новых — и загрузки в нём не было вовсе."""
+    old = "https://www.youtube.com/watch?v=oldoldold11"
+    db.db_exec(
+        "INSERT INTO tasks(url, status, result_path, updated_at)"
+        " VALUES (?, 'done', 'A/Singles/gone.m4a', '2026-01-01 00:00:00')",
+        (old,),
+    )
+    for n in range(60):
+        db.db_exec(
+            "INSERT INTO tasks(url, status, result_path, updated_at)"
+            " VALUES (?, 'done', 'A/x.m4a', '2026-02-01 00:00:00')",
+            (f"https://x/{n}",),
+        )
+
+    [tid] = client.post("/api/add", json={"links": [old]}, headers=auth_headers()).json()["added"]
+    rows = client.get("/api/tasks", headers=auth_headers()).json()
+    assert (rows[0]["id"], rows[0]["status"]) == (tid, "queued")
+
+    # Скачалась — первая среди готовых, а не снова за пределами списка.
+    db.task_update(tid, status="done")
+    rows = client.get("/api/tasks", headers=auth_headers()).json()
+    assert rows[0]["id"] == tid
+
+
+def test_finished_tasks_stay_on_the_list_during_a_big_import(client):
+    db.db_exec(
+        "INSERT INTO tasks(url, status, result_path) VALUES ('https://x/d', 'done', 'A/x.m4a')"
+    )
+    db.db_exec("INSERT INTO tasks(url, status) VALUES ('https://x/e', 'error')")
+    for n in range(70):
+        db.db_exec("INSERT INTO tasks(url, status) VALUES (?, 'queued')", (f"https://x/{n}",))
+    db.db_exec("INSERT INTO tasks(url, status) VALUES ('https://x/now', 'downloading')")
+
+    rows = client.get("/api/tasks", headers=auth_headers()).json()
+
+    assert rows[0]["url"] == "https://x/now"
+    assert any(row["status"] == "done" for row in rows)
+    assert len(rows) <= 100
+
+
 def test_invalid_url_is_rejected(client):
     response = client.post(
         "/api/add",
@@ -1320,6 +1444,39 @@ def test_library_search_takes_yo_for_ye(client):
             "/api/library", params={"q": q, "fresh": 1}, headers=auth_headers()
         ).json()
         assert [row["path"] for row in rows] == ["тёмный принц/Singles/Ночь.m4a"], q
+
+
+SEARCH_CASES = [
+    # (что в тегах, что набрали, находится ли)
+    ("Scally Milano БлаБлаБла", "бла бла бла", True),
+    ("Scally Milano БлаБлаБла", "Бла-бла-бла", True),
+    ("Imagine Dragons Bla Bla Bla", "blablabla", True),
+    ("тёмный принц гной", "Гной темный принц", True),
+    ("тёмный принц гной", "гной принц", True),
+    ("Ясми Думай и богатей", "думай и богатей ясми", True),
+    ("The Weeknd Wicked Games", "the end", False),  # не слово, а кусок слова
+    ("Moon Light", "nl", False),  # стык слов — только у длинного
+    ("Moon Light", "ght", True),  # кусок слова подряд — как и раньше
+    ("Queen Innuendo", "queen show", False),
+    ("Queen Innuendo", "...", False),
+]
+
+
+@pytest.mark.parametrize(("tags", "typed", "found"), SEARCH_CASES)
+def test_search_forgives_spaces_and_the_order_of_words(tags, typed, found):
+    """«Бла бла бла» не находило «БлаБлаБла», а «Гной темный принц» — «тёмный
+    принц — гной»: трек искали на YouTube и качали заново."""
+    from adder import library
+
+    assert library.matches(library.fold(tags), library.fold(typed)) is found
+
+
+def test_exact_hits_come_before_the_forgiving_ones(client):
+    _library_track("A/Singles/1.m4a", "Дождь", "Белый")
+    _library_track("A/Singles/2.m4a", "Белый", "Дождь")
+    os.utime(config.LIBRARY / "A/Singles/2.m4a", (1, 1))  # точный — старый
+    rows = client.get("/api/library", params={"q": "белый дождь"}, headers=auth_headers()).json()
+    assert [row["path"] for row in rows] == ["A/Singles/2.m4a", "A/Singles/1.m4a"]
 
 
 def test_library_rows_have_size_and_stamp(client):

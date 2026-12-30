@@ -5,11 +5,13 @@ value, so redirecting the library in a test redirects it for this module too.
 """
 
 import logging
+import re
 import shutil
 import threading
 import time
 import unicodedata
 from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -387,6 +389,49 @@ def fold(text: str) -> str:
     as «е» plus a combining mark, and «й» the same way.
     """
     return unicodedata.normalize("NFC", text).lower().replace("ё", "е")
+
+
+# Без пробелов сравнивается только длинное: у короткого нашёлся бы стык чужих
+# слов («nl» — в «Moon Light»).
+SEARCH_TIGHT_MIN = 5
+
+
+@lru_cache(maxsize=8192)
+def _word_forms(folded: str) -> tuple[str, str]:
+    """Слова через пробел (с пробелом впереди) и они же слитно."""
+    words = "".join(f" {word}" for word in re.findall(r"\w+", folded.replace("_", " ")))
+    return words, words.replace(" ", "")
+
+
+def matches(haystack: str, needle: str) -> bool:
+    """Найдено ли набранное. Обе строки — уже через ``fold``.
+
+    Подряд, как набрано; или все слова в любом порядке («Гной темный принц» —
+    это «тёмный принц — гной»), каждое — началом слова; или слитно («Бла бла
+    бла» — это «БлаБлаБла»). Плеер сравнивает так же (app.js, matchesText).
+    """
+    if needle in haystack:
+        return True
+    want, want_tight = _word_forms(needle)
+    if not want:
+        return False
+    has, has_tight = _word_forms(haystack)
+    if all(f" {word}" in has for word in want.split()):
+        return True
+    return len(want_tight) >= SEARCH_TIGHT_MIN and want_tight in has_tight
+
+
+# Что из строки индекса видит страница.
+PUBLIC_KEYS = (
+    "path", "artist", "albumartist", "title", "album", "track", "duration",
+    "added", "source", "size", "stamp",
+)  # fmt: skip
+
+
+def public_row(row: dict) -> dict:
+    # albumartist нужен для группировки по альбомам: у трека с фитом
+    # artist — это "A • B", а альбом всё равно принадлежит одному.
+    return {key: row[key] for key in PUBLIC_KEYS}
 
 
 def library_counts() -> tuple[int, int]:

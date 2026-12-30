@@ -61,33 +61,11 @@ def list_library(
     rows = library.library_index()
     if sort == "new":
         rows = sorted(rows, key=lambda r: r.get("added") or 0, reverse=True)
-    out = []
-    for row in rows:
-        if needle and needle not in row["haystack"]:
-            continue
-        # albumartist нужен для группировки по альбомам: у трека с фитом
-        # artist — это "A • B", а альбом всё равно принадлежит одному.
-        out.append(
-            {
-                k: row[k]
-                for k in (
-                    "path",
-                    "artist",
-                    "albumartist",
-                    "title",
-                    "album",
-                    "track",
-                    "duration",
-                    "added",
-                    "source",
-                    "size",
-                    "stamp",
-                )
-            }
-        )
-        if len(out) >= limit:
-            break
-    return out
+    if needle:
+        rows = [row for row in rows if library.matches(row["haystack"], needle)]
+        # Найденное подряд, как набрано, — впереди найденного по словам.
+        rows.sort(key=lambda row: needle not in row["haystack"])
+    return [library.public_row(row) for row in rows[: max(1, limit)]]
 
 
 @router.get("/api/track")

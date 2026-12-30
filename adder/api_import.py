@@ -42,9 +42,36 @@ class AddRequest(BaseModel):
     links: list[str]
 
 
+def _tracks_by_source() -> dict[str, dict]:
+    """Ссылка → трек фонотеки, скачанный по ней."""
+    return {row["source"]: row for row in library.library_index() if row.get("source")}
+
+
+def _why_not(link: str, task: dict | None, owned: dict[str, dict]) -> dict | None:
+    """Почему эту ссылку не качать; None — качать.
+
+    «active» — уже в работе, «have» — трек уже в фонотеке (``track`` — его
+    строка, как в /api/library; нет строки — файл есть, а индекс его не видит).
+    """
+    if link in runtime.PROCESSING_URLS:
+        return {"why": "active"}
+    row = owned.get(link)
+    if row is None and (task is None or _can_requeue(task)):
+        return None
+    if row is None and task is not None and task["status"] != "done":
+        return {"why": "active"}
+    if row is None and task is not None and task["result_path"]:
+        row = library.row_for(task["result_path"])
+    return {"why": "have", "track": library.public_row(row) if row else None}
+
+
 @router.post("/api/add")
 def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
-    """Add YouTube links to queue (Problem #19: API auth)."""
+    """Add YouTube links to queue (Problem #19: API auth).
+
+    ``skipped`` — что не поставлено и почему (_why_not). Раньше такие ссылки
+    пропускались молча, и страница показывала «В очереди» тому, чего там нет.
+    """
     # Problem #9: Check request limits
     if len(req.links) > config.MAX_LINKS_PER_REQUEST:
         raise HTTPException(
@@ -88,25 +115,24 @@ def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
             ) from exc
 
     ids = []
-    for link in links:
+    skipped = []
+    owned = _tracks_by_source() if links else {}
+    for link in dict.fromkeys(links):
         # Problem #7: Check for duplicate URLs already in queue/processing
         with runtime.FILE_LOCK:
-            if link in runtime.PROCESSING_URLS:
-                continue  # Skip duplicate
-
-            # Check if URL already exists in database.
-            # Failed tasks can be explicitly retried by re-submitting the URL.
+            # and in the database. Failed tasks can be explicitly retried by
+            # re-submitting the URL.
             existing = db.db_query(
                 "SELECT id, status, result_path FROM tasks WHERE url = ?",
                 (link,),
             )
+            reason = _why_not(link, existing[0] if existing else None, owned)
+            if reason is not None:
+                skipped.append({"url": link, **reason})
+                continue
 
             if existing:
                 task = existing[0]
-
-                if not _can_requeue(task):
-                    continue  # Skip active/completed duplicate
-
                 # Reuse the existing failed task instead of inserting a
                 # second row, which would violate the UNIQUE(url) index.
                 tid = task["id"]
@@ -122,12 +148,21 @@ def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
             runtime.PROCESSING_URLS.add(link)
             ids.append(tid)
 
-    return {"added": ids}
+    return {"added": ids, "skipped": skipped}
 
 
 @router.get("/api/tasks")
 def tasks(authenticated: bool = Depends(verify_token)):
-    rows = db.db_query("SELECT * FROM tasks ORDER BY id DESC LIMIT 50")
+    # Незаконченное и готовое — порознь, и свежее — по времени, а не по номеру:
+    # у задачи, поставленной заново, номер прежний, и за полусотней новых её не
+    # было видно; а большой импорт вытеснял «Недавно добавлены» целиком.
+    rows = db.db_query(
+        "SELECT * FROM tasks WHERE status != 'done' ORDER BY CASE status"
+        " WHEN 'downloading' THEN 0 WHEN 'tagging' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,"
+        " updated_at DESC, id DESC LIMIT 50"
+    ) + db.db_query(
+        "SELECT * FROM tasks WHERE status = 'done' ORDER BY updated_at DESC, id DESC LIMIT 50"
+    )
     for row in rows:
         row["gone"] = row["status"] == "done" and _can_requeue(row)
     # «Заменён» — по исчезнувшим, одной пачкой запросов: по запросу-другому на
@@ -585,11 +620,36 @@ def search(q: str, limit: int = 8, authenticated: bool = Depends(verify_token)):
     The results are shown so a person can choose between them. Two uploads of
     the same song differ in length and in channel, and picking automatically is
     what filled the library with live versions the last time it was tried.
+
+    ``have`` (строка фонотеки) и ``active`` — у того, что качать незачем.
     """
     try:
-        return {"results": sources.search_youtube(q, limit=limit)}
+        results = sources.search_youtube(q, limit=limit)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)[:300]) from exc
+    return {"results": _mark_known(results)}
+
+
+def _mark_known(results: list[dict]) -> list[dict]:
+    owned = _tracks_by_source()
+    marks = ",".join("?" * len(results))
+    tasks = {
+        row["url"]: row
+        for row in db.db_query(
+            f"SELECT url, status, result_path FROM tasks WHERE url IN ({marks})",
+            tuple(row["url"] for row in results),
+        )
+    }
+    marked = []
+    for result in results:
+        reason = _why_not(result["url"], tasks.get(result["url"]), owned)
+        if reason is None:
+            marked.append(result)
+        elif reason["why"] == "active":
+            marked.append({**result, "active": True})
+        else:
+            marked.append({**result, "have": reason["track"] or {}})
+    return marked
 
 
 class PlaylistImportRequest(BaseModel):

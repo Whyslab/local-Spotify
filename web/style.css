@@ -2172,6 +2172,16 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
     color: var(--text-3);
     font-size: 12px;
 }
+/* Найденное на YouTube: версии песни отличаются хвостом названия — на телефоне
+   он был обрезан. А слово на кнопке меняется по ходу загрузки — в одну строку. */
+#searchResults [data-url] .track-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+#searchResults [data-url] > button { flex: none; white-space: nowrap; }
 
 /* Метка трека, которого нет в подборке: подобран из фонотеки. */
 .queue-outside {

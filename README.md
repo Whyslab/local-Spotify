@@ -252,7 +252,7 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | --- | --- | --- |
 | `GET` | `/health` | Status of the service, database, library, ffmpeg, JS runtime and queue |
 | `POST` | `/api/add` | Add one or more YouTube links |
-| `GET` | `/api/tasks` | The 50 most recent tasks and their status |
+| `GET` | `/api/tasks` | Up to 50 unfinished tasks and the 50 finished last, with their status |
 | `POST` | `/api/tasks/retry-failed` | Queue every failed task again (also a button in the panel) |
 | `GET` | `/api/duplicates` | Tracks stored with a "looks like one you have" warning, each beside its twin |
 | `POST` | `/api/duplicates/resolve` | `{"task", "keep": "new"\|"existing"\|"both"}`: the other copy goes to `trash/`, playlists follow |
@@ -276,7 +276,7 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `POST` | `/api/plays` | Record a finished or abandoned track |
 | `GET` | `/api/plays/stats` | Skip rate overall and per queue kind |
 | `POST` | `/api/import` | Take audio files from disk through the same pipeline |
-| `GET` | `/api/search` | Look for a track on YouTube without downloading |
+| `GET` | `/api/search` | Look for a track on YouTube without downloading; marks what is already in the library (`have`) or on its way (`active`) |
 | `POST` | `/api/import-playlist` | Queue a whole playlist from one link: YouTube (including YouTube Music albums), Spotify, or a Deezer album. YouTube and Spotify run in the background (answer 202 with a job id; capped by `MAX_QUEUE_SIZE`) |
 | `GET` | `/api/import-playlist/{job}` | Progress and result of that import: read / queued / not found / did not fit. 404 after a service restart |
 | `GET` | `/api/albums/search?q=` | Albums on Deezer matching free text, to choose one |
@@ -323,10 +323,10 @@ curl -X POST http://127.0.0.1:8787/api/add \
 ```
 
 ```json
-{ "added": [12, 13] }
+{ "added": [12], "skipped": [{ "url": "https://www.youtube.com/watch?v=anotherVideoId", "why": "have", "track": { "path": "Artist/Singles/Title.m4a", "title": "Title" } }] }
 ```
 
-Only links to `youtube.com`, `m.youtube.com`, `music.youtube.com` and `youtu.be` are accepted. Shorts, live and embed links (`/shorts/ID`, `/live/ID`, `/embed/ID`) are accepted too. Different URL forms pointing at the same video are canonicalised, so they do not create duplicate tasks. Re-submitting a link whose task has already completed or is still running is ignored; a link whose task ended in `error` can be re-submitted to queue it again.
+Only links to `youtube.com`, `m.youtube.com`, `music.youtube.com` and `youtu.be` are accepted. Shorts, live and embed links (`/shorts/ID`, `/live/ID`, `/embed/ID`) are accepted too. Different URL forms pointing at the same video are canonicalised, so they do not create duplicate tasks. A link that is not queued comes back in `skipped` with the reason: `active` — already on its way, `have` — already in the library (`track` is its row). A link whose task ended in `error`, or whose track was deleted since, can be re-submitted to queue it again.
 
 </details>
 

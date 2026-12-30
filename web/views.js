@@ -1585,7 +1585,10 @@ async function fillSearch() {
         });
     }
     const hit = (s) => foldText(s).includes(q);
-    const tracks = rows.filter((t) => foldedTrack(t).includes(q)).slice(0, 60);
+    /* Найденное подряд, как набрано, — впереди найденного по словам (matchesText). */
+    const found = rows.filter((t) => matchesText(foldedTrack(t), q));
+    const exact = (t) => foldedTrack(t).includes(q);
+    const tracks = [...found.filter(exact), ...found.filter((t) => !exact(t))].slice(0, 60);
     const groups = labGroups(rows);
     const artists = groups.artists.filter((a) => hit(a.name)).slice(0, 12);
     const albums = groups.albums.filter((g) => g.tracks.length > 1 && (hit(g.album) || hit(g.artist))).slice(0, 12);

@@ -699,7 +699,8 @@ FAKE_COVERS_JS = """async ({list, delay = 120, batch = 'ok', later = [], library
         c.peak = Math.max(c.peak, c.inflight);
         const done = () => { c.inflight -= 1; if (single) c.singlesInflight -= 1; };
         return new Promise((ok, fail) => {
-            const timer = setTimeout(() => {
+            const answer = () => {
+                if (c.hold) { timer = setTimeout(answer, 10); return; }  // сервер молчит, пока листают
                 done();
                 c.delivered += single ? 1 : items.length;
                 if (single) { ok(new Response(png)); return; }
@@ -712,7 +713,8 @@ FAKE_COVERS_JS = """async ({list, delay = 120, batch = 'ok', later = [], library
                 const pictures = head.items.filter((item) => item.length).map(() => png);
                 ok(new Response(new Blob([size, bytes, ...pictures]),
                     {headers: {'Content-Type': 'application/octet-stream'}}));
-            }, single || batchDelay === null ? delay : batchDelay);
+            };
+            let timer = setTimeout(answer, single || batchDelay === null ? delay : batchDelay);
             if (options.signal) options.signal.addEventListener('abort', () => {
                 clearTimeout(timer); done(); c.aborted += 1;
                 fail(new DOMException('aborted', 'AbortError'));
@@ -747,18 +749,27 @@ def test_fast_scroll_requests_only_visible_covers(page, cpu):
     page.evaluate("switchView('viewLibrary')")
     page.wait_for_function("document.querySelectorAll('#library .track').length === 200")
     # 4: the phone's processor. A slow step outlasts the 50 ms quiet, and the
-    # queue is served mid-flick: what it sends must still be given up.
+    # queue is served mid-flick: what it sends must still be given up. Nothing is
+    # answered until the flick is over: on a busy machine it lasts longer than an
+    # answer takes, and the test counted covers that had every right to arrive.
     page.context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
     page.evaluate(
         f"""async () => {{
             const box = {_scroller_of("#library")};
+            window.__covers.hold = true;
             for (let i = 0; i < 40; i++) {{
                 box.scrollTop += 600;
                 await new Promise((r) => setTimeout(r, 16));
             }}
+            // Два кадра: ушедшие с экрана строки отказались от своего.
+            const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+            await frame();
+            await frame();
+            window.__covers.hold = false;
         }}"""
     )
-    page.wait_for_timeout(1500)
+    page.wait_for_function(ON_SCREEN_COVERED_JS)
+    page.wait_for_timeout(1000)  # and the rest that was asked for
     covers = page.evaluate("window.__covers")
     on_screen = _on_screen_covered(page)
     assert on_screen and all(on_screen), on_screen  # what is on screen did arrive
@@ -3906,40 +3917,43 @@ def test_search_debounce_within_budget(page):
     """Typing waited 300 ms (library) and 120 ms (search page) before
     searching at all: the whole 150 ms budget went before any work began.
     The library asks the server at once: with the phone's 60 ms network a
-    30 ms pause left it at 144-152 ms (honest latency, 08.10.2026)."""
+    30 ms pause left it at 144-152 ms (honest latency, 08.10.2026).
+
+    Раньше, чем сработает наш таймер на предел, а не «меньше стольких мс»:
+    занятая машина задерживает оба, но их порядок не меняет."""
     page.evaluate(
         """() => {
             window.__asked = {};
             const real = window.fetch;
             window.fetch = (url, options) => {
                 if (String(url).startsWith('/api/library?') && String(url).includes('q=zz')) {
-                    window.__asked.library = window.__asked.library || performance.now();
+                    window.__asked.library = true;
                 }
                 return real(url, options);
             };
             const index = window.labIndex;
             window.labIndex = () => {
-                if (searchQueryText === 'zz') window.__asked.everywhere = window.__asked.everywhere || performance.now();
+                if (searchQueryText === 'zz') window.__asked.everywhere = true;
                 return index();
             };
         }"""
     )
-    typed = """(sel) => {
+    typed = """([sel, name, limit]) => {
         const field = document.querySelector(sel);
         field.value = 'zz';
-        window.__typed = performance.now();
+        window.__inTime = null;
+        setTimeout(() => { window.__inTime = Boolean(window.__asked[name]); }, limit);
         field.dispatchEvent(new Event('input', {bubbles: true}));
     }"""
     open_library(page)
-    page.evaluate(typed, "#librarySearch")
-    page.wait_for_function("window.__asked.library")
-    library_wait = page.evaluate("window.__asked.library - window.__typed")
+    page.evaluate(typed, ["#librarySearch", "library", 15])
+    page.wait_for_function("window.__inTime !== null")
+    assert page.evaluate("window.__inTime"), "фонотека: пауза перед поиском"
     page.evaluate("switchView('viewSearch')")
     page.wait_for_selector("#searchEverywhere")
-    page.evaluate(typed, "#searchEverywhere")
-    page.wait_for_function("window.__asked.everywhere")
-    everywhere_wait = page.evaluate("window.__asked.everywhere - window.__typed")
-    assert library_wait < 15 and everywhere_wait < 100, (library_wait, everywhere_wait)
+    page.evaluate(typed, ["#searchEverywhere", "everywhere", 100])
+    page.wait_for_function("window.__inTime !== null")
+    assert page.evaluate("window.__inTime"), "«Поиск»: пауза длиннее 100 мс"
 
 
 def test_search_after_idle_uses_stale_index(page):
@@ -3986,11 +4000,12 @@ def test_search_groups_computed_once(page):
             labTracksAt = Date.now();
             window.__grouped = {artists: 0, albums: 0};
             const artists = window.groupArtists, albums = window.groupIntoAlbums;
-            // Только по этой выборке: главная догружается фоном и группирует
-            // свои строки — она и давала 2 вместо 1 (тест плавал, 1 из 6).
+            // Только группировка для поиска (labGroups): главная, перерисованная
+            // фоном, группирует ту же выборку сама — она и давала 2 вместо 1.
             const mine = labTracks;
-            window.groupArtists = (r) => { if (r === mine) window.__grouped.artists += 1; return artists(r); };
-            window.groupIntoAlbums = (r) => { if (r === mine) window.__grouped.albums += 1; return albums(r); };
+            const search = (r) => r === mine && new Error().stack.includes('labGroups');
+            window.groupArtists = (r) => { if (search(r)) window.__grouped.artists += 1; return artists(r); };
+            window.groupIntoAlbums = (r) => { if (search(r)) window.__grouped.albums += 1; return albums(r); };
         }""",
         _fake_rows(30),
     )
@@ -5160,6 +5175,170 @@ def test_a_line_of_the_lyrics_is_found_everywhere_search_is(page, server):
     )
     assert visible == [LOUD_PATH]
     assert page.locator("#playlistFilterEmpty").is_hidden()
+    page.locator("#librarySearch").fill("")
+    page.evaluate("runSearchHere()")
+    _api(server, "DELETE", "/api/playlists/" + name)
+
+
+# --- Поиск на YouTube: добавить ------------------------------------------------
+
+YT = "https://www.youtube.com/watch?v="
+
+
+def _youtube_finds(page, monkeypatch, *found):
+    """Выдача YouTube — своя: (номер ролика, название)."""
+    from adder import sources
+
+    rows = [{"url": YT + v, "title": t, "channel": "Канал", "duration": 200} for v, t in found]
+    monkeypatch.setattr(sources, "search_youtube", lambda q, limit=8: [dict(r) for r in rows])
+    page.evaluate("switchView('viewAdd')")
+    page.locator("#searchQuery").fill("что-нибудь")
+    page.locator("#searchQuery").press("Enter")
+    page.locator("#searchResults .track").nth(len(found) - 1).wait_for()
+    return page.locator("#searchResults .track")
+
+
+@pytest.fixture
+def no_tasks_left():
+    yield
+    db.db_exec("DELETE FROM tasks WHERE url LIKE ?", (YT + "ui-add%",))
+    for url in [u for u in runtime.PROCESSING_URLS if "ui-add" in u]:
+        runtime.PROCESSING_URLS.discard(url)
+
+
+def test_the_add_button_tells_the_truth_all_the_way(page, monkeypatch, no_tasks_left):
+    row = _youtube_finds(page, monkeypatch, ("ui-add-new1", "Новая песня")).first
+    button = row.locator("button")
+    button.click()
+    page.wait_for_function(
+        "document.querySelector('#searchResults button').textContent === 'В очереди'"
+    )
+    # И в загрузках внизу — тоже.
+    page.wait_for_function("document.querySelectorAll('#tasks .track').length > 0")
+    [task] = db.db_query("SELECT id FROM tasks WHERE url = ?", (YT + "ui-add-new1",))
+    for status, label in (("downloading", "Качаю…"), ("tagging", "Теги…")):
+        db.task_update(task["id"], status=status)
+        page.evaluate("tasks()")
+        page.wait_for_function(
+            f"document.querySelector('#searchResults button').textContent === '{label}'"
+        )
+    db.task_update(task["id"], status="error", error="Видео недоступно")
+    page.evaluate("tasks()")
+    page.wait_for_function(
+        "document.querySelector('#searchResults button').textContent === 'Ещё раз'"
+    )
+    assert "Видео недоступно" in row.inner_text() and button.is_enabled()
+    db.task_update(task["id"], status="done", result_path=LOUD_PATH)
+    page.evaluate("tasks()")
+    page.wait_for_function(
+        "document.querySelector('#searchResults button').textContent === 'Готово'"
+    )
+    assert button.is_disabled()
+
+
+def test_a_found_track_that_is_here_already_plays_instead(page, monkeypatch, no_tasks_left):
+    """«Бла бла бла» (25–28.12.2026): трек был в фонотеке, а кнопка четыре раза
+    ответила «В очереди» — и ничего не появилось."""
+    db.db_exec(
+        "INSERT INTO tasks(url, status, result_path) VALUES (?, 'done', ?)",
+        (YT + "ui-add-have", LOUD_PATH),
+    )
+    rows = _youtube_finds(
+        page, monkeypatch, ("ui-add-have", "LOUD (клип)"), ("ui-add-late", "Успели раньше")
+    )
+    assert "Уже в фонотеке" in rows.first.inner_text()
+    assert "LOUD (клип)" in rows.first.inner_text()
+    assert rows.first.get_by_role("button", name="Добавить").count() == 0
+    rows.first.locator(".track-title").click()
+    page.wait_for_function("player.started && player.queue[player.index].path.includes('Loud')")
+    page.evaluate("player.audio.pause()")
+
+    # Пока смотрели на выдачу, трек появился: нажатие говорит то же самое.
+    db.db_exec(
+        "INSERT INTO tasks(url, status, result_path) VALUES (?, 'done', ?)",
+        (YT + "ui-add-late", QUIET_PATH),
+    )
+    rows.nth(1).get_by_role("button", name="Добавить").click()
+    page.wait_for_function(
+        "document.querySelectorAll('#searchResults .track')[1].textContent.includes('Уже в фонотеке')"
+    )
+    assert page.evaluate("document.activeElement.dataset.trackPath") == QUIET_PATH
+
+
+def test_an_old_answer_does_not_stay_on_the_button(page, monkeypatch, no_tasks_left):
+    """Опрос, ушедший до нажатия, приносит прежнюю ошибку этой ссылки уже
+    после него — следующий опрос должен это исправить."""
+    _youtube_finds(page, monkeypatch, ("ui-add-old1", "Опять"))
+    url = YT + "ui-add-old1"
+    label = "document.querySelector('#searchResults button').textContent"
+    page.evaluate(f"paintSearchTasks([{{ url: '{url}', status: 'error', error: 'прежняя' }}])")
+    assert page.evaluate(label) == "Добавить"  # не нажимали — не о чем и говорить
+    page.locator("#searchResults button").click()
+    page.wait_for_function(f"{label} === 'В очереди'")
+    page.evaluate(f"paintSearchTasks([{{ url: '{url}', status: 'error', error: 'прежняя' }}])")
+    page.evaluate(f"paintSearchTasks([{{ url: '{url}', status: 'queued' }}])")
+    assert page.evaluate(label) == "В очереди"
+
+
+def test_pasted_links_are_told_apart(page):
+    text = page.evaluate(
+        """() => [
+            addedText({ added: [1, 2], skipped: [] }),
+            addedText({ added: [], skipped: [{ why: "have", track: { title: "A" } }] }),
+            addedText({ added: [3], skipped: [{ why: "active" }, { why: "have", track: { title: "A" } },
+                { why: "have", track: { title: "B" } }, { why: "have", track: { title: "C" } },
+                { why: "have", track: { title: "D" } }, { why: "have", track: null }] }),
+            addedText({ added: [], skipped: [{ why: "have", track: null }] }),
+            addedText({}),
+        ]"""
+    )
+    assert text == [
+        "В очереди: 2.",
+        "Уже в фонотеке: «A».",
+        "В очереди: 1. Уже в фонотеке: «A», «B», «C» и ещё 2. Уже качается.",
+        "Уже в фонотеке: 1.",
+        "Ничего не добавлено.",
+    ]
+
+
+def test_the_page_searches_the_way_the_service_does(page):
+    from tests.test_app import SEARCH_CASES
+
+    got = page.evaluate(
+        "(cases) => cases.map(([tags, typed]) => matchesText(foldText(tags), foldText(typed)))",
+        [[tags, typed] for tags, typed, _ in SEARCH_CASES],
+    )
+    assert got == [found for _, _, found in SEARCH_CASES]
+
+
+def test_the_page_and_the_service_find_the_same(page):
+    """Фонотеку ищет сервер, «Поиск» и подборки — страница: найденное в одном
+    месте и пропавшее в другом — та же жалоба."""
+    from test_app import SEARCH_CASES
+
+    found = page.evaluate(
+        "(cases) => cases.map(([tags, typed]) => matchesText(foldText(tags), foldText(typed)))",
+        [[tags, typed] for tags, typed, _ in SEARCH_CASES],
+    )
+    assert found == [want for _, _, want in SEARCH_CASES]
+
+
+def test_words_in_any_order_find_the_track_everywhere(page, server):
+    """Общий поиск и подборка — тем же правилом, что фонотека."""
+    page.evaluate("searchQueryText = ''; switchView('viewSearch'); renderSearch(false)")
+    page.locator("#searchEverywhere").fill("loud loud band")
+    page.locator("#searchBody .track-title", has_text="Loud").first.wait_for()
+    name = "AnyOrder"
+    with contextlib.suppress(Exception):
+        _api(server, "DELETE", "/api/playlists/" + name)
+    _api(server, "POST", "/api/playlists", {"name": name, "paths": [LOUD_PATH, QUIET_PATH]})
+    page.evaluate(f"openPlaylist('{name}')")
+    page.wait_for_selector("#playlistTracks .playlist-track")
+    page.locator("#librarySearch").fill("band loud")
+    page.wait_for_function(
+        "[...document.querySelectorAll('#playlistTracks .playlist-track')]"
+        ".filter(r => !r.hidden).length === 1"
+    )
     page.locator("#librarySearch").fill("")
     page.evaluate("runSearchHere()")
     _api(server, "DELETE", "/api/playlists/" + name)

@@ -228,6 +228,9 @@ def test_the_in_process_search_reads_entries(monkeypatch, tmp_path):
     assert REAL_SEARCH_IN_PROCESS("q", 3) == [{"id": "a"}]
     assert stub.options["cachedir"] == str(tmp_path / "cache" / "yt-dlp")
     assert stub.options["source_address"] == "0.0.0.0"
+    # Сжатие — только то, что умеет сам Python: чужое requests не распакует, если
+    # пакет поставили после запуска службы.
+    assert stub.options["http_headers"] == {"Accept-Encoding": "gzip, deflate"}
 
 
 def test_a_rate_limited_search_does_not_ask_again(monkeypatch):
