@@ -56,8 +56,12 @@ TRACKS = {
     # должен услышать его и записать в журнал.
     "e": "Echo/Singles/Five.opus",
 }
-LEAD, MIX, TAIL = 4.0, 4.0, 10.0  # LEAD и TAIL — как в render_transition.py
-EARLY_END = 6.0  # с от начала связки, когда кончается файл трека "d"
+# TAIL — как в render_transition.py. LEAD там 4 с, здесь 7: за это время страница
+# должна узнать трек по звуку, а время звуковое, настоящее. На занятой машине 4 с не
+# хватало («не успели до начала перехода») — по очереди падали пять разных тестов
+# (под нагрузкой 3 прогона из 4, с семью секундами — 0 из 4; 30.12.2026).
+LEAD, MIX, TAIL = 7.0, 4.0, 10.0
+EARLY_END = LEAD + 2.0  # с от начала связки, когда кончается файл трека "d"
 
 
 def _free_port() -> int:
@@ -91,7 +95,7 @@ def _decode(path: Path, start: float, length: float) -> np.ndarray:
 
 
 def fake_render(job: dict) -> dict:
-    """Связка с теми же краями, что у настоящей: 4 с A, наложение 4 с, 10 с B."""
+    """Связка с теми же краями, что у настоящей: чистое A, наложение 4 с, 10 с B."""
     a, b = Path(job["a"]), Path(job["b"])
     duration = float(
         json.loads(
@@ -101,7 +105,7 @@ def fake_render(job: dict) -> dict:
             ).stdout
         )["format"]["duration"]
     )  # fmt: skip
-    a_from = duration - (EARLY_END if a.name == "Four.opus" else 14.0)
+    a_from = duration - (EARLY_END if a.name == "Four.opus" else LEAD + 10.0)
     tail_a = _decode(a, a_from, LEAD + MIX)
     tail_a = np.pad(tail_a, ((0, max(0, int((LEAD + MIX) * SR) - len(tail_a))), (0, 0)))
     head_b = _decode(b, 0.0, MIX + TAIL)
@@ -1481,6 +1485,21 @@ def test_the_track_that_left_is_no_candidate_for_the_lock_screen(opened):
     assert _power(page) > -40
 
 
+def test_a_track_that_ended_inside_the_transition_leaves_the_lock_screen(opened):
+    """Файл уходящего трека кончился, а связка ещё звучит — до 7 с: на экране
+    блокировки быть тому, кто играет (B под связкой), а не доигравшему."""
+    page, _, _ = opened
+    reach_the_end_of_a(page)
+    candidates = "deck.filter(el => !el.muted && el.currentSrc).map(el => el.paused)"
+    page.wait_for_function("mix.run && mix.run.aEnded")
+    assert page.evaluate(candidates) == [False]
+    page.evaluate("setVolumeFromSlider(40)")  # ползунок «без звука» не снимает
+    assert page.evaluate(candidates) == [False]
+    page.evaluate("player.audio.currentTime = 30")  # вернулись в него — снова со звуком
+    page.wait_for_function("!mix.run && !player.audio.paused")
+    assert page.evaluate("player.index === 0 && !player.audio.muted")
+
+
 def test_a_cancelled_transition_leaves_no_candidate_either(opened):
     page, _, _ = opened
     start_and_reach_the_bridge(page)
@@ -1565,11 +1584,18 @@ def test_a_start_just_before_the_page_is_shown_is_caught_too(pocket):
         }"""
     )
     page.evaluate("__system(player.audio).catch(() => {}); true")
-    page.wait_for_timeout(600)
-    page.evaluate("__show(true)")
+    wait(page, "player.audio.selfStartedAt")
+    # «Полсекунды назад» — числом, а не ожиданием: на занятой машине оно длилось
+    # бы дольше секунды, и это была бы уже музыка, пошедшая в кармане.
+    page.evaluate(
+        "player.audio.selfStartedAt = Date.now() - 500; handoff.lastSent = Date.now(); __show(true)"
+    )
     page.wait_for_timeout(800)
     assert page.evaluate("player.audio.paused")
     assert page.evaluate("window.__claims") == 0  # ноутбук играет дальше
+    # А нажали «играть» сразу же — это уже человек: музыка идёт сюда.
+    page.evaluate("togglePlay()")
+    wait(page, "!player.audio.paused && (window.__claims > 0 || handoff.claimDue)", timeout=6)
 
 
 def test_music_started_in_the_pocket_goes_on(pocket):
@@ -1618,6 +1644,35 @@ def test_a_blink_of_the_system_does_not_stop_the_music(pocket):
     assert page.evaluate("!player.audio.paused")
 
 
+def test_a_blink_during_the_transition_does_not_silence_the_next_track(pocket):
+    """То же посреди перехода: следующий трек уже ведёт запасной элемент, и
+    остановить его — это тишина на стыке, показанный трек стоит на паузе."""
+    page, _ = pocket
+    wait(page, "mix.prep && mix.prep.status === 'ready'")
+    # Моргает сама страница в первый миг стыковки: до него mixDock включил бы B
+    # сам, а из Python сюда не успеть — проверка проходила бы и без лечения.
+    page.evaluate(
+        """() => {
+            player.audio.currentTime = mix.prep.plan.a_from - 1.0;
+            window.__blinked = false;
+            const watch = setInterval(async () => {
+                if (!(mix.run && mix.run.trace)) return;
+                clearInterval(watch);
+                const el = mix.run.b;
+                HTMLMediaElement.prototype.pause.call(el);
+                await new Promise((r) => el.addEventListener('pause', r, { once: true }));
+                await new Promise((r) => setTimeout(r, 120));
+                __system(el).catch(() => {});
+                window.__blinked = true;
+            }, 5);
+        }"""
+    )
+    wait(page, "window.__blinked")
+    wait(page, "player.index === 1 && !mix.run")
+    page.wait_for_timeout(800)
+    assert page.evaluate("!player.audio.paused")
+
+
 def test_quick_presses_are_still_the_persons(pocket):
     """Пауза и снова «играть» подряд сразу после открытия: оба события «play»
     вызваны нажатием, хотя между ними была пауза."""
@@ -1635,6 +1690,7 @@ def test_the_empty_spare_never_plays_by_itself(pocket):
     """Запасной элемент система «включает» и пустым (журнал айфона: paused
     false, сети нет) — и держала бы его кандидатом на экран блокировки."""
     page, _ = pocket
+    page.evaluate("pageShownAt = 0")  # открыли давно: ловит правило запасного, а не открытия
     page.evaluate("__system(spareDeck()).catch(() => {}); true")
     page.wait_for_timeout(300)
     assert page.evaluate("spareDeck().paused && !player.audio.paused")

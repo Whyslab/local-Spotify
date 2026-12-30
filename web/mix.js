@@ -1,4 +1,4 @@
-/* ---------------- Переход «как диджей» (только ноутбук) ----------------
+/* ---------------- Переход «как диджей» ----------------
  *
  * Треки по-прежнему играет <audio>. На стыке звук ненадолго берёт связка —
  * короткий кусок, сведённый службой (scripts/render_transition.py): чистый
@@ -309,7 +309,7 @@ function mixVolume(el, level, glide = false) {
     const n = mix.nodes.get(el);
     if (!n) return false;
     el.volume = 1;
-    el.muted = false;
+    el.muted = Boolean(mix.run && mix.run.aEnded && mix.run.a === el);  // mixOwnsEnd
     const now = mix.ctx.currentTime;
     if (!n.held) {
         const to = player.muted ? 0 : level;
@@ -478,6 +478,9 @@ function mixOwnsEnd() {
         return false;
     }
     run.aEnded = true;
+    /* Звучит уже связка, а B играет под ней: на экране блокировки быть ему, а
+     * не доигравшему A — иначе до 7 с там треугольник (см. restDeck). */
+    run.a.muted = true;
     return true;
 }
 

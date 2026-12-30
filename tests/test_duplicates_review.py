@@ -104,6 +104,16 @@ def test_keeping_both_only_clears_the_question(pair):
     assert duplicates.pairs() == []
 
 
+@pytest.mark.parametrize("keep", ["both", "existing"])
+def test_answering_an_old_question_does_not_make_the_track_new(pair, keep):
+    """Готовые задачи показаны по времени: снятая пометка ставила октябрьский
+    трек первым в «Недавно добавлены»."""
+    db.db_exec("UPDATE tasks SET updated_at = '2026-10-01 00:00:00' WHERE id = ?", (pair,))
+    duplicates.resolve(pair, keep)
+    [task] = db.db_query("SELECT updated_at FROM tasks WHERE id = ?", (pair,))
+    assert task["updated_at"] == "2026-10-01 00:00:00"
+
+
 def test_a_pair_whose_twin_was_deleted_meanwhile_goes_away(pair):
     library.delete_track("Artist/Singles/Song.m4a")
     library.invalidate_library_index()

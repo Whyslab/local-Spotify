@@ -127,6 +127,8 @@ def process(tid: int, url: str):
                         extra={"task_id": tid},
                     )
                     db.task_update(tid, error="", error_type="", result_path=existing)
+                    if not own_link:
+                        db.task_update(tid, warning=ingest.already_had(existing))
                     # Замена ссылкой на трек, который уже есть: он и встаёт на
                     # место старого. Раньше задача молча кончалась «готово».
                     # До «готово»: плеер по нему читает, чем кончилась замена.

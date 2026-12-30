@@ -356,6 +356,8 @@ function humanError(e) {
     const text = String((e && e.message) || (typeof e === "string" ? e : "") || "");
     if (/\bErrno 28\b|No space left/i.test(text)) return "На сервере кончилось место";
     if (/confirm your age|age.restricted/i.test(text)) return "YouTube просит подтвердить возраст — это видео так не скачать";
+    if (/not a bot/i.test(text)) return "YouTube принял нас за робота — попробуй позже";
+    if (/^ERROR:/.test(text) && /members.only|sign in to/i.test(text)) return "YouTube просит вход — это видео так не скачать";
     const passing = /HTTP Error (429|5\d\d)|try again later|rate.?limit|requested format/i.test(text);
     if (/^ERROR:/.test(text) && !passing && /private|unavailable|not available|does not exist|removed/i.test(text)) return "На YouTube это закрыто или удалено";
     // Сырое от yt-dlp; русским в нём бывает только системное «Имя неизвестно».
@@ -616,7 +618,10 @@ function isPlaylistLink(link) {
         || /deezer\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?album\/\d+/.test(link);
 }
 
+let addingLinks = false;  // второе нажатие, пока идёт первое, ответило бы «Уже качается»
+
 async function addTracks() {
+    if (addingLinks) return;
     const field = document.getElementById("links");
     const links = field.value.split("\n").map(x => x.trim()).filter(Boolean);
     const result = document.getElementById("addResult");
@@ -636,6 +641,7 @@ async function addTracks() {
     }
 
     result.textContent = "Отправляю…";
+    addingLinks = true;
     try {
         const r = await fetch("/api/add", {
             method: "POST",
@@ -655,6 +661,8 @@ async function addTracks() {
         health();  // новая загрузка — в рельсе сразу, не через полминуты
     } catch (e) {
         result.textContent = humanError(e);
+    } finally {
+        addingLinks = false;
     }
 }
 
@@ -687,10 +695,9 @@ const STATUS_LABEL = {
     replaced: "заменён",
 };
 
-/* Что действительно ждёт работы. Готовое сюда не входит: /api/tasks отдаёт
- * последние пятьдесят задач любого состояния, и раньше все пятьдесят попадали
- * в «Очередь» — со счётчиком «50» и готовыми треками в списке. Выглядело это
- * как «трек висит в очереди», хотя он уже лежал в фонотеке.
+/* Что действительно ждёт работы. Готовое сюда не входит: /api/tasks отдаёт и
+ * его (последние пятьдесят), и раньше всё это попадало в «Очередь» — трек
+ * «висел в очереди», хотя уже лежал в фонотеке.
  *
  * Ошибка остаётся здесь намеренно: это незаконченная работа, о ней надо знать. */
 const QUEUE_STATUSES = new Set(["queued", "downloading", "tagging", "error"]);
@@ -1018,7 +1025,8 @@ function trackRow({ title, artist, status, error, warning }) {
     if (status === "error" && error) {
         const errEl = document.createElement("div");
         errEl.className = "track-album track-why";
-        errEl.textContent = error;
+        errEl.textContent = humanError(error);
+        errEl.title = error;  // слова самого yt-dlp — для разбора
         info.appendChild(errEl);
     }
 
@@ -1481,7 +1489,7 @@ function wordForms(folded) {
     if (!forms) {
         const words = (folded.match(/[\p{L}\p{N}]+/gu) || []).map((word) => " " + word).join("");
         forms = { words, tight: words.replaceAll(" ", "") };
-        if (wordFormsKnown.size > 8192) wordFormsKnown.clear();
+        if (wordFormsKnown.size > 32768) wordFormsKnown.clear();
         wordFormsKnown.set(folded, forms);
     }
     return forms;
@@ -1658,19 +1666,10 @@ async function markPlaylistLyricHits(needle) {
     if (added && empty) empty.hidden = true;
 }
 
-/* Совпадение по тексту строки целиком: в ней и название, и артист, и альбом. */
+/* По самому треку, а не по тексту строки: там название и артист склеены
+ * («Гнойтёмный принц0:05»), и «тёмный принц гной» в подборке не находился. */
 function rowMatches(row, needle) {
-    if (!needle) return true;
-    /* Свёрнутый текст строки — один раз на строку: 1100 строк «Любимого» на
-     * каждую букву сворачивались заново. Строку меняет только пересборка
-     * списка, а она делает новые узлы. */
-    if (typeof row._fold !== "string") {
-        /* Строчка песни под строкой — не название: её не сравниваем. */
-        const quote = typeof row.querySelector === "function" ? row.querySelector(".lyric-quote") : null;
-        const text = quote ? row.textContent.replace(quote.textContent, "") : row.textContent;
-        row._fold = foldText(text);
-    }
-    return matchesText(row._fold, needle);
+    return !needle || matchesText(foldedTrack(row.track), needle);
 }
 
 /* Строки прячем, а не пересобираем список: у каждой строки записан её номер в
@@ -3656,7 +3655,8 @@ async function runSearch() {
         if (ticket !== searchTicket) return;
         if (!r.ok) { note.textContent = humanError(data.detail || ("Ошибка " + r.status)); return; }
         note.textContent = data.results.length ? "" : "Ничего не нашлось.";
-        for (const item of data.results) box.appendChild(searchRow(item));
+        const owned = [];  // что из найденного уже есть — одной очередью
+        for (const item of data.results) box.appendChild(searchRow(item, owned));
     } catch (e) {
         if (ticket === searchTicket) note.textContent = humanError(e);
     }
@@ -3665,8 +3665,8 @@ async function runSearch() {
 /* The choice is deliberately the user's: two uploads of one song differ in
  * length and in channel, and picking automatically is what filled the library
  * with live versions the last time. */
-function searchRow(item) {
-    if (item.have && item.have.path) return ownedRow(item.have, item);
+function searchRow(item, owned = []) {
+    if (item.have && item.have.path) return ownedRow(item.have, item, owned);
     const row = document.createElement("div");
     row.className = "track";
 
@@ -3714,9 +3714,9 @@ function searchRow(item) {
             if (!skipped) show("В очереди", true);
             else if (skipped.why === "active") show("Качается", true);
             else if (skipped.track) {
-                const owned = ownedRow(skipped.track, item);
-                row.replaceWith(owned);
-                if (focused) owned.focus();
+                const here = ownedRow(skipped.track, item, owned);
+                row.replaceWith(here);
+                if (focused) here.focus();
             } else show("Уже есть", true);
         } catch (e) {
             /* Не вышло — пусть можно нажать ещё раз, а не застрять. */
@@ -3727,7 +3727,10 @@ function searchRow(item) {
     row.dataset.url = item.url;
     row.paintTask = (task) => {
         if (task.status === "error") show("Ещё раз", false, humanError(task.error || "Не скачалось"));
-        else if (task.status === "done") show(task.gone ? "Добавить" : "Готово", !task.gone);
+        else if (task.status === "done" && !task.gone) {
+            show("Готово", true);
+            showAdded(row, task, item, owned);
+        } else if (task.status === "done") show("Добавить", false);
         else show(SEARCH_TASK_LABEL[task.status] || "В очереди", true);
     };
 
@@ -3739,13 +3742,27 @@ const SEARCH_TASK_LABEL = { queued: "В очереди", downloading: "Кача�
 
 /* Найденное, что уже лежит в фонотеке: сама её строка — играет по нажатию, а в
  * «⋯» есть «В подборку». Своего названия у ролика нет — оно в подписи. */
-function ownedRow(track, item) {
-    const row = libraryRow(track, [track]);
+function ownedRow(track, item, owned, words = "Уже в фонотеке") {
+    if (!owned.some((known) => known.path === track.path)) owned.push(track);
+    const row = libraryRow(track, owned);
     const note = document.createElement("div");
     note.className = "result-meta owned-note";
-    note.textContent = "Уже в фонотеке" + (item.title && item.title !== track.title ? ` · на YouTube «${item.title}»` : "");
+    note.textContent = words + (item.title && item.title !== track.title ? ` · на YouTube «${item.title}»` : "");
     row.querySelector(".track-info").appendChild(note);
     return row;
+}
+
+/* Скачалось — на месте найденного встаёт сам трек: послушать можно сразу. */
+async function showAdded(row, task, item, owned) {
+    if (row.added || !task.result_path) return;
+    row.added = true;
+    try {
+        const r = await fetch("/api/track?path=" + encodeURIComponent(task.result_path), { headers: headers() });
+        if (!r.ok) throw new Error(String(r.status));
+        const track = await r.json();
+        const words = (task.warning || "").startsWith("Уже был") ? "Уже был в фонотеке" : "Добавлено в фонотеку";
+        if (row.isConnected) row.replaceWith(ownedRow(track, item, owned, words));
+    } catch (e) { row.added = false; /* «Готово» и так стоит; следующий опрос повторит */ }
 }
 
 /* Загрузка видна там же, где нажали: список загрузок на телефоне — далеко

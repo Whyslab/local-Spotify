@@ -237,6 +237,16 @@ def test_a_playlist_cannot_point_outside_the_library():
     assert playlists._clean_paths(fine) == fine
 
 
+def test_a_zero_byte_in_a_path_is_a_refusal_not_a_crash():
+    from fastapi import HTTPException
+
+    from adder import library
+
+    with pytest.raises(HTTPException) as refused:
+        library.library_track("A/\0.m4a")
+    assert refused.value.status_code == 400
+
+
 def test_static_files_never_serve_dotfiles(monkeypatch, tmp_path):
     """web/.omc/… (служебные файлы инструментов) отдавались по /static с 200."""
     from adder import app as app_module
@@ -425,6 +435,8 @@ def test_backup_keeps_the_playlists_of_the_library(tmp_path):
     (project / "adder" / ".env").write_text(
         f'API_TOKEN=x\nLIBRARY_PATH="{library}"  # фонотека\n', encoding="utf-8"
     )
+    (project / "adder" / "artist-photos").mkdir()  # своя шапка: больше её взять негде
+    (project / "adder" / "artist-photos" / "a.png").write_bytes(b"png")
     backups = tmp_path / "backups"
 
     run = subprocess.run(
@@ -435,6 +447,9 @@ def test_backup_keeps_the_playlists_of_the_library(tmp_path):
     )
     assert run.returncode == 0, run.stderr
     (archive,) = backups.glob("m3u_*.tar.gz")
+    (own,) = backups.glob("playlists_*.tar.gz")
+    with tarfile.open(own) as tar:
+        assert "artist-photos/a.png" in tar.getnames()
     with tarfile.open(archive) as tar:
         assert sorted(tar.getnames()) == ["Monday.m3u", "Вечер с пробелом.m3u"]
         member = tar.extractfile("Monday.m3u")

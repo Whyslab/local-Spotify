@@ -2631,9 +2631,10 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .o-recent-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .o-yt { margin: 22px 16px 0; }
 .o-yt-ask { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px; border-radius: 12px; background: var(--fill-2); color: var(--accent); font-size: 16px; }
+.o-yt-ask span { min-width: 0; overflow-wrap: anywhere; }
 .o-yt .o-section { margin-left: -16px; margin-right: -16px; }
 .o-empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
-.o-empty p { margin: 0 auto 16px; max-width: 34ch; font-size: 17px; }
+.o-empty p { margin: 0 auto 16px; max-width: 34ch; font-size: 17px; overflow-wrap: anywhere; }
 .o-empty .o-capsule { margin: 0 auto; }
 
 @media (hover: hover) and (pointer: fine) {

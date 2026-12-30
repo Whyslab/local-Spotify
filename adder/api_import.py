@@ -22,6 +22,7 @@ from . import (
     config,
     db,
     discography,
+    enrich,
     ingest,
     library,
     outside,
@@ -56,12 +57,15 @@ def _why_not(link: str, task: dict | None, owned: dict[str, dict]) -> dict | Non
     if link in runtime.PROCESSING_URLS:
         return {"why": "active"}
     row = owned.get(link)
-    if row is None and (task is None or _can_requeue(task)):
-        return None
-    if row is None and task is not None and task["status"] != "done":
-        return {"why": "active"}
-    if row is None and task is not None and task["result_path"]:
-        row = library.row_for(task["result_path"])
+    if row is None:
+        if task is None or task["status"] == "error":
+            return None
+        if task["status"] != "done":
+            return {"why": "active"}
+        path = _task_track(task)
+        if path is None:
+            return None
+        row = library.row_for(path)
     return {"why": "have", "track": library.public_row(row) if row else None}
 
 
@@ -123,7 +127,7 @@ def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
             # and in the database. Failed tasks can be explicitly retried by
             # re-submitting the URL.
             existing = db.db_query(
-                "SELECT id, status, result_path FROM tasks WHERE url = ?",
+                "SELECT * FROM tasks WHERE url = ?",
                 (link,),
             )
             reason = _why_not(link, existing[0] if existing else None, owned)
@@ -156,8 +160,10 @@ def tasks(authenticated: bool = Depends(verify_token)):
     # Незаконченное и готовое — порознь, и свежее — по времени, а не по номеру:
     # у задачи, поставленной заново, номер прежний, и за полусотней новых её не
     # было видно; а большой импорт вытеснял «Недавно добавлены» целиком.
+    # Упавшее видно две недели: видео, которого больше нет, иначе висело бы вечно.
     rows = db.db_query(
-        "SELECT * FROM tasks WHERE status != 'done' ORDER BY CASE status"
+        "SELECT * FROM tasks WHERE status != 'done' AND NOT (status = 'error'"
+        " AND updated_at < datetime('now', 'localtime', '-14 days')) ORDER BY CASE status"
         " WHEN 'downloading' THEN 0 WHEN 'tagging' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,"
         " updated_at DESC, id DESC LIMIT 50"
     ) + db.db_query(
@@ -175,8 +181,8 @@ def tasks(authenticated: bool = Depends(verify_token)):
 
 @router.get("/api/tasks/{tid}")
 def one_task(tid: int, authenticated: bool = Depends(verify_token)):
-    """Одна задача — плееру, который ждёт свою замену: в общем списке только
-    50 последних, и при большом импорте она из него выпадала."""
+    """Одна задача — плееру, который ждёт свою замену: в общем списке только 50
+    незаконченных и 50 готовых, и при большом импорте она из него выпадала."""
     rows = db.db_query("SELECT * FROM tasks WHERE id = ?", (tid,))
     if not rows:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -202,7 +208,9 @@ def requeue_failed(auto: bool = False) -> list[int]:
     """Queue failed tasks again. Returns the ids that were queued.
 
     By hand (auto=False): every failed task that can be retried. Automatically:
-    only rate-limited ones, an hour after they failed, at most three times.
+    only rate-limited ones and those YouTube took for a robot (28.12.2026: one
+    track of an album; it passes by itself), an hour after they failed, at most
+    three times.
 
     Two kinds are left out on purpose. A failed upload can be retried only while
     its file is still in the import folder. A failed replacement is not retried
@@ -213,7 +221,8 @@ def requeue_failed(auto: bool = False) -> list[int]:
     params: tuple = ()
     if auto:
         sql += (
-            " AND error_type = 'rate_limited' AND COALESCE(auto_requeues, 0) < ?"
+            " AND (error_type = 'rate_limited' OR error LIKE '%not a bot%')"
+            " AND COALESCE(auto_requeues, 0) < ?"
             " AND updated_at <= datetime('now', 'localtime', ?)"
         )
         params = (AUTO_REQUEUE_LIMIT, f"-{AUTO_REQUEUE_AFTER_MINUTES} minutes")
@@ -255,6 +264,19 @@ def retry_failed(authenticated: bool = Depends(verify_token)):
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
+def _task_track(task: dict) -> str | None:
+    """Трек готовой задачи, если он ещё в фонотеке.
+
+    Задачи до 18.09.2026 пути не помнят (209 в живой базе): трек — по ссылке в
+    самом файле или по названию. Иначе удалённый с тех пор вечно «уже есть».
+    """
+    if task["result_path"]:
+        return task["result_path"] if (config.LIBRARY / task["result_path"]).exists() else None
+    return library.find_by_source(task["url"]) or ingest.find_similar_library_track(
+        enrich.split_artists(task["artist"] or ""), task["title"] or "", None
+    )
+
+
 def _can_requeue(task: dict) -> bool:
     """Можно ли поставить задачу с той же ссылкой заново.
 
@@ -264,9 +286,7 @@ def _can_requeue(task: dict) -> bool:
     """
     if task["status"] == "error":
         return True
-    if task["status"] == "done" and task.get("result_path"):
-        return not (config.LIBRARY / task["result_path"]).exists()
-    return False
+    return task["status"] == "done" and _task_track(task) is None
 
 
 def _reset_task(tid: int, keep_album: bool = False) -> None:
@@ -307,9 +327,7 @@ def _queue_source(
     with runtime.FILE_LOCK:
         if source_key in runtime.PROCESSING_URLS:
             return None
-        existing = db.db_query(
-            "SELECT id, status, result_path FROM tasks WHERE url = ?", (source_key,)
-        )
+        existing = db.db_query("SELECT * FROM tasks WHERE url = ?", (source_key,))
         if existing:
             task = existing[0]
             # Замена просит именно эту запись, и в фонотеке её уже нет (это
@@ -636,7 +654,7 @@ def _mark_known(results: list[dict]) -> list[dict]:
     tasks = {
         row["url"]: row
         for row in db.db_query(
-            f"SELECT url, status, result_path FROM tasks WHERE url IN ({marks})",
+            f"SELECT * FROM tasks WHERE url IN ({marks})",
             tuple(row["url"] for row in results),
         )
     }

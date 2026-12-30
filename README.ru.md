@@ -252,7 +252,7 @@ curl -s http://127.0.0.1:8787/health     # {"status":"healthy"}
 | ------ | -------------- | -------------------------------------------- |
 | `GET`  | `/health`      | Статус сервиса, БД, библиотеки, ffmpeg, JS-рантайма и очереди |
 | `POST` | `/api/add`     | Добавить одну или несколько YouTube-ссылок   |
-| `GET`  | `/api/tasks`   | До 50 незаконченных задач и 50 законченных последними, со статусом |
+| `GET`  | `/api/tasks`   | До 50 незаконченных задач (упавшие — две недели) и 50 законченных последними, со статусом |
 | `POST` | `/api/tasks/retry-failed` | Поставить все упавшие задачи заново (есть и кнопка в панели) |
 | `GET` | `/api/duplicates` | Треки с предупреждением «похоже на имеющийся», каждый рядом со своим двойником |
 | `POST` | `/api/duplicates/resolve` | `{"task", "keep": "new"\|"existing"\|"both"}`: второй экземпляр — в `trash/`, подборки следуют за оставленным |
@@ -341,7 +341,7 @@ curl -X POST http://127.0.0.1:8787/api/add \
 | `rate_limited` | да, и ещё раз сама через час (до 3 раз) | YouTube ограничивает запросы (HTTP 429 / «try again later») |
 | `youtube_not_found` | нет | Видео удалено, приватное или заблокировано в регионе |
 | `unsupported_video` | нет | Прямой эфир или видео длиннее `MAX_DURATION_MINUTES` |
-| `youtube_auth_required` | нет | Проверка на бота, возрастное ограничение, только для спонсоров: задай `COOKIES_FROM_BROWSER` |
+| `youtube_auth_required` | проверка на бота — сама через час (до 3 раз); остальное — нет | Проверка на бота, возрастное ограничение, только для спонсоров: задай `COOKIES_FROM_BROWSER` |
 | `dependency_error` | нет | На машине нет ffmpeg/ffprobe |
 | `invalid_url`, `filesystem_error`, `database_error`, `metadata_error`, `internal_error`, `unknown_error` | нет | Смотри лог сервиса по id задачи |
 

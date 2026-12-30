@@ -129,9 +129,10 @@ function restDeck(el) {
 /* ---------------- Сама не включается ----------------
  *
  * Паузу поставили в кармане, а при открытии приложения музыка пошла сама — около
- * 24 раз с 26.11 по 28.12.2026 (журнал). Наш код её не включал: WebKit помнит, что
- * элемент играл до «прерывания» (ухода в фон), и, показав страницу, вызывает
- * play() сам, мимо страницы. Поэтому помним свои запуски: событие «play» без
+ * 24 раз с 26.11 по 28.12.2026 (журнал). Наш код её не включал. Элемент, который
+ * при уходе в фон молчал (на паузе или запасной «как диджей»), WebKit «прерывает»;
+ * заиграл он в кармане — запоминает «играл», пауза там это не стирает, и, показав
+ * страницу, WebKit вызывает play() сам. Поэтому помним свои запуски: событие «play» без
  * них сразу после открытия — чужое, и элемент встаёт обратно. Пошло в кармане
  * (конец звонка, «играть» на экране блокировки) — пусть играет. Система моргнула
  * звуком и сама его вернула — тоже: музыка и не кончалась. */
@@ -159,7 +160,12 @@ function watchSelfStart(el) {
      * другого устройства. */
     el.addEventListener("play", (event) => {
         if (ownStarts.has(el) || el.paused) return;
-        if (el !== player.audio) { el.pause(); return; }  // пустой запасной
+        if (el !== player.audio) {
+            /* Пустой запасной — пусть стоит. А в переходе он уже ведёт следующий
+             * трек: система моргнула и вернула — остановить значит тишина на стыке. */
+            if (!(typeof mix === "object" && mix.run && mix.run.b === el)) el.pause();
+            return;
+        }
         if (!ownPause && Date.now() - pausedAt < SELF_START_EARLY_MS) { ownStarts.add(el); return; }
         el.selfStartedAt = Date.now();
         if (document.hidden || Date.now() - pageShownAt > SELF_START_MS) return;
@@ -175,7 +181,10 @@ function stopSelfStart(el) {
         const now = player.queue[player.index];
         journal("player:self-start", { at: +el.currentTime.toFixed(1), after: Date.now() - pageShownAt }, now ? now.path : "");
     }
-    if (typeof handoff === "object") handoff.claimDue = false;  // «играю здесь» — не о чем
+    if (typeof handoff === "object") {
+        handoff.claimDue = false;     // «играю здесь» — не о чем
+        handoff.lastPlayingAt = 0;    // а нажмут «играть» сразу — заявить (иначе «Продолжили на…»)
+    }
     player.pauseReason = "включилась сама при открытии";
     el.pause();
 }
@@ -187,11 +196,9 @@ document.addEventListener("visibilitychange", () => {
     if (!el.paused && !ownStarts.has(el) && pageShownAt - (el.selfStartedAt || 0) < SELF_START_EARLY_MS) stopSelfStart(el);
 });
 
-/* Сделать el текущим. Состояние «без звука» — кнопка плеера, а не трека. */
+/* Сделать el текущим. Его muted ставит applyVolume: у доигравшего прежнего он
+ * свой (mixOwnsEnd), и копия увела бы новый с экрана блокировки. */
 function swapDeck(el) {
-    const before = player.audio;
-    if (el === before) return;
-    el.muted = before.muted;
     player.audio = el;
 }
 

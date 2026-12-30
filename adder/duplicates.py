@@ -40,7 +40,7 @@ def _similar_path(task: dict) -> str | None:
 
 
 def _clear(tid: int) -> None:
-    db.task_update(tid, warning=None, similar_to=None)
+    db.task_update(tid, touch=False, warning=None, similar_to=None)
 
 
 def describe(path: str) -> dict | None:
@@ -129,7 +129,7 @@ def _resolve(tid: int, keep: str) -> dict:
     library.carry_history(removed, kept)
     library.remember_swap(removed, kept)
     if keep == "existing":
-        db.task_update(tid, result_path=kept)
+        db.task_update(tid, touch=False, result_path=kept)
     _clear(tid)
     logger.info(
         "Duplicate resolved: kept %s, removed %s, playlists updated %d",

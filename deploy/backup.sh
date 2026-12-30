@@ -83,15 +83,15 @@ else
     echo "ℹ No .env file found"
 fi
 
-# Обложки подборок и прежние версии подборок: своего источника у них нет,
+# Обложки подборок, прежние версии подборок и свои шапки артистов: источника у них нет,
 # потерянное не восстановить из фонотеки.
 PLAYLIST_STATE=()
-for dir in playlist-covers playlist-history; do
+for dir in playlist-covers playlist-history artist-photos; do
     [ -d "$ADDER_DIR/$dir" ] && PLAYLIST_STATE+=("$dir")
 done
 if [ ${#PLAYLIST_STATE[@]} -gt 0 ]; then
     tar -czf "$BACKUP_DIR/playlists_$TIMESTAMP.tar.gz" -C "$ADDER_DIR" "${PLAYLIST_STATE[@]}"
-    echo "✓ Playlist covers and history backed up: playlists_$TIMESTAMP.tar.gz"
+    echo "✓ Playlist covers, history and artist photos backed up: playlists_$TIMESTAMP.tar.gz"
 fi
 
 # Подборки — файлы .m3u в корне фонотеки. Служба правит их на месте, и

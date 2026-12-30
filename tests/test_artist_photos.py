@@ -191,6 +191,18 @@ def test_own_photo_is_stored_by_name_whatever_the_case():
     assert artist_photos.read("PHARAOH") is None
 
 
+def test_a_photo_that_did_not_fit_leaves_the_old_one(monkeypatch):
+    artist_photos.store("PHARAOH", PNG)
+
+    def full(target, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(artist_photos.ingest, "write_atomic", full)
+    with pytest.raises(OSError):
+        artist_photos.store("PHARAOH", JPEG)
+    assert artist_photos.read("PHARAOH") == (PNG, "image/png")
+
+
 def test_a_name_with_slashes_stays_inside_its_folder():
     artist_photos.store("../../AC/DC", PNG)
     assert [p.parent for p in runtime.ARTIST_PHOTOS_DIR.iterdir()] == [runtime.ARTIST_PHOTOS_DIR]

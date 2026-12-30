@@ -407,6 +407,7 @@ def test_a_clip_whose_studio_track_is_already_here_is_not_downloaded_again(app, 
 
     assert second["status"] == "done", second["error"]
     assert second["result_path"] == first["result_path"]
+    assert (first["warning"], second["warning"]) == (None, "Уже был в фонотеке: «TOKYO»")
     assert downloaded == [watch("PLm8E_wyKZM")]
 
 

@@ -1002,7 +1002,7 @@ def test_rows_on_screen_go_in_the_batch_when_the_mark_comes_late(page):
     """Only a row marked on screen goes into a batch, and the second observer
     marked it. When that one reported late (CI, 10.10), the first four rows were
     served before it, each alone: four requests in place of one batch. The first
-    observer now marks the row from its own entry."""
+    observer now marks the row from its own entry, and an older mark is ignored."""
     page.context.add_init_script(
         """(() => {
             const Real = window.IntersectionObserver;
@@ -1012,6 +1012,7 @@ def test_rows_on_screen_go_in_the_batch_when_the_mark_comes_late(page):
                     const late = !(options && options.rootMargin);
                     super(late ? (entries, observer) => setTimeout(() => callback(entries, observer), 300)
                         : callback, options);
+                    if (late) window.__mark = callback;
                 }
             };
         })()"""
@@ -1028,6 +1029,15 @@ def test_rows_on_screen_go_in_the_batch_when_the_mark_comes_late(page):
     # Rows in the margin below the screen go alone by design; rows on screen
     # only when the batch said "later".
     assert set(covers["alone"]) & on_screen == {"Song 0", "Song 1"}, (covers, on_screen)
+    # «Ещё не видна», снятое раньше, чем строка показалась, отметку не стирает.
+    marks = page.evaluate(
+        """() => [99, 101].map((time) => {
+            const target = Object.assign(document.createElement('div'), {_coverSeenAt: 100, _coverOnScreen: true});
+            window.__mark([{target, isIntersecting: false, time}]);
+            return target._coverOnScreen;
+        })"""
+    )
+    assert marks == [True, False]
 
 
 def test_opened_list_asks_for_rows_on_screen_first(page):
@@ -3876,7 +3886,9 @@ def test_search_takes_yo_for_ye_everywhere(page, server):
         page.wait_for_function(
             "[...document.querySelectorAll('#library .track-title')].some(t => t.textContent === 'Ночь')"
         )
-        assert page.evaluate("rowMatches({textContent: 'тёмный принц — Ночь'}, searchText())")
+        assert page.evaluate(
+            "rowMatches({track: {title: 'Ночь', artist: 'тёмный принц'}}, searchText())"
+        )
     finally:
         (server["root"] / rel).unlink()
         library.invalidate_library_index()
@@ -5228,12 +5240,33 @@ def test_the_add_button_tells_the_truth_all_the_way(page, monkeypatch, no_tasks_
         "document.querySelector('#searchResults button').textContent === 'Ещё раз'"
     )
     assert "Видео недоступно" in row.inner_text() and button.is_enabled()
+    # В загрузках — те же слова по-русски, а не строка yt-dlp.
+    db.task_update(task["id"], error="ERROR: [youtube] x: Video unavailable")
+    page.evaluate("tasks()")
+    page.wait_for_function(
+        "document.querySelector('#tasks .track-why')?.textContent === 'На YouTube это закрыто или удалено'"
+    )
+    # Скачалось — на этом месте сам трек, и он играет.
     db.task_update(task["id"], status="done", result_path=LOUD_PATH)
     page.evaluate("tasks()")
     page.wait_for_function(
-        "document.querySelector('#searchResults button').textContent === 'Готово'"
+        "document.querySelector('#searchResults').textContent.includes('Добавлено в фонотеку')"
     )
-    assert button.is_disabled()
+    row.locator(".track-title").click()
+    page.wait_for_function("player.started && player.queue[player.index].path.includes('Loud')")
+    page.evaluate("player.audio.pause()")
+    # А если нового нет — клип оказался студийной записью, что уже лежит, — так и сказать.
+    page.evaluate(
+        """(path) => {
+            const row = searchRow({url: 'x', title: 'Loud (Official Video)', duration: 1});
+            document.getElementById('searchResults').replaceChildren(row);
+            row.paintTask({status: 'done', result_path: path, warning: 'Уже был в фонотеке: «Loud»'});
+        }""",
+        LOUD_PATH,
+    )
+    page.wait_for_function(
+        "document.querySelector('#searchResults').textContent.includes('Уже был в фонотеке')"
+    )
 
 
 def test_a_found_track_that_is_here_already_plays_instead(page, monkeypatch, no_tasks_left):
@@ -5263,6 +5296,10 @@ def test_a_found_track_that_is_here_already_plays_instead(page, monkeypatch, no_
         "document.querySelectorAll('#searchResults .track')[1].textContent.includes('Уже в фонотеке')"
     )
     assert page.evaluate("document.activeElement.dataset.trackPath") == QUIET_PATH
+    # Имеющееся из выдачи — одна очередь: «дальше» есть куда.
+    rows.first.locator(".track-title").click()
+    page.wait_for_function("player.queue.length === 2")
+    page.evaluate("player.audio.pause()")
 
 
 def test_an_old_answer_does_not_stay_on_the_button(page, monkeypatch, no_tasks_left):
@@ -5278,6 +5315,28 @@ def test_an_old_answer_does_not_stay_on_the_button(page, monkeypatch, no_tasks_l
     page.evaluate(f"paintSearchTasks([{{ url: '{url}', status: 'error', error: 'прежняя' }}])")
     page.evaluate(f"paintSearchTasks([{{ url: '{url}', status: 'queued' }}])")
     assert page.evaluate(label) == "В очереди"
+
+
+def test_a_second_press_while_sending_is_not_a_second_request(page):
+    """Двойное нажатие: второй ответ «Уже качается» закрывал первый «В очереди»."""
+    asked = []
+
+    def answer(route):
+        asked.append(1)
+        page.wait_for_timeout(200)
+        route.fulfill(json={"added": [1], "skipped": []})
+
+    page.route("**/api/add", answer)
+    page.evaluate("switchView('viewAdd')")
+    page.locator("#links").fill(YT + "ui-add-two")
+    page.evaluate("addTracks(); addTracks(); true")
+    page.wait_for_function("document.getElementById('addResult').textContent === 'В очереди: 1.'")
+    page.wait_for_timeout(300)
+    assert len(asked) == 1
+    page.locator("#links").fill(YT + "ui-add-3")  # и снова можно
+    page.evaluate("addTracks(); true")
+    page.wait_for_function("document.getElementById('links').value === ''")
+    assert len(asked) == 2
 
 
 def test_pasted_links_are_told_apart(page):
@@ -5299,16 +5358,6 @@ def test_pasted_links_are_told_apart(page):
         "Уже в фонотеке: 1.",
         "Ничего не добавлено.",
     ]
-
-
-def test_the_page_searches_the_way_the_service_does(page):
-    from tests.test_app import SEARCH_CASES
-
-    got = page.evaluate(
-        "(cases) => cases.map(([tags, typed]) => matchesText(foldText(tags), foldText(typed)))",
-        [[tags, typed] for tags, typed, _ in SEARCH_CASES],
-    )
-    assert got == [found for _, _, found in SEARCH_CASES]
 
 
 def test_the_page_and_the_service_find_the_same(page):
@@ -5339,8 +5388,16 @@ def test_words_in_any_order_find_the_track_everywhere(page, server):
         "[...document.querySelectorAll('#playlistTracks .playlist-track')]"
         ".filter(r => !r.hidden).length === 1"
     )
+    # Строка — «артист и название» отдельно: склеенные («Гнойтёмный принц0:05»)
+    # не находились. И карточка артиста — тем же правилом.
+    song = {"path": "x.m4a", "title": "Гной", "artist": "GONE.Fludd, тёмный принц", "album": ""}
+    row = "(song) => ['темный принц гной', 'gone гной', '0:05'].map(q => rowMatches(playlistTrackRow({...song, duration: 5}, 0), foldText(q)))"
+    assert page.evaluate(row, song) == [True, True, False]
     page.locator("#librarySearch").fill("")
     page.evaluate("runSearchHere()")
+    page.evaluate("switchView('viewSearch')")
+    page.locator("#searchEverywhere").fill("band loud")
+    page.locator("#searchBody .o-card.is-artist", has_text="Loud Band").wait_for()
     _api(server, "DELETE", "/api/playlists/" + name)
 
 
@@ -10154,14 +10211,15 @@ def test_the_toast_works_over_the_open_player(page):
     open_library(page)
     page.evaluate(f"playQueue([{LOUD}], 0, 'manual'); player.audio.pause(); true")
     page.locator("#player").wait_for(state="visible")
-    page.evaluate("expandPlayer('art'); setPlayerNote('Проверка'); true")
+    # Держится долго: на занятой машине обычная (7 с) уходила раньше нажатия.
+    page.evaluate("expandPlayer('art'); showToast('Проверка', { stay: 600000 }); true")
     page.wait_for_timeout(700)  # лист доехал
     box = page.locator("#toast").bounding_box()
     assert box["height"] < 80 and box["y"] < 120, box  # строка у верха, а не полэкрана
-    page.locator("#toast .toast-close").click(timeout=3000)
+    page.locator("#toast .toast-close").click()
     assert not page.evaluate("document.getElementById('toast').classList.contains('is-on')")
-    page.evaluate("setPlayerNote('Ещё'); collapsePlayer(); true")
-    page.locator("#toast .toast-close").click(timeout=3000)
+    page.evaluate("showToast('Ещё', { stay: 600000 }); collapsePlayer(); true")
+    page.locator("#toast .toast-close").click()
 
 
 def test_a_swipe_right_plays_next_and_a_hold_opens_the_menu(server, browser):
@@ -10895,6 +10953,10 @@ def test_raw_youtube_errors_are_said_in_plain_words(page):
     say = page.evaluate
     closed = "ERROR: [youtube:tab] PLx: YouTube said: The playlist does not exist."
     assert say("humanError", closed) == "На YouTube это закрыто или удалено"
+    robot = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser"
+    assert say("humanError", robot) == "YouTube принял нас за робота — попробуй позже"
+    members = "ERROR: [youtube] x: Join this channel to get access to members-only content"
+    assert "просит вход" in say("humanError", members)
     dead = "ERROR: Unable to download API page: [Errno -2] Имя или служба не известны"
     assert say("humanError", dead) == "YouTube не ответил — попробуй позже"
     busy = "ERROR: [youtube:tab] PLx: Unable to fetch: HTTP Error 503: Service Unavailable"

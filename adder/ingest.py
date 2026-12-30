@@ -2559,6 +2559,12 @@ def replace_with_existing(tid: int, existing: str, own_link: bool = False) -> No
             db.task_update(tid, replace_outcome=0)
 
 
+def already_had(path: str) -> str:
+    """Готово, но нового трека нет: без этих слов «готово» выглядело потерей
+    (в фонотеке он под студийным названием, а не под названием ролика)."""
+    return f"Уже был в фонотеке: «{Path(path).stem}»"
+
+
 def _task_source(tid: int) -> str | None:
     """The link a task was queued for, if it is a web link (uploads are not)."""
     rows = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))
@@ -2673,7 +2679,7 @@ def ingest_temp_file(
             # пути навсегда отказывала той же ссылке, даже когда близнеца
             # удалили (см. api_import._can_requeue).
             with suppress(Exception):
-                db.task_update(tid, result_path=twin)
+                db.task_update(tid, result_path=twin, warning=already_had(twin))
         elif replace_of is not None and _names_the_same_file(replace_of, base_target):
             # Замена с тем же именем и расширением — на место старой: путь не
             # меняется ни у подборок, ни у очереди на телефоне, ни у

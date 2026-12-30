@@ -53,10 +53,13 @@ def store(name: str, data: bytes) -> str:
         )
     extension, media = covers.detect(data)
     runtime.ARTIST_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
-    # Старая могла быть другого формата — иначе read() нашёл бы её первой.
+    # Сначала новая, целиком, и только потом прочь прежняя: на полном диске
+    # терялись обе. Старая могла быть другого формата — read() нашёл бы её первой.
+    fresh = runtime.ARTIST_PHOTOS_DIR / f"{_stem(name)}.{extension}"
+    ingest.write_atomic(fresh, data)
     for path in _files(name):
-        path.unlink(missing_ok=True)
-    ingest.write_atomic(runtime.ARTIST_PHOTOS_DIR / f"{_stem(name)}.{extension}", data)
+        if path != fresh:
+            path.unlink(missing_ok=True)
     logger.info(
         "Своя шапка артиста %r (%s, %d байт)", name, media, len(data), extra={"task_id": "system"}
     )

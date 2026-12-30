@@ -136,7 +136,10 @@ def library_track(rel_path: str) -> Path:
     The API listens on the LAN, so a caller must never be able to reach a file
     outside the music folder by sending ``../`` or an absolute path.
     """
-    candidate = (config.LIBRARY / rel_path).resolve()
+    try:
+        candidate = (config.LIBRARY / rel_path).resolve()
+    except ValueError as exc:  # нулевой байт в пути
+        raise HTTPException(status_code=400, detail="Bad path") from exc
     root = config.LIBRARY.resolve()
     if not candidate.is_relative_to(root):
         raise HTTPException(status_code=400, detail="Path is outside the library")
@@ -396,7 +399,7 @@ def fold(text: str) -> str:
 SEARCH_TIGHT_MIN = 5
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=32768)
 def _word_forms(folded: str) -> tuple[str, str]:
     """Слова через пробел (с пробелом впереди) и они же слитно."""
     words = "".join(f" {word}" for word in re.findall(r"\w+", folded.replace("_", " ")))

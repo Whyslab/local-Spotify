@@ -504,6 +504,7 @@ def test_a_link_that_ended_as_a_duplicate_can_be_added_again_once_its_twin_is_go
     assert library_files(app) == [Path("A/Singles/B.m4a")]
 
     assert task["result_path"] == "A/Singles/B.m4a"
+    assert task["warning"] == "Уже был в фонотеке: «B»"  # «готово», а нового трека нет
     assert not api_import._can_requeue(task)  # the twin is still there
     library.delete_track("A/Singles/B.m4a")
     assert api_import._can_requeue(task)

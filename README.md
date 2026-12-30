@@ -252,7 +252,7 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | --- | --- | --- |
 | `GET` | `/health` | Status of the service, database, library, ffmpeg, JS runtime and queue |
 | `POST` | `/api/add` | Add one or more YouTube links |
-| `GET` | `/api/tasks` | Up to 50 unfinished tasks and the 50 finished last, with their status |
+| `GET` | `/api/tasks` | Up to 50 unfinished tasks (failed ones for two weeks) and the 50 finished last, with their status |
 | `POST` | `/api/tasks/retry-failed` | Queue every failed task again (also a button in the panel) |
 | `GET` | `/api/duplicates` | Tracks stored with a "looks like one you have" warning, each beside its twin |
 | `POST` | `/api/duplicates/resolve` | `{"task", "keep": "new"\|"existing"\|"both"}`: the other copy goes to `trash/`, playlists follow |
@@ -341,7 +341,7 @@ Only links to `youtube.com`, `m.youtube.com`, `music.youtube.com` and `youtu.be`
 | `rate_limited` | yes, and again by itself an hour later (up to 3 times) | YouTube is throttling (HTTP 429 / "try again later") |
 | `youtube_not_found` | no | Video removed, private or blocked in your region |
 | `unsupported_video` | no | A live stream, or longer than `MAX_DURATION_MINUTES` |
-| `youtube_auth_required` | no | Bot check, age gate, members-only: set `COOKIES_FROM_BROWSER` |
+| `youtube_auth_required` | a bot check — by itself an hour later (up to 3 times); the rest — no | Bot check, age gate, members-only: set `COOKIES_FROM_BROWSER` |
 | `dependency_error` | no | ffmpeg/ffprobe missing on this machine |
 | `invalid_url`, `filesystem_error`, `database_error`, `metadata_error`, `internal_error`, `unknown_error` | no | See the service log for the task id |
 

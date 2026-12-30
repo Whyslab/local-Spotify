@@ -254,6 +254,31 @@ def test_a_track_of_that_link_is_found_by_its_file_too(client):
     assert body["added"] == [] and body["skipped"][0]["track"]["path"] == rel
 
 
+def test_an_old_task_without_a_path_is_looked_up_not_believed(client):
+    """До 18.09.2026 задача не помнила, куда лёг файл. Таких в базе 209, и 35
+    треков из них давно удалены — но ссылка вечно отвечала «Уже есть»."""
+    gone, by_name, by_link = (
+        f"https://www.youtube.com/watch?v=oldpath{n}111" for n in ("a", "b", "c")
+    )
+    named = _library_track("A/Singles/B.m4a", "A", "B")
+    linked = _library_track("C/Singles/D.m4a", "C", "Другое имя", source=by_link)
+    for url, artist, title in ((gone, "X", "Удалён"), (by_name, "A, Z", "B"), (by_link, "C", "D")):
+        db.db_exec(
+            "INSERT INTO tasks(url, status, artist, title) VALUES (?, 'done', ?, ?)",
+            (url, artist, title),
+        )
+
+    body = client.post(
+        "/api/add", json={"links": [gone, by_name, by_link]}, headers=auth_headers()
+    ).json()
+
+    assert len(body["added"]) == 1
+    assert [(s["url"], s["track"]["path"]) for s in body["skipped"]] == [
+        (by_name, named),
+        (by_link, linked),
+    ]
+
+
 def test_search_results_say_what_is_already_here(client, monkeypatch):
     from adder import sources
 
@@ -988,6 +1013,19 @@ def test_rate_limited_tasks_come_back_by_themselves_after_an_hour(client, app_mo
     _drain()
 
 
+def test_a_robot_check_is_tried_again_by_itself_an_age_gate_is_not(client, app_module):
+    """28.12.2026: одна песня альбома упала на «not a bot» и так и осталась."""
+    _drain()
+    runtime.PROCESSING_URLS.clear()
+    robot = _failed("https://www.youtube.com/watch?v=robot", "youtube_auth_required", 61)
+    age = _failed("https://www.youtube.com/watch?v=age", "youtube_auth_required", 61)
+    for tid, words in ((robot, "Sign in to confirm you’re not a bot."), (age, "confirm your age")):
+        db.db_exec("UPDATE tasks SET error = ? WHERE id = ?", (words, tid))
+
+    assert api_import.requeue_failed(auto=True) == [robot]
+    _drain()
+
+
 def test_a_manual_retry_resets_the_automatic_count(client, app_module):
     _drain()
     runtime.PROCESSING_URLS.clear()
@@ -1444,6 +1482,18 @@ def test_library_search_takes_yo_for_ye(client):
             "/api/library", params={"q": q, "fresh": 1}, headers=auth_headers()
         ).json()
         assert [row["path"] for row in rows] == ["тёмный принц/Singles/Ночь.m4a"], q
+
+
+def test_a_failure_leaves_the_list_after_two_weeks(client):
+    """Видео, которого больше нет, повторять незачем, а убрать строку нечем."""
+    for days in (13, 15):
+        db.db_exec(
+            "INSERT INTO tasks(url, status, updated_at)"
+            " VALUES (?, 'error', datetime('now', 'localtime', ?))",
+            (f"https://x/{days}", f"-{days} days"),
+        )
+    rows = client.get("/api/tasks", headers=auth_headers()).json()
+    assert [row["url"] for row in rows] == ["https://x/13"]
 
 
 SEARCH_CASES = [

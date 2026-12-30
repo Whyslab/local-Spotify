@@ -396,12 +396,13 @@ def db_init():
         )
 
 
-def task_update(tid: int, **fields):
+def task_update(tid: int, *, touch: bool = True, **fields):
+    """``touch=False`` — поправка к давно готовой задаче: время не трогать, иначе
+    старый трек встаёт первым в «Недавно добавлены»."""
     sets = ", ".join(f"{k} = ?" for k in fields)
-    db_exec(
-        f"UPDATE tasks SET {sets}, updated_at = datetime('now','localtime') WHERE id = ?",
-        (*fields.values(), tid),
-    )
+    if touch:
+        sets += ", updated_at = datetime('now','localtime')"
+    db_exec(f"UPDATE tasks SET {sets} WHERE id = ?", (*fields.values(), tid))
 
 
 def prune_play_history(days: int) -> int:
