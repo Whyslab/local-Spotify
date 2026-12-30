@@ -138,7 +138,15 @@ function restDeck(el) {
  * звуком и сама его вернула — тоже: музыка и не кончалась. */
 const SELF_START_MS = 3000;       // столько после открытия запуск мимо нас — не человек
 const SELF_START_EARLY_MS = 1000; // он бывает и чуть раньше, чем страница узнаёт об открытии
+/* В кармане и так было тихо (трек не загрузился, пропала сеть) дольше этого —
+ * открыли приложение, а трек стоит: музыка началась бы как бы сама. */
+const SILENT_OPEN_MS = 15 * 1000;
 let pageShownAt = document.hidden ? 0 : Date.now();
+let pageHiddenAt = 0;
+let heardAt = 0;                  // когда последний раз играло или нажали «играть»
+for (const name of ["play", "timeupdate"]) {
+    onAudio(name, () => { if (!player.audio.paused) heardAt = Date.now(); });
+}
 const ownStarts = new WeakSet();  // элементы, которые после последней паузы включали мы
 
 function watchSelfStart(el) {
@@ -190,11 +198,29 @@ function stopSelfStart(el) {
 }
 
 document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
+    if (document.hidden) { pageHiddenAt = Date.now(); return; }
     pageShownAt = Date.now();
     const el = player.audio;
-    if (!el.paused && !ownStarts.has(el) && pageShownAt - (el.selfStartedAt || 0) < SELF_START_EARLY_MS) stopSelfStart(el);
+    if (el.paused) return;
+    if (!ownStarts.has(el) && pageShownAt - (el.selfStartedAt || 0) < SELF_START_EARLY_MS) stopSelfStart(el);
+    else if (el.readyState < 3 && pageShownAt - Math.max(heardAt, pageHiddenAt) > SILENT_OPEN_MS) stopSilent(el);
 });
+
+/* Молчавший трек — на паузу с того же места; «играть» возьмёт свежую ссылку
+ * (togglePlay без src). Раньше watchLoad, иначе он включил бы трек сам. */
+function stopSilent(el) {
+    if (typeof journal === "function") {
+        const now = player.queue[player.index];
+        journal("player:silent-open", { at: +el.currentTime.toFixed(1), rs: el.readyState }, now ? now.path : "");
+    }
+    const at = el.currentTime || player.resumeAt || 0;
+    player.pauseReason = "молчала в кармане";
+    el.pause();
+    el.removeAttribute("src");
+    el.load();
+    player.resumeAt = at;
+    renderPlayer();
+}
 
 /* Сделать el текущим. Его muted ставит applyVolume: у доигравшего прежнего он
  * свой (mixOwnsEnd), и копия увела бы новый с экрана блокировки. */
@@ -573,11 +599,15 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
     let url;
     let gain;
     const asked = performance.now();
+    const askedAt = Date.now();
     let prefetched = false;
     try {
         const ready = takePrefetched(track);
         prefetched = Boolean(ready);
-        const stream = ready || await streamUrlFor(track.path);
+        const stream = ready || await streamUrlFor(track.path).finally(() => {
+            // Дольше своего предела — страница спала в кармане: трек готов, но не звучит.
+            if (Date.now() - askedAt > 4 * STREAM_URL_TIMEOUT_MS) player.heldFor = generation;
+        });
         url = stream.url;
         gain = stream.gain;
     } catch (e) {
@@ -876,7 +906,7 @@ function prefetchOutside() {
  * До этого он живёт во временном кэше и через месяц без
  * прослушиваний исчезнет сам. Состояние помнит сама строка очереди. */
 async function keepOutside(track) {
-    if (!isOutside(track) || track.kept === "saving" || track.kept === "queued") return;
+    if (!isOutside(track) || track.kept) return;
     track.kept = "saving";
     renderKeepButton();
     try {
@@ -897,9 +927,9 @@ async function keepOutside(track) {
         } else if (!r.ok) {
             throw new Error(data.detail || ("Ошибка " + r.status));
         } else {
-            track.kept = "queued";
-            setPlayerNote(data.queued ? `«${track.title}» добавляется в фонотеку`
-                : `«${track.title}» уже в фонотеке или добавляется`);
+            track.kept = data.why === "have" ? "have" : "queued";
+            setPlayerNote(track.kept === "have" ? `«${track.title}» уже в фонотеке` : `«${track.title}» добавляется в фонотеку`);
+            if (track.kept === "queued") watchKeep(data.task, track);
         }
     } catch (e) {
         track.kept = undefined;
@@ -909,9 +939,20 @@ async function keepOutside(track) {
     renderQueuePanel();
 }
 
+/* «Добавляется» — пока это правда: чем кончилось, говорит задача. */
+async function watchKeep(tid, track) {
+    const task = tid ? await finishedTask(tid) : null;
+    if (!task) return;
+    track.kept = task.status === "done" ? "have" : undefined;
+    setPlayerNote(task.status === "done" ? `«${track.title}» — в фонотеке`
+        : `«${track.title}» не добавился: ${humanError(task.error || "ошибка загрузки")}`);
+    renderKeepButton();
+    renderQueuePanel();
+    saveQueueSoon();
+}
+
 function keepLabel(track) {
-    return track.kept === "queued" ? "Добавляется в фонотеку"
-        : track.kept === "saving" ? "Добавляю…" : "♥ В фонотеку";
+    return { have: "Уже в фонотеке", queued: "Добавляется в фонотеку", saving: "Добавляю…" }[track.kept] || "♥ В фонотеку";
 }
 
 /* Кнопки в панели плеера — только пока играет трек со стороны. */
@@ -925,9 +966,9 @@ function renderKeepButton() {
     const tag = document.getElementById("playerOutsideTag");
     if (tag) tag.hidden = button.hidden;
     if (button.hidden) return;
-    const done = track.kept === "queued";
+    const done = track.kept === "queued" || track.kept === "have";
     button.classList.toggle("is-on", done);
-    button.disabled = track.kept === "saving" || done;
+    button.disabled = Boolean(track.kept);
     button.textContent = keepLabel(track);
     if (ban) ban.disabled = track.banned === true || done;
 }
@@ -2342,12 +2383,12 @@ function renderQueuePanel() {
             /* На телефоне подпись отнимала место у названия («Делай Как …»):
              * там кнопка — кругом «+», а «не в фонотеке» словами стоит под
              * названием, в строке артиста. */
-            const queued = track.kept === "queued";
-            keep.textContent = COARSE_POINTER.matches ? (queued ? "✓" : "+") : (queued ? "✓ добавляется" : "+ в фонотеку");
+            const kept = { have: "✓ в фонотеке", queued: "✓ добавляется" }[track.kept];
+            keep.textContent = COARSE_POINTER.matches ? (kept ? "✓" : "+") : (kept || "+ в фонотеку");
             keep.classList.toggle("is-round", COARSE_POINTER.matches);
             keep.title = keepLabel(track);
             keep.setAttribute("aria-label", `${keepLabel(track)}: «${track.title}»`);
-            keep.disabled = track.kept === "saving" || track.kept === "queued";
+            keep.disabled = Boolean(track.kept);
             keep.onclick = (event) => { event.stopPropagation(); keepOutside(track); };
             row.appendChild(keep);
         } else {
@@ -2791,7 +2832,8 @@ function applySavedQueue(saved) {
     if (!(Number.isInteger(saved.index) && saved.index >= 0 && saved.index < n)) return false;
     /* «Добавляю в фонотеку», прерванное закрытием, уже не идёт: кнопка
      * осталась бы выключенной навсегда. */
-    for (const t of saved.queue) if (t && t.kept && t.kept !== "queued") delete t.kept;
+    // «Добавляется» после перезапуска никто не проследит — спросят заново.
+    for (const t of saved.queue) if (t && t.kept && t.kept !== "have") delete t.kept;
     newQueue(saved.queue);
     player.index = saved.index;
     player.started = false;  // ещё не звучал: иначе playAt записал бы ему пропуск на 0,0 с
@@ -5255,38 +5297,43 @@ async function refreshLibraryAfterReplacement() {
 const REPLACE_POLL_MS = 4000;
 const REPLACE_POLL_LIMIT = 150; /* десять минут */
 
-async function watchReplacement(tid, name, entry = null) {
+/* Кончившаяся задача (done или error); null — её больше нет, undefined — не дождались. */
+async function finishedTask(tid) {
     for (let i = 0; i < REPLACE_POLL_LIMIT; i++) {
         await new Promise(resolve => setTimeout(resolve, REPLACE_POLL_MS));
-        let task;
         try {
             const r = await fetch(`/api/tasks/${tid}`, { headers: headers() });
-            if (r.status === 404) { tellReplacement("Чем кончилась замена — видно в «Добавить»."); return; }
+            if (r.status === 404) return null;
             if (!r.ok) continue;
-            task = await r.json();
-        } catch (e) { continue; }
-        if (task.status === "error") {
-            showNotice("Замена не удалась: " + (task.error ? humanError(task.error) : "ошибка загрузки"));
-            return;
-        }
-        if (task.status !== "done") continue;
-        const what = task.title ? `«${task.title}»` : "новая версия";
-        /* replace_outcome: 1 — встал на место, 0 — старый остался (почему — в warning). */
-        if (task.replace_outcome === 0) {
-            showNotice(`Не заменено: ${task.warning || "старый трек остался"}`);
-            return;
-        }
-        const before = entry && entry.duration;
-        const row = entry && task.result_path ? await applyReplacement(entry.path, task.result_path) : null;
-        const lengths = before && row && row.duration
-            ? ` — было ${lengthText(before)} → стало ${lengthText(row.duration)}` : "";
-        const text = `Заменено: ${what}${lengths}` + (task.warning ? `. ${task.warning}` : "");
-        showNotice(text);
-        if (task.result_path) watchEar(task.result_path, what.charAt(0).toUpperCase() + what.slice(1));
-        if (name && playlistOnScreen(name)) await openPlaylist(name);
-        await refreshLibraryAfterReplacement();
+            const task = await r.json();
+            if (task.status === "error" || task.status === "done") return task;
+        } catch (e) { /* связи нет — спросим ещё */ }
+    }
+    return undefined;
+}
+
+async function watchReplacement(tid, name, entry = null) {
+    const task = await finishedTask(tid);
+    if (task === null) tellReplacement("Чем кончилась замена — видно в «Добавить».");
+    if (!task) return;
+    if (task.status === "error") {
+        showNotice("Замена не удалась: " + (task.error ? humanError(task.error) : "ошибка загрузки"));
         return;
     }
+    const what = task.title ? `«${task.title}»` : "новая версия";
+    /* replace_outcome: 1 — встал на место, 0 — старый остался (почему — в warning). */
+    if (task.replace_outcome === 0) {
+        showNotice(`Не заменено: ${task.warning || "старый трек остался"}`);
+        return;
+    }
+    const before = entry && entry.duration;
+    const row = entry && task.result_path ? await applyReplacement(entry.path, task.result_path) : null;
+    const lengths = before && row && row.duration
+        ? ` — было ${lengthText(before)} → стало ${lengthText(row.duration)}` : "";
+    showNotice(`Заменено: ${what}${lengths}` + (task.warning ? `. ${task.warning}` : ""));
+    if (task.result_path) watchEar(task.result_path, what.charAt(0).toUpperCase() + what.slice(1));
+    if (name && playlistOnScreen(name)) await openPlaylist(name);
+    await refreshLibraryAfterReplacement();
 }
 
 async function sendReplacement(path, url, file, choice = {}, entry = null) {

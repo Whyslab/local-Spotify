@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -20,6 +21,7 @@ from . import config, covers, ingest, runtime
 
 logger = logging.getLogger(__name__)
 
+_STORE_LOCK = threading.Lock()
 _MEDIA = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 
 
@@ -55,11 +57,13 @@ def store(name: str, data: bytes) -> str:
     runtime.ARTIST_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
     # Сначала новая, целиком, и только потом прочь прежняя: на полном диске
     # терялись обе. Старая могла быть другого формата — read() нашёл бы её первой.
+    # Замок — чтобы две загрузки разом не стёрли картинки друг друга.
     fresh = runtime.ARTIST_PHOTOS_DIR / f"{_stem(name)}.{extension}"
-    ingest.write_atomic(fresh, data)
-    for path in _files(name):
-        if path != fresh:
-            path.unlink(missing_ok=True)
+    with _STORE_LOCK:
+        ingest.write_atomic(fresh, data)
+        for path in _files(name):
+            if path != fresh:
+                path.unlink(missing_ok=True)
     logger.info(
         "Своя шапка артиста %r (%s, %d байт)", name, media, len(data), extra={"task_id": "system"}
     )

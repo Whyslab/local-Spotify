@@ -600,8 +600,16 @@ def test_keep_sends_the_file_through_the_normal_import(client, ready_track):
     task = db.db_query("SELECT url, status FROM tasks WHERE id = ?", (body["task"],))[0]
     assert task["url"].startswith("file:")
     assert task["status"] == "queued"
-    # Второй раз — не второй импорт.
-    assert client.post(f"/api/outside/{KEY}/keep").json()["queued"] is False
+    # Второй раз — не второй импорт, и с ответом почему (кнопка «добавляется» врала).
+    again = client.post(f"/api/outside/{KEY}/keep").json()
+    assert again == {"task": body["task"], "queued": False, "why": "active"}
+    runtime.PROCESSING_URLS.clear()
+    song = config.LIBRARY / "Markul/Singles/Fata Morgana.m4a"
+    song.parent.mkdir(parents=True, exist_ok=True)
+    song.write_bytes(b"x")
+    db.task_update(body["task"], status="done", result_path=str(song.relative_to(config.LIBRARY)))
+    again = client.post(f"/api/outside/{KEY}/keep").json()
+    assert (again["queued"], again["why"]) == (False, "have")
 
 
 def test_keep_before_the_download_is_refused_but_starts_it(client, monkeypatch):

@@ -352,6 +352,21 @@ def test_an_untagged_upload_keeps_its_real_filename_all_the_way(client, env):
     assert ingest.stashed_upload(url) is None and ingest.stashed_name(url) is None
 
 
+def test_a_broken_upload_is_named_by_its_file(client, env):
+    """В «Загрузках» битый файл назывался «file:9a467b…»."""
+    from adder import db
+    from adder import queue as task_queue
+
+    body = client.post(
+        "/api/import", files={"files": ("Кино - Группа крови.mp3", b"garbage" * 99, "audio/mpeg")}
+    ).json()
+    tid = body["accepted"][0]["task"]
+    [task] = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))
+    task_queue.process(tid, task["url"])
+    [task] = db.db_query("SELECT status, title FROM tasks WHERE id = ?", (tid,))
+    assert (task["status"], task["title"]) == ("error", "Кино - Группа крови")
+
+
 def test_an_upload_survives_an_interrupted_attempt(client, env, monkeypatch):
     """Перенос файла в обработку терял его при перезапуске посреди работы."""
     from adder import db

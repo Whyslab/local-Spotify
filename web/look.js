@@ -915,8 +915,8 @@ function openPlayerMore(button) {
         pick.onclick = () => headphoneMenu(menu, button);
     };
     if (track && isOutside(track)) {
-        item(keepLabel(track), () => keepOutside(track)).disabled = track.kept === "saving" || track.kept === "queued";
-        item("Не предлагать", () => banCurrent()).disabled = track.banned === true || track.kept === "queued";
+        item(keepLabel(track), () => keepOutside(track)).disabled = Boolean(track.kept);
+        item("Не предлагать", () => banCurrent()).disabled = track.banned === true || track.kept === "queued" || track.kept === "have";
         headphonesItem();
         markItem();
     } else if (track) {

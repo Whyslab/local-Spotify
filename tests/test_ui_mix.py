@@ -1207,6 +1207,75 @@ def test_a_track_stuck_in_the_background_is_retried_on_the_same_element(server, 
         context.close()
 
 
+def test_a_track_silent_in_the_pocket_does_not_start_hours_later(server, browser):
+    """Трек застрял в кармане, телефон открыли через три часа — и музыка пошла
+    «сама»: сторож загрузки брал свежий элемент, сколько бы времени ни прошло."""
+    context, page, errors, _, events = _open(server, browser, HIDDEN_AND_STUCK)
+    try:
+        page.evaluate(
+            """async () => {
+                const r = await fetch('/api/library', { headers: headers() });
+                const rows = await r.json();
+                window.__hidden = true;
+                document.dispatchEvent(new Event('visibilitychange'));
+                window.__stall = true;
+                playQueue([rows.find(t => t.path === ONE)], 0);
+            }""".replace("ONE", json.dumps(TRACKS["a"]))
+        )
+        wait_event(page, events, "load-stuck", timeout=15)
+        page.evaluate(OPEN_LATER)
+        page.wait_for_timeout(1500)
+        assert page.evaluate("deck.every(el => el.paused) && player.index === 0")
+        page.evaluate("togglePlay()")  # а нажали — играет
+        wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("answer", ["fulfilled", "failed"])
+def test_a_link_asked_for_in_the_pocket_does_not_play_hours_later(pocket, answer):
+    """Ссылку спросили в кармане, телефон уснул, ответ пришёл при открытии:
+    трек (или скачанный вместо него) начинал играть сам."""
+    page, _ = pocket
+    page.evaluate(
+        """(answer) => {
+            __show(false);
+            player.audio.pause();
+            nextStream = null;
+            laterStreams.clear();
+            const real = streamUrlFor;
+            let first = true;
+            streamUrlFor = async (path, fresh) => {
+                if (!first) return real(path, fresh);
+                first = false;
+                await new Promise((resolve) => { window.__wake = resolve; });
+                if (answer === "fulfilled") return real(path, fresh);
+                throw Object.assign(new Error("Сервер недоступен"), { unreachable: true });
+            };
+            playAt(1);
+        }""",
+        answer,
+    )
+    wait(page, "Boolean(window.__wake)")
+    page.evaluate(OPEN_LATER.replace("window.__hidden = false;", "__show(true); window.__wake();"))
+    wait(page, "!player.switching")
+    page.wait_for_timeout(700)
+    assert page.evaluate("deck.every((el) => el.paused)")
+    page.evaluate("togglePlay()")  # а нажали — играет
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+# Открыли приложение через три часа; сеть вернулась.
+OPEN_LATER = """() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 3 * 3600 * 1000;
+    window.__stall = false;
+    window.__hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+}"""
+
+
 # ---------------- Что прозвучало: замер на выходе и отметка «плохо» ----------------
 
 CATCH_JOURNAL = """
@@ -1491,13 +1560,23 @@ def test_a_track_that_ended_inside_the_transition_leaves_the_lock_screen(opened)
     page, _, _ = opened
     reach_the_end_of_a(page)
     candidates = "deck.filter(el => !el.muted && el.currentSrc).map(el => el.paused)"
-    page.wait_for_function("mix.run && mix.run.aEnded")
+    wait(page, "mix.run && mix.run.aEnded")
     assert page.evaluate(candidates) == [False]
     page.evaluate("setVolumeFromSlider(40)")  # ползунок «без звука» не снимает
     assert page.evaluate(candidates) == [False]
     page.evaluate("player.audio.currentTime = 30")  # вернулись в него — снова со звуком
-    page.wait_for_function("!mix.run && !player.audio.paused")
+    wait(page, "!mix.run && !player.audio.paused")
     assert page.evaluate("player.index === 0 && !player.audio.muted")
+
+
+def test_nothing_left_after_the_transition_gives_the_sound_back(opened):
+    """Всё следующее убрали из очереди в последний миг стыка: остаётся
+    доигравший трек — и «играть» включало его без звука."""
+    page, _, _ = opened
+    reach_the_end_of_a(page)
+    wait(page, "mix.run && mix.run.aEnded")
+    page.evaluate("player.order = [player.index]; player.orderAt = 0; mixAdopt(mix.run, true, 0)")
+    assert page.evaluate("!mix.run && player.index === 0 && !player.audio.muted")
 
 
 def test_a_cancelled_transition_leaves_no_candidate_either(opened):
@@ -1671,6 +1750,26 @@ def test_a_blink_during_the_transition_does_not_silence_the_next_track(pocket):
     wait(page, "player.index === 1 && !mix.run")
     page.wait_for_timeout(800)
     assert page.evaluate("!player.audio.paused")
+
+
+def test_a_track_cut_by_the_network_waits_where_it_stopped(pocket):
+    """Сеть пропала посреди трека в кармане; через три часа открыли: стоит на
+    своём месте. А играющий (данные есть) открытие не трогает."""
+    page, _ = pocket
+    page.evaluate("__show(false)")
+    page.evaluate(OPEN_LATER)
+    page.wait_for_timeout(500)
+    assert page.evaluate("!player.audio.paused")  # играл всё это время
+    page.evaluate("__show(false)")
+    page.evaluate(
+        "Object.defineProperty(player.audio, 'readyState', { get: () => 2, configurable: true }); heardAt = 0; pageHiddenAt = 1"
+    )
+    at = page.evaluate("player.audio.currentTime")
+    page.evaluate("__show(true)")
+    assert page.evaluate("player.audio.paused && player.resumeAt") == pytest.approx(at, abs=0.5)
+    page.evaluate("delete player.audio.readyState; togglePlay()")
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+    assert page.evaluate("player.audio.currentTime") == pytest.approx(at, abs=3)
 
 
 def test_quick_presses_are_still_the_persons(pocket):

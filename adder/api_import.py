@@ -155,15 +155,18 @@ def add(req: AddRequest, authenticated: bool = Depends(verify_token)):
     return {"added": ids, "skipped": skipped}
 
 
+# Упавшее две недели назад забыто: видео, которого больше нет, висело бы вечно, а
+# повтор вернул бы песни, от которых давно отказались.
+FORGOTTEN = "(status = 'error' AND updated_at < datetime('now', 'localtime', '-14 days'))"
+
+
 @router.get("/api/tasks")
 def tasks(authenticated: bool = Depends(verify_token)):
     # Незаконченное и готовое — порознь, и свежее — по времени, а не по номеру:
     # у задачи, поставленной заново, номер прежний, и за полусотней новых её не
     # было видно; а большой импорт вытеснял «Недавно добавлены» целиком.
-    # Упавшее видно две недели: видео, которого больше нет, иначе висело бы вечно.
     rows = db.db_query(
-        "SELECT * FROM tasks WHERE status != 'done' AND NOT (status = 'error'"
-        " AND updated_at < datetime('now', 'localtime', '-14 days')) ORDER BY CASE status"
+        f"SELECT * FROM tasks WHERE status != 'done' AND NOT {FORGOTTEN} ORDER BY CASE status"
         " WHEN 'downloading' THEN 0 WHEN 'tagging' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,"
         " updated_at DESC, id DESC LIMIT 50"
     ) + db.db_query(
@@ -171,6 +174,8 @@ def tasks(authenticated: bool = Depends(verify_token)):
     )
     for row in rows:
         row["gone"] = row["status"] == "done" and _can_requeue(row)
+        # Кнопка «Повторить упавшие» — только когда ей есть что повторять.
+        row["retry"] = row["status"] == "error" and not row["replace_of"] and _has_source(row)
     # «Заменён» — по исчезнувшим, одной пачкой запросов: по запросу-другому на
     # каждую из 50 строк, да ещё каждый со своим соединением, — на каждый опрос.
     moved = library.replaced_by_many([row["result_path"] for row in rows if row["gone"]])
@@ -204,6 +209,11 @@ AUTO_REQUEUE_LIMIT = 3
 AUTO_REQUEUE_CHECK_SECONDS = 600
 
 
+def _has_source(task: dict) -> bool:
+    """Есть ли откуда взять снова: файл с диска после неудачи уже убран."""
+    return not task["url"].startswith("file:") or ingest.stashed_upload(task["url"]) is not None
+
+
 def requeue_failed(auto: bool = False) -> list[int]:
     """Queue failed tasks again. Returns the ids that were queued.
 
@@ -212,12 +222,17 @@ def requeue_failed(auto: bool = False) -> list[int]:
     track of an album; it passes by itself), an hour after they failed, at most
     three times.
 
+    Neither brings back what the list no longer shows (FORGOTTEN).
+
     Two kinds are left out on purpose. A failed upload can be retried only while
     its file is still in the import folder. A failed replacement is not retried
     here: _queue_source would reset it into a plain add, and the "replace that
     track" half of the request would be silently lost.
     """
-    sql = "SELECT id, url, auto_requeues FROM tasks WHERE status = 'error' AND replace_of IS NULL"
+    sql = (
+        "SELECT id, url, auto_requeues FROM tasks"
+        f" WHERE status = 'error' AND replace_of IS NULL AND NOT {FORGOTTEN}"
+    )
     params: tuple = ()
     if auto:
         sql += (
@@ -229,7 +244,7 @@ def requeue_failed(auto: bool = False) -> list[int]:
     queued = []
     for row in db.db_query(sql + " ORDER BY id", params):
         url = row["url"]
-        if url.startswith("file:") and ingest.stashed_upload(url) is None:
+        if not _has_source(row):
             continue
         tid = _queue_source(url, retry=True)
         if tid is None:
@@ -272,8 +287,11 @@ def _task_track(task: dict) -> str | None:
     """
     if task["result_path"]:
         return task["result_path"] if (config.LIBRARY / task["result_path"]).exists() else None
+    title = task["title"] or ""
+    if title:  # у старых с хвостом: «SICKO MODE (Audio)»
+        title = ingest.clean_title(title, for_filename=False)
     return library.find_by_source(task["url"]) or ingest.find_similar_library_track(
-        enrich.split_artists(task["artist"] or ""), task["title"] or "", None
+        enrich.split_artists(task["artist"] or ""), title, None
     )
 
 

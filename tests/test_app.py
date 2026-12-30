@@ -255,19 +255,22 @@ def test_a_track_of_that_link_is_found_by_its_file_too(client):
 
 
 def test_an_old_task_without_a_path_is_looked_up_not_believed(client):
-    """До 18.09.2026 задача не помнила, куда лёг файл. Таких в базе 209, и 35
-    треков из них давно удалены — но ссылка вечно отвечала «Уже есть»."""
+    """До 18.09.2026 задача не помнила, куда лёг файл (таких в базе 209): трек
+    давно удалён, а ссылка вечно отвечала «Уже есть»."""
     gone, by_name, by_link = (
         f"https://www.youtube.com/watch?v=oldpath{n}111" for n in ("a", "b", "c")
     )
     named = _library_track("A/Singles/B.m4a", "A", "B")
     linked = _library_track("C/Singles/D.m4a", "C", "Другое имя", source=by_link)
-    for url, artist, title in ((gone, "X", "Удалён"), (by_name, "A, Z", "B"), (by_link, "C", "D")):
+    old = ((gone, "X", "Удалён"), (by_name, "A, Z", "B (Audio)"), (by_link, "C", "D"))
+    for url, artist, title in old:
         db.db_exec(
             "INSERT INTO tasks(url, status, artist, title) VALUES (?, 'done', ?, ?)",
             (url, artist, title),
         )
 
+    [task] = db.db_query("SELECT * FROM tasks WHERE url = ?", (by_link,))
+    assert not api_import._can_requeue(task)  # по ссылке в самом файле, имя у него другое
     body = client.post(
         "/api/add", json={"links": [gone, by_name, by_link]}, headers=auth_headers()
     ).json()
@@ -1013,6 +1016,26 @@ def test_rate_limited_tasks_come_back_by_themselves_after_an_hour(client, app_mo
     _drain()
 
 
+def test_a_failure_long_forgotten_is_not_tried_again(client, app_module):
+    """Песни, от которых отказались месяц назад, не появляются сами — ни от
+    автоповтора, ни от «Повторить упавшие» из-за одной свежей ошибки."""
+    _drain()
+    runtime.PROCESSING_URLS.clear()
+    day = 24 * 60
+    fresh = _failed("https://www.youtube.com/watch?v=fresh", "rate_limited", 13 * day)
+    old = _failed("https://www.youtube.com/watch?v=old90", "rate_limited", 15 * day)
+
+    assert api_import.requeue_failed(auto=True) == [fresh]
+    _drain()
+    runtime.PROCESSING_URLS.clear()
+    db.db_exec("UPDATE tasks SET status = 'error' WHERE id = ?", (fresh,))
+    assert api_import.requeue_failed() == [fresh]
+    _drain()
+    # А саму ссылку, вставленную снова, — качать: просит человек.
+    [row] = db.db_query("SELECT * FROM tasks WHERE id = ?", (old,))
+    assert api_import._can_requeue(row)
+
+
 def test_a_robot_check_is_tried_again_by_itself_an_age_gate_is_not(client, app_module):
     """28.12.2026: одна песня альбома упала на «not a bot» и так и осталась."""
     _drain()
@@ -1087,10 +1110,19 @@ def test_the_daily_cleanup_waits_while_something_is_being_added(app_module, monk
     assert stale.exists()  # an upload staged long ago may be the one being tagged
 
 
-def test_the_panel_offers_retry_only_for_failures():
-    js = (Path(__file__).resolve().parents[1] / "web" / "app.js").read_text()
+def test_the_list_says_which_failures_can_be_retried(client, app_module):
+    """Те же, что поставит «Повторить упавшие», — иначе кнопка молчит."""
+    link = _failed("https://www.youtube.com/watch?v=retryable")
+    _failed("file:0123456789abcdef")  # загруженного файла уже нет
+    _failed("https://www.youtube.com/watch?v=swap", replace_of="A/Singles/B.m4a")
 
-    assert 'retry.hidden = !queue.some(t => t.status === "error")' in js
+    listed = client.get("/api/tasks", headers=auth_headers()).json()
+    offered = [t["id"] for t in listed if t.get("retry")]
+
+    _drain()
+    runtime.PROCESSING_URLS.clear()
+    assert offered == [link] == api_import.requeue_failed()
+    _drain()
 
 
 def test_the_iphone_shortcut_request_is_accepted(client, app_module):

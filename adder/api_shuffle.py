@@ -754,7 +754,12 @@ def outside_keep(key: str, authenticated: bool = Depends(verify_token)):
     name = ingest.sanitize_filename(f"{meta['artist']} - {meta['title']}") + ".m4a"
     source_key, _ = ingest.stash_upload(found.read_bytes(), name)
     tid = api_import._queue_source(source_key)
-    return {"task": tid, "queued": tid is not None}
+    if tid is not None:
+        return {"task": tid, "queued": True}
+    # Не поставлен: уже качается или уже в фонотеке — как у /api/add (_why_not).
+    [task] = db.db_query("SELECT * FROM tasks WHERE url = ?", (source_key,)) or [None]
+    why = api_import._why_not(source_key, task, {}) or {"why": "active"}
+    return {"task": task["id"] if task else None, "queued": False, **why}
 
 
 @router.post("/api/outside/{key}/ban")

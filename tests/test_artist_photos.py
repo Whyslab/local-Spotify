@@ -4,6 +4,9 @@
 места, где эти модули ходят наружу.
 """
 
+import contextlib
+import threading
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -189,6 +192,27 @@ def test_own_photo_is_stored_by_name_whatever_the_case():
     assert artist_photos.read("PHARAOH") == (JPEG, "image/jpeg")
     artist_photos.delete("pharaoh")
     assert artist_photos.read("PHARAOH") is None
+
+
+def test_two_photos_at_once_leave_one(monkeypatch):
+    """jpg и png одного артиста разом стирали друг друга — не оставалось ни одной."""
+    both = threading.Barrier(2)
+    write = artist_photos.ingest.write_atomic
+
+    def together(target, data):
+        write(target, data)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both.wait(timeout=0.5)
+
+    monkeypatch.setattr(artist_photos.ingest, "write_atomic", together)
+    threads = [
+        threading.Thread(target=artist_photos.store, args=("PHARAOH", d)) for d in (PNG, JPEG)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert artist_photos.read("PHARAOH") is not None
 
 
 def test_a_photo_that_did_not_fit_leaves_the_old_one(monkeypatch):

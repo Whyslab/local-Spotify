@@ -123,7 +123,7 @@ function mixContext() {
  * играть дальше, если человек тем временем ничего не трогал. */
 const MIX_CUT_GRACE_MS = 1500;
 const MIX_CUT_RESUME_MS = 15 * 60 * 1000;  // дольше — не включать само
-const MIX_CUT_OPEN_MS = 15 * 1000;         // открыли приложение — только если прервали только что
+const MIX_CUT_OPEN_MS = SILENT_OPEN_MS;    // открыли приложение — только если прервали только что
 
 function mixStateChanged() {
     const state = mix.ctx.state;
@@ -959,7 +959,7 @@ function mixAdopt(run, docked, delta) {
         // Очередь поменяли посреди перехода: честнее включить то, что теперь следующее.
         restDeck(b);
         if (next >= 0) playAt(next);
-        else renderPlayer();
+        else { applyVolume(); renderPlayer(); }  // A доиграл «без звука» (mixOwnsEnd) — вернуть
         return;
     }
     if (typeof journal === "function") journal("mix:adopt", { docked, delta, case: prep.plan.case,

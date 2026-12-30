@@ -253,7 +253,7 @@ Authorise with an `Authorization: Bearer <API_TOKEN>` header. `/health` without 
 | `GET` | `/health` | Status of the service, database, library, ffmpeg, JS runtime and queue |
 | `POST` | `/api/add` | Add one or more YouTube links |
 | `GET` | `/api/tasks` | Up to 50 unfinished tasks (failed ones for two weeks) and the 50 finished last, with their status |
-| `POST` | `/api/tasks/retry-failed` | Queue every failed task again (also a button in the panel) |
+| `POST` | `/api/tasks/retry-failed` | Queue every failed task of the last two weeks again (also a button in the panel) |
 | `GET` | `/api/duplicates` | Tracks stored with a "looks like one you have" warning, each beside its twin |
 | `POST` | `/api/duplicates/resolve` | `{"task", "keep": "new"\|"existing"\|"both"}`: the other copy goes to `trash/`, playlists follow |
 | `GET` | `/api/levels` | How much to lift the quiet places of each track, second by second (`ETag`/304) |

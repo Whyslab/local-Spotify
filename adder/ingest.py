@@ -2172,7 +2172,8 @@ def import_local_file(tid: int, source: Path, original_name: str) -> Downloaded:
             f"Insufficient disk space: {free_mb}MB free, {config.MIN_FREE_SPACE_MB}MB required"
         )
 
-    db.task_update(tid, status="downloading")
+    # Имя файла — пока не прочли теги; у битого оно так и останется названием.
+    db.task_update(tid, status="downloading", title=Path(original_name).stem)
 
     is_valid, error_msg = validate_audio_integrity(source, from_outside=True)
     if not is_valid:

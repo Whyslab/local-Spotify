@@ -1854,6 +1854,7 @@ def test_a_phone_lock_screen_keeps_next_and_previous_track(server, browser):
     try:
         context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
         phone = context.new_page()
+        phone.wait_for_function = csp_safe_wait(phone)
         phone.goto(server["url"] + "/")
         phone.wait_for_function("typeof mediaHandlers === 'object'")
         handlers = phone.evaluate("Object.keys(mediaHandlers)")
@@ -2961,6 +2962,14 @@ def test_retry_button_appears_only_with_failures(page):
     page.evaluate("switchView('viewAdd')")
     page.evaluate("tasks()")
     assert page.locator("#retryFailed").is_hidden()
+    # Битый файл с диска и неудавшаяся замена: повторять нечего — кнопка молчала бы.
+    db.db_exec("INSERT INTO tasks(url, status, title) VALUES('file:ui-failed', 'error', 'Битый')")
+    db.db_exec(
+        "INSERT INTO tasks(url, status, title, replace_of) VALUES('ui-failed-2', 'error', 'З', 'a')"
+    )
+    page.evaluate("tasks()")
+    page.wait_for_function("document.getElementById('tasks').textContent.includes('Битый')")
+    assert page.locator("#retryFailed").is_hidden()
 
     db.db_exec(
         "INSERT INTO tasks(url, status, error, error_type) "
@@ -2968,7 +2977,13 @@ def test_retry_button_appears_only_with_failures(page):
     )
     page.evaluate("tasks()")
     page.wait_for_selector("#retryFailed:not([hidden])")
-    db.db_exec("DELETE FROM tasks WHERE url = 'https://www.youtube.com/watch?v=ui-failed'")
+    page.route("**/api/tasks/retry-failed", lambda r: r.fulfill(status=503, json={}))
+    page.locator("#retryFailed").click()
+    page.wait_for_function(
+        "document.getElementById('playerNote').textContent.includes('Ошибка 503')"
+    )
+    page.unroute("**/api/tasks/retry-failed")
+    db.db_exec("DELETE FROM tasks WHERE url LIKE '%ui-failed%'")
 
 
 def _clean(items, **more):
@@ -4570,6 +4585,44 @@ def test_starting_a_new_queue_logs_the_unfinished_track_under_its_own_path(page)
     assert [b["path"] for b in sent] == ["Old/Singles/b.m4a"]
 
 
+def test_keep_says_how_the_adding_ended(page):
+    """«Добавляется в фонотеку» оставалось навсегда — и после ошибки, и если
+    трек там уже был."""
+    key = "ce" * 8
+    tasks = {"51": {"status": "error", "error": "ERROR: [youtube] x: Video unavailable"}}
+    answers = [
+        {"task": 51, "queued": True},
+        {"task": 52, "queued": True},
+        {"task": 52, "queued": False, "why": "have", "track": None},
+    ]
+    tasks["52"] = {"status": "done", "result_path": "A/Singles/B.m4a"}
+    page.route("**/api/outside/*/keep", lambda route: route.fulfill(json=answers.pop(0)))
+    page.route(
+        re.compile(r"/api/tasks/5[12]$"),
+        lambda route: route.fulfill(json=tasks[route.request.url.rsplit("/", 1)[1]]),
+    )
+    page.evaluate(
+        "window.__realPlayAt = playAt; playAt = async () => true;"
+        f" playQueue([{{path: 'outside:{key}', title: 'Чужая', artist: 'Кто-то', outside: true}}], 0);"
+        " player.index = 0; renderPlayer(); renderKeepButton(); true"
+    )
+    keep = page.locator("#playerKeep")
+    text = "document.getElementById('playerKeep').textContent"
+    try:
+        keep.click()
+        page.wait_for_function(f"{text} === 'Добавляется в фонотеку'")
+        page.wait_for_function(f"{text} === '♥ В фонотеку'", timeout=15000)
+        assert "не добавился: На YouTube это закрыто" in page.locator("#playerNote").inner_text()
+        keep.click()
+        page.wait_for_function(f"{text} === 'Уже в фонотеке'", timeout=15000)
+        assert keep.is_disabled()
+        page.evaluate("player.queue[0].kept = undefined; renderKeepButton()")
+        keep.click()  # уже был — сразу так и сказано
+        page.wait_for_function(f"{text} === 'Уже в фонотеке'", timeout=3000)
+    finally:
+        page.evaluate("playAt = window.__realPlayAt; true")
+
+
 def test_an_outside_track_has_labelled_keep_and_do_not_offer(page):
     """Значок «+» без подписи не читался (разбор 19.11.2026): у чужого трека —
     «♥ В фонотеку» и «Не предлагать» словами; «Не предлагать» запоминает и
@@ -5300,6 +5353,49 @@ def test_a_found_track_that_is_here_already_plays_instead(page, monkeypatch, no_
     rows.first.locator(".track-title").click()
     page.wait_for_function("player.queue.length === 2")
     page.evaluate("player.audio.pause()")
+
+
+def test_the_found_play_in_the_order_on_screen_without_the_deleted(
+    page, monkeypatch, no_tasks_left
+):
+    """Очередь копилась в порядке добавления: верхняя, скачанная последней,
+    вставала в конец — «дальше» молчало; удалённый трек в ней оставался."""
+    _youtube_finds(page, monkeypatch, ("ui-add-o1", "Верхняя"), ("ui-add-o2", "Нижняя"))
+    page.evaluate(
+        """([loud, quiet]) => {
+            window.__realPlayAt = playAt;
+            playAt = async (i) => { player.index = i; return true; };
+            const rows = () => document.querySelectorAll('#searchResults > .track');
+            const song = (path, title) => ({ path, title, artist: 'Кто-то', album: '', duration: 5 });
+            rows()[1].replaceWith(ownedRow(song(quiet, 'Нижняя'), { title: 'Нижняя' }));
+            rows()[0].replaceWith(ownedRow(song(loud, 'Верхняя'), { title: 'Верхняя' }));
+        }""",
+        [LOUD_PATH, QUIET_PATH],
+    )
+    queue = "player.queue.map((t) => t.path)"
+    rows = page.locator("#searchResults > .track")
+    try:
+        rows.first.locator(".track-title").click()
+        assert page.evaluate(queue) == [LOUD_PATH, QUIET_PATH]
+        assert page.evaluate("player.index") == 0
+        # Поправили теги — строка та же: и место в очереди, и пометка.
+        page.route(
+            "**/api/track",
+            lambda route: route.fulfill(json={"title": "Другое имя", "cover": "kept"}),
+        )
+        rows.first.get_by_role("button", name="Что сделать").click()
+        page.get_by_role("menuitem", name="Изменить теги…").click()
+        page.locator("#searchResults .edit-tags button[type=submit]").click()
+        page.locator("#searchResults .track-title", has_text="Другое имя").click()
+        assert page.evaluate(queue) == [LOUD_PATH, QUIET_PATH]
+        assert "Уже в фонотеке" in rows.first.inner_text()
+        # Удалили верхнюю — в очереди нижней её нет.
+        page.evaluate("document.querySelector('#searchResults > .track').remove()")
+        rows.first.locator(".track-title").click()
+        assert page.evaluate(queue) == [QUIET_PATH]
+    finally:
+        page.unroute("**/api/track")
+        page.evaluate("playAt = window.__realPlayAt; true")
 
 
 def test_an_old_answer_does_not_stay_on_the_button(page, monkeypatch, no_tasks_left):
@@ -6401,6 +6497,7 @@ def test_list_rows_are_not_text_on_a_phone_but_their_fields_are(server, browser)
     try:
         context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
         phone = context.new_page()
+        phone.wait_for_function = csp_safe_wait(phone)
         phone.goto(server["url"] + "/")
         phone.wait_for_function("typeof playQueue === 'function'")
         styles = phone.evaluate(
@@ -9353,6 +9450,34 @@ def test_server_words_reach_the_screen_in_russian(page):
     assert said[2] == "Слишком длинно"
     assert said[3] == "Не получилось — попробуй ещё раз"
     assert said[4] == "Уже по-русски"
+
+
+def test_a_file_from_disk_is_refused_in_russian(page):
+    """Битый файл с диска: «попробуй ещё раз» — а повторить нечего; в итоге
+    загрузки — английское «already in the library or queued»."""
+    said = page.evaluate(
+        """() => ["Could not parse the file: can't sync to MPEG frame",
+                  "Not an audio file this library understands",
+                  "File looks truncated: the header claims 9.0s but only 2.0s decode"].map(humanError)"""
+    )
+    assert said[:2] == ["Файл битый, или это не музыка"] * 2
+    assert said[2].startswith("Файл обрывается")
+    skipped = [
+        {"file": "a.mp3", "reason": "already in the library or queued"},
+        {"file": "b.txt", "reason": "unsupported format .txt"},
+    ]
+    page.route("**/api/import", lambda r: r.fulfill(json={"accepted": [], "skipped": skipped}))
+    try:
+        page.evaluate("importFiles([new File(['x'], 'a.mp3')])")
+        note = page.locator("#importNote")
+        page.wait_for_function(
+            "document.getElementById('importNote').textContent.includes('Принято')"
+        )
+        assert note.text_content() == (
+            "Принято: 0, пропущено: a.mp3 (Уже в фонотеке или в очереди); b.txt (Такой формат не подходит)"
+        )
+    finally:
+        page.unroute("**/api/import")
 
 
 def test_the_player_menu_takes_the_room_it_has(page):
