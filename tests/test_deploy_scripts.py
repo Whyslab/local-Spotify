@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -114,6 +115,9 @@ def sandbox(tmp_path):
             capture_output=True,
             text=True,
             timeout=120,
+            # Набор, запущенный через nohup, передал бы скрипту «HUP не слышать», а
+            # такой сигнал bash уже не ловит: тест обрыва связи падал бы зря.
+            preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
         )
         calls = log.read_text().splitlines()
         return proc, calls
