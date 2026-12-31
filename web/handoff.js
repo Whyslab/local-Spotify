@@ -187,7 +187,8 @@ onAudio("play", () => {
     handoff.advancing = false;
     handoff.lastPlayingAt = Date.now();
     hideHandoffOffer();
-    if (advanced) return;
+    /* Сам пошёл следующий трек или плеер сам повторил загрузку — не «нажали». */
+    if (advanced || Date.now() - healedAt < 1000) return;
     handoff.pressedAt = Date.now();
     const claim = !handoff.claimed || gap > HANDOFF_CLAIM_GAP_MS;
     handoff.claimed = true;

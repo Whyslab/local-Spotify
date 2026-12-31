@@ -314,6 +314,7 @@ def test_the_next_track_is_handed_over_sample_exact(opened):
 
     # Связка заменила A: в этот момент они звучат одно и то же — отсчёт в отсчёт.
     wait(page, "mix.run && mix.run.phase === 'bridge'", timeout=15)
+    page.evaluate("handoff.pressedAt = 0")
     lag = page.evaluate(
         """async () => {
             const run = mix.run;
@@ -345,6 +346,9 @@ def test_the_next_track_is_handed_over_sample_exact(opened):
     b_at = page.evaluate("player.audio.currentTime")
     assert plan["b_from"] < b_at < plan["b_from"] + TAIL + 2
     assert page.evaluate("!player.audio.paused && player.queue[player.index].path") == TRACKS["b"]
+    # Следующий пошёл сам: это не «нажали играть здесь» (handoff.js), и музыку,
+    # которую только что забрал ноутбук, переход обратно не отбирает.
+    assert page.evaluate("[handoff.pressedAt, handoff.advancing]") == [0, False]
     # Прежний элемент отпущен, A записан доигравшим, лишнего «дальше» нет.
     assert page.evaluate("deck.filter(el => el !== player.audio)[0].getAttribute('src')") is None
     page.wait_for_timeout(1500)

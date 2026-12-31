@@ -979,6 +979,7 @@ function mixAdopt(run, docked, delta) {
     player.mixAdopted = true;
     applyVolume();
     trackStarted();
+    if (typeof handoff === "object") handoff.advancing = true;  // следующий пошёл сам, «играть» не нажимали
     for (const name of ["loadedmetadata", "durationchange", "play", "playing", "timeupdate"]) {
         b.dispatchEvent(new Event(name));
     }

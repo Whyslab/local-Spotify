@@ -337,6 +337,8 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
     open_library(page)
     row_action(page, "Loud", "Играть")
     page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0")
+    # Песня — 12 секунд: на медленной машине она кончалась посреди теста.
+    page.evaluate("player.audio.loop = true")
     generation = page.evaluate("player.generation")
     page.evaluate(
         """async () => {
@@ -9832,14 +9834,15 @@ def test_handoff_claim_is_not_lost_while_a_report_is_in_flight(page):
         (False, "pressed", [[False, False], [True, True]]),
         (True, "self-start", [[True, False]]),
         (False, "next track", [[False, False]]),
+        (False, "retry", [[False, False]]),
     ],
 )
 def test_play_pressed_while_the_answer_is_on_its_way_is_not_lost(page, claimed, how, claims):
     """Отчёт ушёл с паузы, ответ — «слушают на ноутбуке», а пока он шёл, здесь
     нажали «играть»: нажатие терялось, и через миг здесь вставала пауза
     «Продолжили на ноутбуке». Включилась сама при открытии — заявлять не сразу:
-    через миг её остановят, и замолчат оба. Сам пошёл следующий трек — не
-    заявлять вовсе: музыку уже забрали."""
+    через миг её остановят, и замолчат оба. Сам пошёл следующий трек или плеер
+    повторил зависшую загрузку — не заявлять вовсе: музыку уже забрали."""
     sent = page.evaluate(
         """async ([claimed, how]) => {
         const realFetch = window.fetch;
@@ -9863,6 +9866,7 @@ def test_play_pressed_while_the_answer_is_on_its_way_is_not_lost(page, claimed, 
         handoff.lastPlayingAt = Date.now();  // пауза была только что
         if (how === 'pressed') ownStarts.add(player.audio);
         if (how === 'next track') player.audio.dispatchEvent(new Event('ended'));
+        if (how === 'retry') { healedAt = Date.now(); handoff.lastPlayingAt = 0; }
         paused = false;
         /* Раньше watchSelfStart: элемент здесь на паузе, и сторож его не тронет. */
         player.audio.dispatchEvent(new Event('play'));
