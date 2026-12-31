@@ -233,14 +233,24 @@ function stopSilent(el) {
 }
 
 /* Пауза и без источника: «играть» возьмёт свежую ссылку. Событие «pause» load()
- * стирает — о паузе говорим сами, иначе служба считает, что здесь играют. */
+ * стирает — повторяем его: по нему кончается переход «как диджей» (иначе
+ * следующий трек играл бы дальше), и служба узнаёт, что здесь не играют. */
 function pauseWithoutSource(reason) {
+    player.pauseReason = reason;
     player.audio.pause();
     player.audio.removeAttribute("src");
     player.audio.load();
-    renderPlayer();
-    playerEvent("pause", reason);
-    if (typeof handoffReport === "function") handoffReport();
+    player.audio.dispatchEvent(new Event("pause"));
+}
+
+/* Нажали «Перемешать» или радио и убрали телефон, а ответ пришёл, когда его
+ * снова открыли: очередь собрать, но не включать — нажатие было давно. */
+let askedPlayAt = 0;
+for (const name of ["pointerdown", "click", "keydown"]) {
+    document.addEventListener(name, () => { askedPlayAt = Date.now(); }, true);
+}
+function pressedLongAgo() {
+    return askedPlayAt > 0 && pageHiddenAt >= askedPlayAt && Date.now() - askedPlayAt > SHUFFLE_TIMEOUT_MS + 5000;
 }
 
 /* Сделать el текущим. Его muted ставит applyVolume: у доигравшего прежнего он
@@ -845,11 +855,13 @@ async function skipToReady(track, generation, skipped, direction, options) {
     // Сервер отвечает не больше чем о пятидесяти за раз.
     const keys = [own, ...ahead.map(entry).filter(isOutside).slice(0, 49).map(outsideKey)];
     let states = {};
+    const askedAt = Date.now();
     try {
         const r = await fetchWithin("/api/outside/status?keys=" + keys.join(","), { headers: headers() }, STREAM_URL_TIMEOUT_MS);
         if (r.ok) states = (await r.json()).status || {};
     } catch (e) { /* не узнать — остаются свои треки */ }
     if (generation !== player.generation) return false;
+    if (Date.now() - askedAt > LINK_LATE_MS) player.heldFor = generation;  // страница спала
     const name = trackNames(track).title;
     const missing = states[own] === "failed";
     const why = missing ? "не нашёлся на YouTube"
@@ -3009,7 +3021,7 @@ function playQueue(tracks, startAt = 0, mode = "manual", source = null, options 
     /* Прежняя сборка умной очереди — про прежнюю очередь. */
     player.smartTicket += 1;
     buildOrder(startAt);
-    playAt(startAt, 0, 1, options);
+    playAt(startAt, 0, 1, pressedLongAgo() ? { ...options, held: true } : options);
     /* Умное перемешивание включено — новая подборка или альбом тоже идут
      * умно, как в Spotify. Не дожидаясь первого трека: он мог не начаться
      * (пауза, сбой ссылки, «дальше»), а ✦ без умной очереди — обман.
@@ -3351,6 +3363,7 @@ onAudio("error", async () => {
     }
     if (overslept(2 * 60 * 1000, heardAt)) return;  // оборвалось, пока страница спала
     const askedAt = Date.now();
+    let slept = () => overslept(LINK_LATE_MS, askedAt);
     const expired = error.code === MediaError.MEDIA_ERR_NETWORK || at > 1;
 
     // «Пауза», нажатая, пока ищем замену сбойному звуку, держится.
@@ -3361,12 +3374,14 @@ onAudio("error", async () => {
         errorRetry = generation;
         try {
             const { url } = await streamUrlFor(track.path);
-            if (generation !== player.generation || overslept(LINK_LATE_MS, askedAt)) return;
+            if (generation !== player.generation || slept()) return;
+            slept = () => overslept(2 * 60 * 1000, heardAt);  // дальше ждём звук, а сеть бывает медленной
             const quiet = held();
             player.audio.src = url;
             player.audio.currentTime = at;
+            if (quiet) return;
             healedAt = Date.now();
-            if (!quiet) await player.audio.play().catch((e) => {
+            await player.audio.play().catch((e) => {
                 if (e.name !== "AbortError") throw e;  // прервала «пауза» — ссылка годная
             });
             return;
@@ -3376,7 +3391,7 @@ onAudio("error", async () => {
         }
     }
 
-    if (generation !== player.generation || overslept(LINK_LATE_MS, askedAt)) return;
+    if (generation !== player.generation || slept()) return;
     const title = track.title || track.path;
     errorSkips += 1;
     if (errorSkips > ERROR_SKIPS_MAX) {
@@ -3409,10 +3424,11 @@ async function reloadCurrentSource(from = null) {
     if (!track) return;
     const generation = player.generation;
     const at = from === null ? player.audio.currentTime : from;
-    const askedAt = Date.now();
+    let askedAt = Date.now();
     try {
         const { url, gain } = await streamUrlFor(track.path, true);
         if (generation !== player.generation || overslept(LINK_LATE_MS, askedAt)) return "stale";
+        askedAt = 0;  // ссылка пришла вовремя; медленный звук — не сон
         const wasPlaying = !player.audio.paused;  // сейчас, а не до ожидания: могли нажать «пауза»
         /* Громкость — от того файла, что теперь лежит по пути: после замены
          * играющего трека оставалась поправка старого (ревью 20.12, п. 14). */
@@ -3421,8 +3437,10 @@ async function reloadCurrentSource(from = null) {
         applyVolume();
         player.audio.src = url;
         player.audio.currentTime = at;
-        healedAt = Date.now();
-        if (wasPlaying) await player.audio.play();
+        if (wasPlaying) {
+            healedAt = Date.now();
+            await player.audio.play();
+        }
         return "reloaded";
     } catch (e) {
         /* Дальше — обработчик error; сторож застревания смотрит, не пропала

@@ -211,6 +211,7 @@ def edit_track(req: TrackEdit, authenticated: bool = Depends(verify_token)):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     relative = str(absolute.relative_to(config.LIBRARY.resolve()))
+    lyrics.forget(relative, only_miss=True)
     row = library.row_for(relative) or {}
     logger.info("Edited tags of %s", relative, extra={"task_id": "system"})
     return {

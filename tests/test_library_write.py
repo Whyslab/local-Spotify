@@ -22,6 +22,7 @@ from adder import (
     enrich,
     ingest,
     library,
+    lyrics,
     runtime,
 )
 from adder import queue as adder_queue
@@ -666,6 +667,34 @@ def test_tags_can_be_corrected_without_moving_the_file_or_its_date(app, monkeypa
     assert tags["\xa9alb"] == ["25"]
     assert tags["covr"][0].imageformat == MP4Cover.FORMAT_PNG  # untouched
     assert path.stat().st_mtime_ns == arrived
+
+
+@pytest.mark.parametrize(
+    ("cached", "asked_again"),
+    [
+        ({"found": False, "at": time.time(), "rules": 99}, True),
+        ({"found": True, "plain": "слова", "at": 1}, False),  # найденное не теряем
+        ({"found": False, "chosen": True, "at": 1}, False),  # «текст убран» руками
+    ],
+)
+def test_missing_lyrics_are_looked_up_under_the_corrected_name(
+    app, monkeypatch, cached, asked_again
+):
+    """Текста не было у «Helo»; поправили на «Hello» — а «текста нет» держалось две недели."""
+    song = config.LIBRARY / "Adele/Singles/Helo.m4a"
+    song.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(FIXTURE, song)
+    rel = "Adele/Singles/Helo.m4a"
+    lyrics._store(rel, cached)
+    asked = []
+    monkeypatch.setattr(
+        lyrics, "_ask", lambda artist, title, *_: asked.append(title) or {"plainLyrics": "привет"}
+    )
+    with _client(monkeypatch) as client:
+        body = {"path": rel, "title": "Hello", "artists": ["Adele"], "album": ""}
+        assert client.patch("/api/track", json=body, headers=AUTH).status_code == 200
+    lyrics.for_track(rel)
+    assert asked == (["Hello"] if asked_again else [])
 
 
 def test_the_cover_can_be_looked_up_again(app, monkeypatch):

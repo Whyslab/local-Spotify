@@ -236,7 +236,8 @@ def process(tid: int, url: str):
             if url.startswith("file:"):
                 # Не прошёл — повторить можно, только загрузив файл заново. До
                 # «ошибки»: иначе страница успевала предложить «Повторить упавшие».
-                ingest.forget_upload(url)
+                with suppress(OSError):  # не удалился — «ошибка» важнее
+                    ingest.forget_upload(url)
             db.task_update(
                 tid,
                 status="error",

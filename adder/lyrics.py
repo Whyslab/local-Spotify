@@ -474,17 +474,18 @@ def carry_over(old: str, new: str) -> None:
         _mark_search_dirty(old, new)  # после переноса, как в _write
 
 
-def forget(rel_path: str) -> None:
+def forget(rel_path: str, *, only_miss: bool = False) -> None:
     """Звук трека заменён другой записью: найденный по старой длине текст
     (и его разметка по времени) может не подойти — спросить заново. Выбранное
-    руками остаётся."""
+    руками остаётся. ``only_miss`` — забыть только «текста нет» (правка тегов:
+    искали по прежнему названию), найденный текст не трогать."""
     path = _key(rel_path)
     with _store_lock:
         try:
             cached = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cached = {}
-        if cached.get("chosen"):
+        if cached.get("chosen") or (only_miss and cached.get("found")):
             return
         path.unlink(missing_ok=True)
     _mark_search_dirty(rel_path)

@@ -1795,10 +1795,12 @@ WAKE = """([what, slept]) => {
         (ms === LOAD_WATCH_MS || ms === STALL_MS ? (watch = run, 0) : timer(run, ms, ...rest));
     const link = streamUrlFor;
     let answer;
-    const slowLink = () => {
+    const slowLink = (fail) => {
         streamUrlFor = (...args) => {
             streamUrlFor = link;  // дальше — как обычно
-            return new Promise((ok) => { answer = ok; }).then(() => link(...args));
+            return new Promise((ok, no) => {
+                answer = fail ? () => no(Object.assign(new Error('x'), { unreachable: true })) : ok;
+            }).then(() => link(...args));
         };
     };
     const broken = () => {
@@ -1813,6 +1815,10 @@ WAKE = """([what, slept]) => {
         starving(); el.dispatchEvent(new Event('waiting')); later(); watch();
     } else if (what === 'link') {
         starving(); slowLink(); el.dispatchEvent(new Event('waiting')); watch(); later(); answer();
+    } else if (what === 'link fail') {
+        starving(); slowLink(true); el.dispatchEvent(new Event('waiting')); watch(); later(); answer();
+    } else if (what === 'error fail') {
+        slowLink(true); broken(); later(); answer();
     } else if (what === 'error') {
         later(); broken();
     } else if (what === 'error link') {
@@ -1826,8 +1832,8 @@ WAKE = """([what, slept]) => {
 
 @pytest.mark.parametrize(
     ("what", "slept"),
-    [("load", 40), ("stall", 40), ("link", 40), ("error", 10800), ("error link", 40)]
-    + [("network", 10800)],
+    [("load", 40), ("stall", 40), ("link", 40), ("link fail", 40), ("error", 300)]
+    + [("error link", 40), ("error fail", 40), ("network", 10800)],
 )
 def test_waking_up_does_not_start_the_music(pocket, what, slept):
     """Плеер сам повторяет заглохший трек — и, проспав с телефоном, включал его
@@ -1837,6 +1843,8 @@ def test_waking_up_does_not_start_the_music(pocket, what, slept):
     page.evaluate("__show(false)")
     page.evaluate("(args) => { heardAt = Date.now(); (" + WAKE + ")(args); }", [what, slept])
     page.wait_for_timeout(600)
+    # Уже сейчас, до открытия: visibilitychange остановил бы и сам.
+    assert page.evaluate("deck.every((el) => el.paused)")
     page.evaluate("__show(true)")
     page.wait_for_timeout(300)
     assert page.evaluate("deck.every((el) => el.paused)")
@@ -1846,6 +1854,148 @@ def test_waking_up_does_not_start_the_music(pocket, what, slept):
     assert page.evaluate("window.__told === true && !player.pauseReason")
     page.evaluate("for (const el of deck) { delete el.readyState; delete el.error; } togglePlay()")
     wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+def test_falling_asleep_during_a_transition_stops_both_tracks(opened):
+    """load() стирает событие «пауза», переход его не узнавал: на экране «нажмите
+    «играть»», а следующий трек играет."""
+    page, _, _ = opened
+    start_and_reach_the_bridge(page)
+    wait(page, "mix.run && mix.run.phase === 'bridge' && mix.run.b", timeout=15)
+    page.evaluate("stopSilent(player.audio)")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("mix.run === null && deck.every((el) => el.paused)")
+    assert page.evaluate("document.getElementById('player').classList.contains('is-paused')")
+
+
+# Ответ на просьбу «включи» приходит через slept секунд, телефон уже в кармане.
+LATE_ANSWER = """([what, slept, watching]) => {
+    const tracks = player.queue.map((t) => ({ ...t }));
+    const real = Date.now.bind(Date);
+    let answer;
+    const late = (value) => () => new Promise((ok) => { answer = () => ok(value); });
+    const json = (data) => ({ ok: true, status: 200, json: async () => data });
+    if (what === 'deck') {
+        fetchDeck = late({ key: 'k', round: 1, order: tracks.map((t) => t.path) });
+    } else {
+        const web = fetchWithin;
+        const slow = late(json(what === 'outside' ? { status: {} } : { queue: tracks, artist: 'А' }));
+        fetchWithin = (url, ...rest) =>
+            /outside.status|api.radio|api.shuffle/.test(url) ? slow() : web(url, ...rest);
+    }
+    player.audio.pause();
+    document.body.click();
+    if (what === 'deck') playFromDeck(tracks, { kind: 'library' }, null);
+    else if (what === 'smart') loadShuffle('smart');
+    else if (what === 'radio') startRadio({ artist: 'А' });
+    else {
+        const own = { path: 'outside/' + 'a'.repeat(40), title: 'Чужая', artist: 'А', outside: true };
+        player.queue = [own, ...tracks]; buildOrder(0);
+        const generation = ++player.generation;
+        player.index = 0; player.switching = true;
+        skipToReady(own, generation, 0, 1, {});
+    }
+    if (!watching) __show(false);
+    Date.now = () => real() + slept * 1000;
+    if (!watching) __show(true);
+    window.__before = player.generation;
+    answer();
+}"""
+
+
+@pytest.mark.parametrize("what", ["deck", "smart", "radio", "outside"])
+def test_an_answer_that_slept_does_not_start_the_music(pocket, what):
+    """«Перемешать», телефон в карман, через три часа открыли — заиграло само."""
+    page, _ = pocket
+    page.evaluate(LATE_ANSWER, [what, 10800, False])
+    wait(page, "player.generation > window.__before && !player.switching", timeout=10)
+    page.wait_for_timeout(700)
+    assert page.evaluate("deck.every((el) => el.paused)")
+    page.evaluate("togglePlay()")
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+@pytest.mark.parametrize(
+    ("what", "slept", "watching"),
+    [("deck", 12, False), ("smart", 12, False), ("outside", 12, False), ("smart", 60, True)],
+)
+def test_a_slow_answer_still_starts_the_music(pocket, what, slept, watching):
+    """Ждали, глядя на экран, или отошли ненадолго — включить, как просили."""
+    page, _ = pocket
+    page.evaluate(LATE_ANSWER, [what, slept, watching])
+    wait(page, "player.generation > window.__before && !player.switching", timeout=10)
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+SLOW_SOUND = """async () => {
+    const link = streamUrlFor;
+    const real = Date.now.bind(Date);
+    // Ссылка сразу, а звука всё нет — и сторож через 40 с пробует ещё раз.
+    streamUrlFor = async () => ({ url: URL.createObjectURL(new MediaSource()), gain: 1 });
+    const first = reloadCurrentSource();
+    await new Promise((ok) => setTimeout(ok, 100));
+    Date.now = () => real() + 40 * 1000;
+    streamUrlFor = link;
+    reloadCurrentSource();
+    return await first;
+}"""
+
+
+def test_a_second_retry_on_a_slow_network_is_not_stopped_by_the_first(pocket):
+    """Новый повтор обрывает play() прежнего, а тот считал своё ожидание сном и
+    ставил паузу: на плохой связи музыка вставала насовсем."""
+    page, _ = pocket
+    assert page.evaluate(SLOW_SOUND) == "failed"
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+@pytest.mark.parametrize(("slept", "goes_on"), [(40, True), (10800, False)])
+def test_a_track_that_never_sounded_is_skipped_only_while_awake(pocket, slept, goes_on):
+    """Свежая ссылка не помогла: через 40 с — следующий трек, через три часа — тишина."""
+    page, _ = pocket
+    page.evaluate(
+        """async (slept) => {
+            const el = player.audio;
+            const real = Date.now.bind(Date);
+            const play = el.play;
+            let refuse;
+            el.play = () => { play().catch(() => {}); return new Promise((_, no) => { refuse = no; }); };
+            const link = streamUrlFor;
+            streamUrlFor = async () => ({ url: URL.createObjectURL(new MediaSource()), gain: 1 });
+            el.addEventListener('timeupdate', (event) => event.stopImmediatePropagation(), true);
+            Object.defineProperty(el, 'error', { get: () => ({ code: 2, message: '' }), configurable: true });
+            heardAt = real();
+            el.dispatchEvent(new Event('error'));
+            while (!refuse) await new Promise((ok) => setTimeout(ok, 20));
+            delete el.error; el.play = play; streamUrlFor = link;
+            Date.now = () => real() + slept * 1000;
+            refuse(new DOMException('x', 'NotSupportedError'));
+        }""",
+        slept,
+    )
+    if goes_on:
+        wait(page, "player.index === 1 && !player.audio.paused && player.audio.currentTime > 0.2")
+        return
+    page.wait_for_timeout(800)
+    assert page.evaluate("player.index === 0 && deck.every((el) => el.paused)")
+
+
+def test_play_right_after_a_replacement_on_a_long_pause_plays(pocket):
+    """Четверть часа на паузе, трек заменили, «играть» — нажатие становилось паузой."""
+    page, _ = pocket
+    page.evaluate(
+        """async () => {
+            player.audio.pause();
+            await new Promise((ok) => setTimeout(ok, 200));
+            // Иначе успел бы отметиться и первый звук: порядок событий случаен.
+            player.audio.addEventListener('timeupdate', (event) => event.stopImmediatePropagation(), true);
+            heardAt = Date.now() - 16 * 60 * 1000;
+            await reloadCurrentSource();
+            togglePlay();
+        }"""
+    )
+    page.wait_for_timeout(500)
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=5)
 
 
 def test_a_short_loss_of_network_still_heals_by_itself(pocket):

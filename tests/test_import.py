@@ -379,6 +379,26 @@ def test_a_broken_upload_is_named_by_its_file(client, env, monkeypatch):
     assert told == ["Кино - Группа крови"]  # без артиста — и без тире впереди
 
 
+def test_a_failed_upload_that_cannot_be_deleted_is_still_a_failure(client, env, monkeypatch):
+    """Файл не удалился — задача не должна вечно «качаться»."""
+    from adder import db
+    from adder import queue as task_queue
+
+    body = client.post(
+        "/api/import", files={"files": ("Битый.mp3", b"garbage" * 99, "audio/mpeg")}
+    ).json()
+    tid = body["accepted"][0]["task"]
+    [task] = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))
+
+    def refuse(_url):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(ingest, "forget_upload", refuse)
+    task_queue.process(tid, task["url"])
+    [task] = db.db_query("SELECT status FROM tasks WHERE id = ?", (tid,))
+    assert task["status"] == "error"
+
+
 def test_an_upload_survives_an_interrupted_attempt(client, env, monkeypatch):
     """Перенос файла в обработку терял его при перезапуске посреди работы."""
     from adder import db
