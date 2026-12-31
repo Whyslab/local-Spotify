@@ -88,7 +88,7 @@ def _notify_added(tid: int) -> None:
 def _notify_failed(tid: int, url: str, error_type: str | None) -> None:
     with suppress(Exception):
         artist, title = _task_names(tid)
-        name = f"{artist} — {title}" if title else ingest.task_source(url)
+        name = " — ".join(filter(None, (artist, title))) if title else ingest.task_source(url)
         notify.track_failed(name, _FAILURE_WORDS.get(error_type or "", "ошибка, см. панель"))
 
 
@@ -233,6 +233,10 @@ def process(tid: int, url: str):
                 error_str,
                 extra={"task_id": tid},
             )
+            if url.startswith("file:"):
+                # Не прошёл — повторить можно, только загрузив файл заново. До
+                # «ошибки»: иначе страница успевала предложить «Повторить упавшие».
+                ingest.forget_upload(url)
             db.task_update(
                 tid,
                 status="error",
@@ -243,9 +247,6 @@ def process(tid: int, url: str):
             _notify_failed(tid, url, last_error_type)
 
             _discard_temp(temp_path, tid)
-            if url.startswith("file:"):
-                # Не прошёл — повторить можно, только загрузив файл заново.
-                ingest.forget_upload(url)
 
             break  # Exit retry loop
 

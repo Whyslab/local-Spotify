@@ -287,11 +287,15 @@ def _task_track(task: dict) -> str | None:
     """
     if task["result_path"]:
         return task["result_path"] if (config.LIBRARY / task["result_path"]).exists() else None
-    title = task["title"] or ""
-    if title:  # у старых с хвостом: «SICKO MODE (Audio)»
-        title = ingest.clean_title(title, for_filename=False)
-    return library.find_by_source(task["url"]) or ingest.find_similar_library_track(
-        enrich.split_artists(task["artist"] or ""), title, None
+    title, artists = task["title"] or "", enrich.split_artists(task["artist"] or "")
+    found = library.find_by_source(task["url"]) or ingest.find_similar_library_track(
+        artists, title, None
+    )
+    if found or not title:
+        return found
+    # У старых задач название с хвостом: «SICKO MODE (Audio)».
+    return ingest.find_similar_library_track(
+        artists, ingest.clean_title(title, for_filename=False), None
     )
 
 

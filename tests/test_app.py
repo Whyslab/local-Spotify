@@ -261,6 +261,7 @@ def test_an_old_task_without_a_path_is_looked_up_not_believed(client):
         f"https://www.youtube.com/watch?v=oldpath{n}111" for n in ("a", "b", "c")
     )
     named = _library_track("A/Singles/B.m4a", "A", "B")
+    _library_track("A/Singles/T.m4a", "A", "T (Audio)")  # хвост и в тегах самого файла
     linked = _library_track("C/Singles/D.m4a", "C", "Другое имя", source=by_link)
     old = ((gone, "X", "Удалён"), (by_name, "A, Z", "B (Audio)"), (by_link, "C", "D"))
     for url, artist, title in old:
@@ -271,6 +272,7 @@ def test_an_old_task_without_a_path_is_looked_up_not_believed(client):
 
     [task] = db.db_query("SELECT * FROM tasks WHERE url = ?", (by_link,))
     assert not api_import._can_requeue(task)  # по ссылке в самом файле, имя у него другое
+    assert not api_import._can_requeue({**task, "url": gone, "artist": "A", "title": "T (Audio)"})
     body = client.post(
         "/api/add", json={"links": [gone, by_name, by_link]}, headers=auth_headers()
     ).json()

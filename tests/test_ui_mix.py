@@ -1164,7 +1164,7 @@ HIDDEN_AND_STUCK = """
         set(v) {
             if (window.__stall && String(v).includes('/api/stream')) {
                 (this.__held = this.__held || []).push(String(v));
-                return;
+                v = URL.createObjectURL(new MediaSource());  // грузится вечно, как по-настоящему
             }
             srcProp.set.call(this, v);
         },
@@ -1193,7 +1193,8 @@ def test_a_track_stuck_in_the_background_is_retried_on_the_same_element(server, 
         assert page.evaluate("(window.__first.__held || []).length") == 2
         # Открыли страницу: трек всё стоит — теперь свежий элемент, и он играет.
         page.evaluate(
-            "window.__stall = false; window.__hidden = false;"
+            # Только что: на занятой машине до открытия прошло бы 15 с (stopSilent).
+            "heardAt = Date.now(); window.__stall = false; window.__hidden = false;"
             " document.dispatchEvent(new Event('visibilitychange'))"
         )
         wait(
@@ -1207,9 +1208,11 @@ def test_a_track_stuck_in_the_background_is_retried_on_the_same_element(server, 
         context.close()
 
 
-def test_a_track_silent_in_the_pocket_does_not_start_hours_later(server, browser):
+@pytest.mark.parametrize("slept", [10, 10800])
+def test_a_track_silent_in_the_pocket_does_not_start_when_opened(server, browser, slept):
     """Трек застрял в кармане, телефон открыли через три часа — и музыка пошла
-    «сама»: сторож загрузки брал свежий элемент, сколько бы времени ни прошло."""
+    «сама»: сторож загрузки брал свежий элемент, сколько бы времени ни прошло.
+    Повтор, сделанный самим плеером за это время, — не звук: ждали те же 18 с."""
     context, page, errors, _, events = _open(server, browser, HIDDEN_AND_STUCK)
     try:
         page.evaluate(
@@ -1223,7 +1226,7 @@ def test_a_track_silent_in_the_pocket_does_not_start_hours_later(server, browser
             }""".replace("ONE", json.dumps(TRACKS["a"]))
         )
         wait_event(page, events, "load-stuck", timeout=15)
-        page.evaluate(OPEN_LATER)
+        page.evaluate(OPEN_LATER.replace("3 * 3600", str(slept)))
         page.wait_for_timeout(1500)
         assert page.evaluate("deck.every(el => el.paused) && player.index === 0")
         page.evaluate("togglePlay()")  # а нажали — играет
@@ -1761,15 +1764,130 @@ def test_a_track_cut_by_the_network_waits_where_it_stopped(pocket):
     page.wait_for_timeout(500)
     assert page.evaluate("!player.audio.paused")  # играл всё это время
     page.evaluate("__show(false)")
-    page.evaluate(
-        "Object.defineProperty(player.audio, 'readyState', { get: () => 2, configurable: true }); heardAt = 0; pageHiddenAt = 1"
+    # Одним вызовом: играющий трек отмечает «играло» четыре раза в секунду.
+    at = page.evaluate(
+        """() => {
+            Object.defineProperty(player.audio, 'readyState', { get: () => 2, configurable: true });
+            heardAt = 0;
+            pageHiddenAt = 1;
+            const at = player.audio.currentTime;
+            __show(true);
+            return at;
+        }"""
     )
-    at = page.evaluate("player.audio.currentTime")
-    page.evaluate("__show(true)")
     assert page.evaluate("player.audio.paused && player.resumeAt") == pytest.approx(at, abs=0.5)
     page.evaluate("delete player.audio.readyState; togglePlay()")
     wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
     assert page.evaluate("player.audio.currentTime") == pytest.approx(at, abs=3)
+
+
+# Телефон спал и проснулся, а страница ещё не знает, что её открыли.
+WAKE = """([what, slept]) => {
+    const el = player.audio;
+    const real = Date.now.bind(Date);
+    const later = () => { Date.now = () => real() + slept * 1000; };
+    // Трек «молчит»: на деле он играет и отмечал бы это четыре раза в секунду.
+    el.addEventListener('timeupdate', (event) => event.stopImmediatePropagation(), true);
+    const starving = () => Object.defineProperty(el, 'readyState', { get: () => 1, configurable: true });
+    const timer = window.setTimeout;
+    let watch;
+    window.setTimeout = (run, ms, ...rest) =>
+        (ms === LOAD_WATCH_MS || ms === STALL_MS ? (watch = run, 0) : timer(run, ms, ...rest));
+    const link = streamUrlFor;
+    let answer;
+    const slowLink = () => {
+        streamUrlFor = (...args) => {
+            streamUrlFor = link;  // дальше — как обычно
+            return new Promise((ok) => { answer = ok; }).then(() => link(...args));
+        };
+    };
+    const broken = () => {
+        Object.defineProperty(el, 'error', { get: () => ({ code: 2, message: '' }), configurable: true });
+        el.dispatchEvent(new Event('error'));
+    };
+    if (what === 'load') {
+        player.started = false;
+        watchLoad(player.generation, player.queue[player.index], el.src, {});
+        starving(); later(); watch();
+    } else if (what === 'stall') {
+        starving(); el.dispatchEvent(new Event('waiting')); later(); watch();
+    } else if (what === 'link') {
+        starving(); slowLink(); el.dispatchEvent(new Event('waiting')); watch(); later(); answer();
+    } else if (what === 'error') {
+        later(); broken();
+    } else if (what === 'error link') {
+        slowLink(); broken(); later(); answer();
+    } else {
+        later(); el.dispatchEvent(new Event('playing'));
+    }
+    window.setTimeout = timer;
+}"""
+
+
+@pytest.mark.parametrize(
+    ("what", "slept"),
+    [("load", 40), ("stall", 40), ("link", 40), ("error", 10800), ("error link", 40)]
+    + [("network", 10800)],
+)
+def test_waking_up_does_not_start_the_music(pocket, what, slept):
+    """Плеер сам повторяет заглохший трек — и, проспав с телефоном, включал его
+    при открытии. Таймер мог сработать и до visibilitychange."""
+    page, events = pocket
+    page.evaluate("handoffReport = () => { window.__told = player.audio.paused; }")
+    page.evaluate("__show(false)")
+    page.evaluate("(args) => { heardAt = Date.now(); (" + WAKE + ")(args); }", [what, slept])
+    page.wait_for_timeout(600)
+    page.evaluate("__show(true)")
+    page.wait_for_timeout(300)
+    assert page.evaluate("deck.every((el) => el.paused)")
+    assert "нажмите «играть»" in page.evaluate("document.getElementById('playerNote').textContent")
+    # Службе о паузе сказано: load() стирает событие, и она считала, что здесь играют.
+    wait_event(page, events, "pause")
+    assert page.evaluate("window.__told === true && !player.pauseReason")
+    page.evaluate("for (const el of deck) { delete el.readyState; delete el.error; } togglePlay()")
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+def test_a_short_loss_of_network_still_heals_by_itself(pocket):
+    """Туннель в метро: через минуту музыка должна пойти сама, и в кармане."""
+    page, _ = pocket
+    page.evaluate("__show(false)")
+    page.evaluate(
+        """() => {
+            heardAt = Date.now() - 60 * 1000;
+            Object.defineProperty(player.audio, 'error',
+                { get: () => ({ code: 2, message: '' }), configurable: true });
+            player.audio.dispatchEvent(new Event('error'));
+            delete player.audio.error;
+        }"""
+    )
+    wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+    page.evaluate(
+        "heardAt = Date.now() - 5 * 60 * 1000; player.audio.dispatchEvent(new Event('playing'))"
+    )
+    assert page.evaluate("!player.audio.paused")
+
+
+def test_a_pause_on_the_next_track_survives_an_old_link(pocket):
+    """Проспавшая ссылка старого трека стирала паузу, нажатую на новом."""
+    page, _ = pocket
+    page.evaluate(
+        """() => {
+            nextStream = null; laterStreams.clear();
+            const link = streamUrlFor;
+            const waits = [];
+            streamUrlFor = (...args) => new Promise((ok) => waits.push(ok)).then(() => link(...args));
+            playAt(1); playAt(0);
+            player.heldFor = player.generation;  // «пауза», пока грузится
+            const real = Date.now.bind(Date);
+            Date.now = () => real() + 3 * 3600 * 1000;
+            waits[0]();
+            setTimeout(() => { Date.now = real; waits[1](); }, 200);
+        }"""
+    )
+    wait(page, "!player.switching")
+    page.wait_for_timeout(300)
+    assert page.evaluate("player.index === 0 && player.audio.paused")
 
 
 def test_quick_presses_are_still_the_persons(pocket):

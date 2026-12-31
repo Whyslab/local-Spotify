@@ -352,7 +352,7 @@ def test_an_untagged_upload_keeps_its_real_filename_all_the_way(client, env):
     assert ingest.stashed_upload(url) is None and ingest.stashed_name(url) is None
 
 
-def test_a_broken_upload_is_named_by_its_file(client, env):
+def test_a_broken_upload_is_named_by_its_file(client, env, monkeypatch):
     """В «Загрузках» битый файл назывался «file:9a467b…»."""
     from adder import db
     from adder import queue as task_queue
@@ -362,9 +362,21 @@ def test_a_broken_upload_is_named_by_its_file(client, env):
     ).json()
     tid = body["accepted"][0]["task"]
     [task] = db.db_query("SELECT url FROM tasks WHERE id = ?", (tid,))
+    notify_failed = task_queue._notify_failed
+    offered = []  # не мелькает ли «Повторить упавшие», пока файл ещё не убран
+    monkeypatch.setattr(
+        task_queue,
+        "_notify_failed",
+        lambda *_: offered.extend(t["retry"] for t in client.get("/api/tasks").json()),
+    )
     task_queue.process(tid, task["url"])
+    assert offered == [False]
     [task] = db.db_query("SELECT status, title FROM tasks WHERE id = ?", (tid,))
     assert (task["status"], task["title"]) == ("error", "Кино - Группа крови")
+    told = []
+    monkeypatch.setattr(task_queue.notify, "track_failed", lambda name, why: told.append(name))
+    notify_failed(tid, "file:x", None)
+    assert told == ["Кино - Группа крови"]  # без артиста — и без тире впереди
 
 
 def test_an_upload_survives_an_interrupted_attempt(client, env, monkeypatch):

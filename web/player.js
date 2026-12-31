@@ -143,10 +143,10 @@ const SELF_START_EARLY_MS = 1000; // он бывает и чуть раньше,
 const SILENT_OPEN_MS = 15 * 1000;
 let pageShownAt = document.hidden ? 0 : Date.now();
 let pageHiddenAt = 0;
-let heardAt = 0;                  // когда последний раз играло или нажали «играть»
-for (const name of ["play", "timeupdate"]) {
-    onAudio(name, () => { if (!player.audio.paused) heardAt = Date.now(); });
-}
+let heardAt = 0;                  // когда последний раз звучало или попросили играть
+let healedAt = 0;                 // плеер сам повторил заглохший трек: это ещё не звук
+onAudio("timeupdate", () => { if (!player.audio.paused && player.audio.readyState >= 3) heardAt = Date.now(); });
+onAudio("play", () => { if (Date.now() - healedAt > 1000) heardAt = Date.now(); });
 const ownStarts = new WeakSet();  // элементы, которые после последней паузы включали мы
 
 function watchSelfStart(el) {
@@ -206,6 +206,20 @@ document.addEventListener("visibilitychange", () => {
     else if (el.readyState < 3 && pageShownAt - Math.max(heardAt, pageHiddenAt) > SILENT_OPEN_MS) stopSilent(el);
 });
 
+/* Повтор, который плеер делает сам (сторожа, новая ссылка, обрыв), — а с начала
+ * ожидания (since) прошло больше, чем оно длится: страница спала, и повтор
+ * прозвучал бы сам по себе. Тогда — пауза. Не ждать visibilitychange:
+ * проснувшись, таймер может сработать раньше него. */
+function overslept(limit, since) {
+    if (player.audio.paused || !since || Date.now() - since < limit) return false;  // 0 — ещё не звучало
+    stopSilent(player.audio);
+    return true;
+}
+
+/* Сеть вернулась, и трек пошёл дальше сам: в кармане это и нужно (туннель),
+ * но не спустя полчаса. */
+onAudio("playing", () => overslept(15 * 60 * 1000, heardAt));
+
 /* Молчавший трек — на паузу с того же места; «играть» возьмёт свежую ссылку
  * (togglePlay без src). Раньше watchLoad, иначе он включил бы трек сам. */
 function stopSilent(el) {
@@ -213,13 +227,20 @@ function stopSilent(el) {
         const now = player.queue[player.index];
         journal("player:silent-open", { at: +el.currentTime.toFixed(1), rs: el.readyState }, now ? now.path : "");
     }
-    const at = el.currentTime || player.resumeAt || 0;
-    player.pauseReason = "молчала в кармане";
-    el.pause();
-    el.removeAttribute("src");
-    el.load();
-    player.resumeAt = at;
+    player.resumeAt = el.currentTime || player.resumeAt || 0;
+    pauseWithoutSource("молчала в кармане");
+    setPlayerNote("Трек не догрузился — нажмите «играть»");
+}
+
+/* Пауза и без источника: «играть» возьмёт свежую ссылку. Событие «pause» load()
+ * стирает — о паузе говорим сами, иначе служба считает, что здесь играют. */
+function pauseWithoutSource(reason) {
+    player.audio.pause();
+    player.audio.removeAttribute("src");
+    player.audio.load();
     renderPlayer();
+    playerEvent("pause", reason);
+    if (typeof handoffReport === "function") handoffReport();
 }
 
 /* Сделать el текущим. Его muted ставит applyVolume: у доигравшего прежнего он
@@ -313,6 +334,7 @@ function reportPlay(finished) {
 
 /* Ссылка и поправка громкости трека (ReplayGain) приходят вместе. */
 const STREAM_URL_TIMEOUT_MS = 15000;
+const LINK_LATE_MS = STREAM_URL_TIMEOUT_MS + 5000;  // позже своего предела — страница спала
 
 async function streamUrlFor(path, fresh = false) {
     let r;
@@ -606,7 +628,7 @@ async function playAt(position, skipped = 0, direction = 1, options = {}) {
         prefetched = Boolean(ready);
         const stream = ready || await streamUrlFor(track.path).finally(() => {
             // Дольше своего предела — страница спала в кармане: трек готов, но не звучит.
-            if (Date.now() - askedAt > 4 * STREAM_URL_TIMEOUT_MS) player.heldFor = generation;
+            if (generation === player.generation && Date.now() - askedAt > LINK_LATE_MS) player.heldFor = generation;
         });
         url = stream.url;
         gain = stream.gain;
@@ -747,15 +769,17 @@ function watchLoad(generation, track, url, options) {
         applyVolume();
         next.src = retryUrl;
         if (options.startAt > 0) next.currentTime = options.startAt;
+        healedAt = Date.now();
         next.play().then(() => {
             if (generation === player.generation && player.audio === next) trackStarted();
         }).catch((e) => report(e, false));
     };
+    const setAt = Date.now();
     setTimeout(() => {
         /* На паузе — человек сам остановил; уже играл — это не «не пошёл», а
          * подвисание посреди трека, его ведёт watchForStall (ревью 02.12.2026:
          * иначе сторож включал музыку после паузы и начинал трек с нуля). */
-        if (!stuck(el)) return;
+        if (!stuck(el) || overslept(wait + SILENT_OPEN_MS, setAt)) return;
         const hidden = document.hidden;
         const state = typeof journalAudioState === "function" ? journalAudioState(el) : {};
         if (typeof journal === "function") journal("player:load-stuck", { ...state, hidden }, track.path);
@@ -763,6 +787,7 @@ function watchLoad(generation, track, url, options) {
         if (!hidden) { fresh(); return; }
         el.src = retryUrl;
         if (options.startAt > 0) el.currentTime = options.startAt;
+        healedAt = Date.now();
         el.play().then(() => {
             if (generation === player.generation && player.audio === el) trackStarted();
         }).catch((e) => report(e, true));
@@ -942,9 +967,8 @@ async function keepOutside(track) {
 /* «Добавляется» — пока это правда: чем кончилось, говорит задача. */
 async function watchKeep(tid, track) {
     const task = tid ? await finishedTask(tid) : null;
-    if (!task) return;
-    track.kept = task.status === "done" ? "have" : undefined;
-    setPlayerNote(task.status === "done" ? `«${track.title}» — в фонотеке`
+    track.kept = task && task.status === "done" ? "have" : undefined;  // не дождались — спросят снова
+    if (task) setPlayerNote(task.status === "done" ? `«${track.title}» — в фонотеке`
         : `«${track.title}» не добавился: ${humanError(task.error || "ошибка загрузки")}`);
     renderKeepButton();
     renderQueuePanel();
@@ -3252,9 +3276,11 @@ function playerEvent(event, detail = "") {
 
 function watchForStall() {
     clearTimeout(stallTimer);
+    const setAt = Date.now();
     stallTimer = setTimeout(() => {
         const a = player.audio;
         if (a.paused || a.ended || a.readyState >= 3 || player.switching) return;
+        if (overslept(STALL_MS + SILENT_OPEN_MS, setAt)) return;
         if (stallTries >= STALL_RETRIES) { playerEvent("stall-giveup", `попыток ${stallTries}`); return; }
         stallTries += 1;
         playerEvent("stall-reload", `попытка ${stallTries}`);
@@ -3323,6 +3349,8 @@ onAudio("error", async () => {
         renderPlayer();
         return;
     }
+    if (overslept(2 * 60 * 1000, heardAt)) return;  // оборвалось, пока страница спала
+    const askedAt = Date.now();
     const expired = error.code === MediaError.MEDIA_ERR_NETWORK || at > 1;
 
     // «Пауза», нажатая, пока ищем замену сбойному звуку, держится.
@@ -3333,10 +3361,11 @@ onAudio("error", async () => {
         errorRetry = generation;
         try {
             const { url } = await streamUrlFor(track.path);
-            if (generation !== player.generation) return;
+            if (generation !== player.generation || overslept(LINK_LATE_MS, askedAt)) return;
             const quiet = held();
             player.audio.src = url;
             player.audio.currentTime = at;
+            healedAt = Date.now();
             if (!quiet) await player.audio.play().catch((e) => {
                 if (e.name !== "AbortError") throw e;  // прервала «пауза» — ссылка годная
             });
@@ -3347,7 +3376,7 @@ onAudio("error", async () => {
         }
     }
 
-    if (generation !== player.generation) return;
+    if (generation !== player.generation || overslept(LINK_LATE_MS, askedAt)) return;
     const title = track.title || track.path;
     errorSkips += 1;
     if (errorSkips > ERROR_SKIPS_MAX) {
@@ -3358,11 +3387,7 @@ onAudio("error", async () => {
         /* Без источника: иначе «играть» звало бы play() у элемента с ошибкой,
          * а тот сразу отказывает. Без src togglePlay берёт свежую ссылку
          * через playAt — как остановка в playAt. */
-        player.pauseReason = "сбой звука";
-        player.audio.pause();
-        player.audio.removeAttribute("src");
-        player.audio.load();
-        renderPlayer();
+        pauseWithoutSource("сбой звука");
         setPlayerNote(`Подряд ${tracksWord(errorSkips)} не играют — остановлено. Нажмите «играть», чтобы попробовать снова`);
         return;
     }
@@ -3384,9 +3409,10 @@ async function reloadCurrentSource(from = null) {
     if (!track) return;
     const generation = player.generation;
     const at = from === null ? player.audio.currentTime : from;
+    const askedAt = Date.now();
     try {
         const { url, gain } = await streamUrlFor(track.path, true);
-        if (generation !== player.generation) return "stale";
+        if (generation !== player.generation || overslept(LINK_LATE_MS, askedAt)) return "stale";
         const wasPlaying = !player.audio.paused;  // сейчас, а не до ожидания: могли нажать «пауза»
         /* Громкость — от того файла, что теперь лежит по пути: после замены
          * играющего трека оставалась поправка старого (ревью 20.12, п. 14). */
@@ -3395,11 +3421,13 @@ async function reloadCurrentSource(from = null) {
         applyVolume();
         player.audio.src = url;
         player.audio.currentTime = at;
+        healedAt = Date.now();
         if (wasPlaying) await player.audio.play();
         return "reloaded";
     } catch (e) {
         /* Дальше — обработчик error; сторож застревания смотрит, не пропала
          * ли сеть (leaveStalledTrack). */
+        if (generation === player.generation && overslept(LINK_LATE_MS, askedAt)) return "stale";
         return e && e.unreachable ? "unreachable" : "failed";
     }
 }
