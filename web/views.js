@@ -167,14 +167,23 @@ let labTracks = null;
 let labTracksAt = 0;
 let labTracksPromise = null;
 let labVersion = 0;
+/* Поправленное и удалённое (null), чего служба в списке ещё не присылала: без
+ * сети sw.js отдаёт копию, снятую до правки, — накладываем поверх. */
+const labEdits = new Map();
 
 /* Фонотека изменилась. Поправленное (row) или удалённое — в списке сразу,
- * остальное возьмёт следующий labIndex. Прежний список не выбрасываем: без
- * сети он единственный. */
+ * остальное возьмёт следующий labIndex. */
 function labChanged(path = "", row = null) {
     labVersion += 1;
     labTracksAt = 0;
-    if (labTracks && path) labTracks = labTracks.flatMap((t) => (t.path !== path ? [t] : row ? [{ ...t, ...row }] : []));
+    if (path) labEdits.set(path, row && { ...labEdits.get(path), ...row });
+    if (labTracks) labTracks = withLabEdits(labTracks);
+}
+
+function withLabEdits(rows) {
+    if (!labEdits.size) return rows;
+    return rows.filter((t) => labEdits.get(t.path) !== null)
+        .map((t) => (labEdits.has(t.path) ? { ...t, ...labEdits.get(t.path) } : t));
 }
 
 /* stale: индекс старше минуты отдать сразу, а свежий качать в фоне. Так —
@@ -186,7 +195,13 @@ function labIndex(stale = false) {
     if (labTracksPromise) return stale && labTracks ? Promise.resolve(labTracks) : labTracksPromise;
     const version = labVersion;
     labTracksPromise = fetch("/api/library?limit=100000&sort=new", { headers: headers() })
-        .then((r) => (r.ok ? r.json() : labTracks || []))
+        .then(async (r) => {
+            if (!r.ok) return labTracks || [];
+            const rows = await r.json();
+            if (r.headers.get("X-Saved-Copy") === "1" || version !== labVersion) return withLabEdits(rows);
+            labEdits.clear();
+            return rows;
+        })
         .then((rows) => {
             labTracks = rows;
             labTracksAt = version === labVersion ? Date.now() : 0;  // менялась в пути — взять ещё раз

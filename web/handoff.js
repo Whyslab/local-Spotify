@@ -146,10 +146,13 @@ async function handoffReport() {
             if (sig !== handoff.refusedSig) { handoff.sentStamp = -1; handoff.sentSig = ""; }
             else handoff.claimDue = false;
         } else if (body.claim) {
-            handoff.claimDue = false;
-            /* Заявка пришла уже с паузы, а играют в другом месте: не принята.
-             * Следующее «играть» здесь — снова заявка, сколько бы ни прошло. */
-            if (answer.to) handoff.claimed = false;
+            /* Заявка пришла уже с паузы, а играют в другом месте: не принята (to).
+             * Нажали «играть», пока шёл ответ, — заявить тут же; нет — заявкой
+             * будет следующее «играть», сколько бы ни прошло. */
+            const refused = Boolean(answer.to);
+            handoff.claimDue = refused && !audioPaused();
+            if (handoff.claimDue) handoff.again = true;
+            else if (refused) handoff.claimed = false;
         }
         if (answer.yield && !handoff.claimDue && typeof mixForgetCut === "function") mixForgetCut();
         if (answer.yield && !audioPaused() && !handoff.claimDue) {

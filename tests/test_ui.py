@@ -392,6 +392,45 @@ def test_the_remembered_library_follows_what_happens_to_it(page):
     assert page.evaluate("labTracksAt") == 0
 
 
+def test_an_edit_survives_the_copy_saved_before_it(page):
+    """Без сети список фонотеки отдаёт sw.js — снятый до правки: в «Слушать»
+    возвращались прежнее имя и удалённая песня."""
+    quiet = "Quiet/Singles/Quiet.m4a"
+    copy = {"headers": {"X-Saved-Copy": "1"}}
+    rows = [{"path": LOUD_PATH, "title": "Loud"}, {"path": quiet, "title": "Quiet"}]
+    page.route("**/api/library?limit=100000*", lambda route: route.fulfill(json=rows, **copy))
+    titles = "async () => { labTracksAt = 0; return (await labIndex()).map((t) => t.title); }"
+    # Правили раньше, чем список понадобился, и правили дважды.
+    page.evaluate("labTracks = null")
+    page.evaluate(f"labChanged('{LOUD_PATH}', {{ title: 'Громче', album: '25' }})")
+    page.evaluate(f"labChanged('{LOUD_PATH}', {{ title: 'Ещё громче' }})")
+    page.evaluate(f"labChanged('{quiet}')")
+    assert page.evaluate(titles) == ["Ещё громче"]
+    assert page.evaluate("labTracks[0].album") == "25"
+    assert page.evaluate(titles) == ["Ещё громче"]  # и во второй раз
+
+    # Служба ответила сама — верна она, а не то, что помнит страница.
+    copy.clear()
+    rows[0]["title"] = "С другого устройства"
+    assert page.evaluate(titles) == ["С другого устройства", "Quiet"]
+    copy["headers"] = {"X-Saved-Copy": "1"}
+    assert page.evaluate(titles) == ["С другого устройства", "Quiet"]
+
+
+@pytest.mark.parametrize(
+    "resolve", ["resolveDuplicate(1, 'new', ", "resolveLibraryDuplicate([], null, "]
+)
+def test_a_removed_double_is_not_remembered_for_a_minute(page, resolve):
+    """Решили, какой из двух одинаковых оставить, — «Слушать» и поиск берут
+    фонотеку заново."""
+    page.route("**/api/duplicates/**/resolve", lambda route: route.fulfill(json={}))
+    page.route("**/api/duplicates/resolve", lambda route: route.fulfill(json={}))
+    page.evaluate("async () => { await tasks(); await labIndex(); }")
+    assert page.evaluate("labTracksAt > 0")
+    page.evaluate(resolve + "document.body.appendChild(document.createElement('div')))")
+    assert page.evaluate("labTracksAt") == 0
+
+
 def test_replaygain_turns_a_loud_track_down_but_not_the_slider(page):
     open_library(page)
     row_action(page, "Loud", "Играть")
@@ -8968,6 +9007,8 @@ def test_handoff_bar_continues_what_played_elsewhere(page, monkeypatch):
     """Играло на айфоне — на ноутбуке плашка, «Продолжить» ставит ту же очередь
     с того же места, а айфону следующий отчёт велит встать на паузу."""
     monkeypatch.setattr(handoff, "current", REAL_HANDOFF_CURRENT)
+    # «Играет» от прошлого теста — и заявку с паузы не приняли бы.
+    handoff._store(handoff.STATE_KEY, {})
     other = "other-phone-1"
     loud = {"path": "Loud Band/Singles/Loud.opus", "artist": "Loud Band", "title": "Loud"}
     quiet = {"path": "Quiet/Singles/Quiet.m4a", "artist": "Quiet", "title": "Quiet"}
@@ -9636,6 +9677,8 @@ def test_a_library_row_plays_from_the_keyboard(page):
 
 def test_handoff_bar_can_be_dismissed(page, monkeypatch):
     monkeypatch.setattr(handoff, "current", REAL_HANDOFF_CURRENT)
+    # «Играет» от прошлого теста — и заявку с паузы не приняли бы.
+    handoff._store(handoff.STATE_KEY, {})
     loud = {"path": "Loud Band/Singles/Loud.opus", "artist": "Loud Band", "title": "Loud"}
     page.evaluate(
         """async (body) => fetch('/api/now', {method: 'PUT',
@@ -9697,6 +9740,39 @@ def test_handoff_claim_is_not_lost_while_a_report_is_in_flight(page):
     }"""
     )
     assert sent == {"bodies": [False, True], "paused": 0, "due": False}
+
+
+def test_play_pressed_while_a_claim_is_being_refused_is_not_lost(page):
+    """Нажали «играть», пока шёл отказ на прежнюю заявку: нажатие терялось, и
+    через миг здесь вставала пауза «Продолжили на ноутбуке»."""
+    sent = page.evaluate(
+        """async () => {
+        const realFetch = window.fetch;
+        const claims = [];
+        let answer;
+        window.fetch = async (url, init) => {
+            if (url !== '/api/now' || !init || init.method !== 'PUT') return realFetch(url, init);
+            const { claim, playing } = JSON.parse(init.body);
+            claims.push([claim, playing]);
+            if (claims.length === 1) await new Promise((ok) => { answer = ok; });
+            return new Response(JSON.stringify({yield: !playing ? false : !claim, to: playing ? '' : 'ноутбуке'}));
+        };
+        player.queue = [{path: 'Loud Band/Singles/Loud.opus', artist: 'Loud Band', title: 'Loud'}];
+        player.index = 0;
+        let paused = true;
+        audioPaused = () => paused;
+        handoff.claimDue = true;
+        const first = handoffReport();
+        while (!answer) await new Promise((ok) => setTimeout(ok, 10));
+        paused = false;  // нажали «играть»
+        answer();
+        await first;
+        while (handoff.busy) await new Promise((ok) => setTimeout(ok, 10));
+        window.fetch = realFetch;
+        return {claims, due: handoff.claimDue};
+    }"""
+    )
+    assert sent == {"claims": [[True, False], [True, True]], "due": False}
 
 
 @pytest.mark.parametrize(("to", "again"), [("ноутбуке", True), ("", False)])
