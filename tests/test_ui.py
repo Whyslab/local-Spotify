@@ -315,6 +315,36 @@ def test_tags_are_edited_in_place(page, server):
     assert (tags["title"], tags["album"]) == ("Quiet Storm", "Night")
 
 
+def test_a_corrected_name_shows_in_the_player_at_once(page):
+    """Поправили название играющего трека — а в плеере и на экране блокировки до
+    следующего включения висело старое."""
+    page.route(
+        "**/api/track",
+        lambda route: route.fulfill(
+            json={"title": "Громче", "artist": "Новый", "album": "25", "cover": "kept"}
+        ),
+    )
+    open_library(page)
+    row_action(page, "Loud", "Играть")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0")
+    generation = page.evaluate("player.generation")
+    row_action(page, "Loud", "Изменить теги…")
+    page.locator("form.edit-tags").get_by_role("button", name="Сохранить").click()
+    page.wait_for_function("document.getElementById('playerTitle').textContent === 'Громче'")
+    assert page.locator("#playerArtist").inner_text() == "Новый"
+    assert page.evaluate(
+        "[navigator.mediaSession.metadata.title, navigator.mediaSession.metadata.album,"
+        " document.title, player.audio.paused, player.generation]"
+    ) == ["Громче", "25", "Громче — Новый", False, generation]
+    # И «Сейчас играет» на главной.
+    page.evaluate("switchView('viewHome')")
+    page.locator("#homeBody .is-continue").get_by_text("Громче").wait_for()
+    page.evaluate("retagQueue({ ...player.queue[player.index], title: 'Ещё громче' })")
+    page.locator("#homeBody .is-continue").get_by_text("Ещё громче").wait_for(timeout=3000)
+    # И после перезагрузки страницы: очередь сохранена уже с новым.
+    page.wait_for_function("(localStorage.getItem(QUEUE_KEY) || '').includes('Ещё громче')")
+
+
 def test_replaygain_turns_a_loud_track_down_but_not_the_slider(page):
     open_library(page)
     row_action(page, "Loud", "Играть")

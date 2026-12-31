@@ -607,10 +607,10 @@ function refreshContinue() {
     const box = document.getElementById("homeBody");
     if (!box) return;
     const old = box.querySelector(".o-section.is-continue");
-    /* Зовётся и из renderPlayer: перерисовать только когда сменился трек или
+    /* Зовётся и из renderPlayer: перерисовать только когда сменился трек, его имя или
      * «играет/пауза» — иначе кнопка теряла бы фокус на каждом обновлении. */
     const track = player.queue[player.index];
-    const key = track ? `${track.path}|${audioPaused()}` : "";
+    const key = track ? `${track.path}|${track.title}|${track.artist}|${audioPaused()}` : "";
     if (old && old.dataset.key === key) return;
     const now = continueSection();
     if (now) now.dataset.key = key;
@@ -818,6 +818,7 @@ function showFinds(fresh) {
 /* С нажатого трека, а если он ещё не скачан — с ближайшего скачанного
  * после него. Состояние спрашивается сейчас: главную могли открыть давно. */
 async function playWeekly(tracks, from, note) {
+    const askedAt = Date.now();
     const keys = tracks.map((t) => outsideKey(t));
     try {
         const r = await fetch("/api/outside/status?keys=" + keys.join(","), { headers: headers() });
@@ -835,7 +836,7 @@ async function playWeekly(tracks, from, note) {
             : "Подборка ещё скачивается — попробуйте через минуту";
         return;
     }
-    playQueue(tracks, start, "manual", { kind: "weekly" });
+    playQueue(tracks, start, "manual", { kind: "weekly" }, { askedAt });
 }
 
 /* «Артист · сингл, 04.10» — дата из Deezer, ГГГГ-ММ-ДД. */
@@ -1071,9 +1072,10 @@ function libraryInListOrder(rows) {
 
 /* «Слушать» в фонотеке — вся фонотека по порядку списка. */
 function playWholeLibrary() {
+    const askedAt = Date.now();
     labIndex().then((rows) => {
         const list = libraryInListOrder(rows);
-        if (list.length) playQueue(list, 0, "manual", { kind: "library" });
+        if (list.length) playQueue(list, 0, "manual", { kind: "library" }, { askedAt });
     });
 }
 

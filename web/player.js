@@ -243,14 +243,12 @@ function pauseWithoutSource(reason) {
     player.audio.dispatchEvent(new Event("pause"));
 }
 
-/* Нажали «Перемешать» или радио и убрали телефон, а ответ пришёл, когда его
- * снова открыли: очередь собрать, но не включать — нажатие было давно. */
-let askedPlayAt = 0;
-for (const name of ["pointerdown", "click", "keydown"]) {
-    document.addEventListener(name, () => { askedPlayAt = Date.now(); }, true);
-}
-function pressedLongAgo() {
-    return askedPlayAt > 0 && pageHiddenAt >= askedPlayAt && Date.now() - askedPlayAt > SHUFFLE_TIMEOUT_MS + 5000;
+/* Нажали (askedAt) «Перемешать» или радио и убрали телефон, а ответ пришёл,
+ * когда его снова открыли: очередь собрать, но не включать — нажатие было
+ * давно. Музыка звучала только что — значит, не спали: играть. */
+function pressedLongAgo(askedAt) {
+    const now = Date.now();
+    return pageHiddenAt >= askedAt && now - askedAt > SHUFFLE_TIMEOUT_MS + 5000 && now - heardAt > SILENT_OPEN_MS;
 }
 
 /* Сделать el текущим. Его muted ставит applyVolume: у доигравшего прежнего он
@@ -882,13 +880,9 @@ async function skipToReady(track, generation, skipped, direction, options) {
 /* Трек не включился: прежний не должен звучать под новым названием — нажатие
  * «играть» включило бы его снова. Без источника togglePlay пробует этот трек. */
 function stopOnFailed(options) {
-    player.pauseReason = "смена трека";
     player.switching = false;
     player.resumeAt = options.startAt || 0;
-    player.audio.pause();
-    player.audio.removeAttribute("src");
-    player.audio.load();
-    renderPlayer();
+    pauseWithoutSource("смена трека");
 }
 
 /* ---------------- Треки со стороны ----------------
@@ -1618,7 +1612,7 @@ async function smartifyFromDownloads(ticket, epoch, paths) {
  * скачанное из этого набора. Состав подборки worker помнит. */
 /* `ticket` — номер, взятый, когда просили перемешать: пока ждали сервер или
  * читали скачанное, могли включить другое — тогда не перебивать. */
-async function shuffleDownloads(playlist, paths, say, ticket) {
+async function shuffleDownloads(playlist, paths, say, ticket, askedAt) {
     let only = paths ? new Set(paths) : null;
     if (playlist) {
         try {
@@ -1638,7 +1632,7 @@ async function shuffleDownloads(playlist, paths, say, ticket) {
     if (!tracks.length) { say("Без сети, а скачанного отсюда нет — играть нечего."); return; }
     /* «manual»: скачанное — набор, выбранный руками, его пропускают реже, и
      * сравнение пропусков умного с обычным он бы приукрасил. */
-    playShuffled(tracks, playlist ? { kind: "playlist", name: playlist } : null, null, "manual");
+    playShuffled(tracks, playlist ? { kind: "playlist", name: playlist } : null, null, "manual", askedAt);
     say(`Без сети — перемешал скачанное: ${tracks.length}, новых нет`);
 }
 
@@ -1648,7 +1642,7 @@ async function shuffleDownloads(playlist, paths, say, ticket) {
  * выключается им же. Раньше подборка и фонотека брали очередь с сервера —
  * 50 треков из тысячи, и они крутились по кругу (разбор 19.11.2026).
  * Повторы строк подборки — один трек. Без сети — только скачанное. */
-function playShuffled(tracks, source = null, say = null, mode = "plain") {
+function playShuffled(tracks, source = null, say = null, mode = "plain", askedAt = Date.now()) {
     const seen = new Set();
     let list = (tracks || []).filter(t => t && t.path && !isOutside(t) && !seen.has(t.path) && seen.add(t.path));
     const cut = !navigator.onLine && offline.supported;
@@ -1661,13 +1655,13 @@ function playShuffled(tracks, source = null, say = null, mode = "plain") {
      * того места, где остановились, на любом устройстве. Сервер не ответил —
      * тасует плеер, как раньше. Значок загорится с новой очередью. */
     if (!cut && mode === "plain" && deckable(source)) {
-        playFromDeck(list, source, say);
+        playFromDeck(list, source, say, askedAt);
         return true;
     }
     player.shuffle = "plain";
     /* mode «plain» — как и прежнее перемешивание с сервера: по нему
      * /api/plays/stats сравнивает пропуски обычного и умного. */
-    playQueue(list, Math.floor(Math.random() * list.length), mode, source);
+    playQueue(list, Math.floor(Math.random() * list.length), mode, source, { askedAt });
     renderPlayerModes();
     if (say) say(cut ? `Без сети — перемешал скачанное: ${list.length}` : "");
     return true;
@@ -1789,7 +1783,7 @@ function addDeckExtras(deck) {
 }
 
 /* «Перемешать» у подборки или фонотеки: начать с курсора колоды. */
-async function playFromDeck(list, source, say) {
+async function playFromDeck(list, source, say, askedAt = Date.now()) {
     const ticket = player.smartTicket;
     const deck = newDeck(source, false);
     if (say) say("Перемешиваю…");
@@ -1803,13 +1797,13 @@ async function playFromDeck(list, source, say) {
     const first = ready.find(p => !waiting.has(p)) || ready[0];
     player.shuffle = "plain";
     if (!first) {
-        playQueue(list, Math.floor(Math.random() * list.length), "plain", source);
+        playQueue(list, Math.floor(Math.random() * list.length), "plain", source, { askedAt });
         renderPlayerModes();
         if (say) say("");
         return;
     }
     takeDeckAnswer(deck, data);
-    playQueue([...list, ...deckExtraTracks(deck, have)], tracks.indexOf(first), "plain", source, { deck });
+    playQueue([...list, ...deckExtraTracks(deck, have)], tracks.indexOf(first), "plain", source, { deck, askedAt });
     renderPlayerModes();
     if (say) say("");
 }
@@ -1905,9 +1899,10 @@ async function serverReachable() {
  * недоступен или набора не узнать — скачанное, как раньше (shuffleDownloads). */
 async function shuffleWhole(getTracks, playlist, say) {
     const ticket = player.smartTicket;
+    const askedAt = Date.now();
     if (say) say("Перемешиваю…");
     const downloads = offline.supported && offline.paths.size > 0;
-    const toDownloads = () => shuffleDownloads(playlist, null, say || (() => {}), ticket);
+    const toDownloads = () => shuffleDownloads(playlist, null, say || (() => {}), ticket, askedAt);
     /* Сначала — отвечает ли сервер (4 с): список фонотеки без предела времени
      * висел бы минутами, пока компьютер спит. */
     const unreachable = !navigator.onLine || (downloads && !(await serverReachable()));
@@ -1919,7 +1914,7 @@ async function shuffleWhole(getTracks, playlist, say) {
     } catch (e) { tracks = []; }
     if (ticket !== player.smartTicket) { if (say) say(""); return; }
     if (!tracks.length && downloads) { await toDownloads(); return; }
-    playShuffled(tracks, playlist ? { kind: "playlist", name: playlist } : { kind: "library" }, say);
+    playShuffled(tracks, playlist ? { kind: "playlist", name: playlist } : { kind: "library" }, say, "plain", askedAt);
 }
 
 /* Умная очередь длиной не больше двухсот. Подборка бывает на тысячу — тогда,
@@ -2061,6 +2056,7 @@ async function startRadio(seed, track = null) {
         player.smartTicket += 1;
     }
     const ticket = player.smartTicket;
+    const askedAt = Date.now();
     setPlayerNote("Собираю радио…");
     radioNoteFailed = false;
     const mine = {};
@@ -2080,7 +2076,7 @@ async function startRadio(seed, track = null) {
             prefetchOutside();
         } else {
             offShuffleForRadio();
-            playQueue(queue, 0, "radio", source);
+            playQueue(queue, 0, "radio", source, { askedAt });
         }
         setPlayerNote(`Радио «${data.artist || seed.artist || ""}»`
             + (data.external ? `, новых ${data.external}` : ""));
@@ -3021,7 +3017,8 @@ function playQueue(tracks, startAt = 0, mode = "manual", source = null, options 
     /* Прежняя сборка умной очереди — про прежнюю очередь. */
     player.smartTicket += 1;
     buildOrder(startAt);
-    playAt(startAt, 0, 1, pressedLongAgo() ? { ...options, held: true } : options);
+    /* options.askedAt — когда нажали, если до очереди ждали ответа. */
+    playAt(startAt, 0, 1, options.askedAt && pressedLongAgo(options.askedAt) ? { ...options, held: true } : options);
     /* Умное перемешивание включено — новая подборка или альбом тоже идут
      * умно, как в Spotify. Не дожидаясь первого трека: он мог не начаться
      * (пауза, сбой ссылки, «дальше»), а ✦ без умной очереди — обман.
@@ -3048,6 +3045,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
     /* Ответ может прийти не скоро (до SHUFFLE_TIMEOUT_MS): включили за это время
      * другое — не перебивать. */
     const ticket = player.smartTicket;
+    const askedAt = Date.now();
     try {
         const url = `/api/shuffle?size=50&mode=${mode}`
             + (playlist ? `&playlist=${encodeURIComponent(playlist)}` : "");
@@ -3062,7 +3060,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
                 : await fetchWithin(url, { headers: headers() }, SHUFFLE_TIMEOUT_MS);
         } catch (e) { /* нет сети или нет ответа — ниже */ }
         if (ticket !== player.smartTicket) { say(""); return; }
-        if (!r || unreachableStatus(r.status)) { await shuffleDownloads(playlist, paths, say, ticket); return; }
+        if (!r || unreachableStatus(r.status)) { await shuffleDownloads(playlist, paths, say, ticket, askedAt); return; }
         const data = await r.json().catch(() => ({}));
         if (ticket !== player.smartTicket) { say(""); return; }
         if (!r.ok) { say(humanError(data.detail || ("Ошибка " + r.status))); return; }
@@ -3076,7 +3074,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
         renderPlayerModes();
         /* Подборку перемешали — очередь всё равно из неё: «показать, откуда
          * играет» должно вести в подборку, а не в фонотеку. */
-        playQueue(data.queue, 0, mode, playlist ? { kind: "playlist", name: playlist } : null);
+        playQueue(data.queue, 0, mode, playlist ? { kind: "playlist", name: playlist } : null, { askedAt });
         /* «Вернуть порядок» значком перемешивания — к исходному набору (он
          * бывает и обещанием: фонотека ещё грузится). */
         if (mode === "smart" && ordered) {
@@ -3579,6 +3577,20 @@ function prefetchNextArtwork() {
     if (!("mediaSession" in navigator) || !window.MediaMetadata) return;
     const track = player.queue[peekNext()];
     if (track && !isOutside(track)) artworkFor(track.path);
+}
+
+/* Теги трека поправили (app.js): плеер, очередь и экран блокировки — сразу с
+ * новыми, а не со следующего включения. */
+function retagQueue(updated) {
+    const before = player.beforeSmart ? player.beforeSmart.queue : [];
+    const same = [...player.queue, ...before].filter(t => t && t.path === updated.path);
+    if (!same.length) return;
+    for (const track of same) Object.assign(track, { title: updated.title, artist: updated.artist, album: updated.album });
+    saveQueueSoon();
+    renderPlayer();
+    renderQueuePanel();
+    const now = player.queue[player.index];
+    if (now && now.path === updated.path) announceTrack(now);
 }
 
 function announceTrack(track) {

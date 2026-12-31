@@ -838,7 +838,7 @@ def backfill(
         if not needs_lookup(row["path"]):
             continue
         try:
-            result = for_track(row["path"], row=row)
+            result = for_track(row["path"])  # теги — нынешние: за обход их могли поправить
         except Exception as exc:  # noqa: BLE001 — один странный ответ не должен остановить обход
             logger.info("Тексты: %s — %s", row["path"], exc)
             stats["errors"] += 1

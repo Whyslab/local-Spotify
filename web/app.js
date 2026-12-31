@@ -3040,6 +3040,7 @@ function askEdit(card, t, rows) {
             if (!r.ok) throw new Error(data.detail || ("Не удалось сохранить: " + r.status));
             if (body.refetch_cover && data.cover !== "not found") await refreshTrackCover(t.path);
             const updated = { ...t, ...data };
+            retagQueue(updated);
             const index = rows.indexOf(t);
             if (index >= 0) rows[index] = updated;
             form.replaceWith(card.again ? card.again(updated) : libraryRow(updated, rows));

@@ -302,6 +302,7 @@ async function playExcerpt(url, button, note) {
     if (again) return;  // второе нажатие на звучащий — остановить
     note.textContent = "";
     const turn = excerptTurn;
+    const askedAt = Date.now();
     for (const b of button.parentElement.children) delete b.dataset.last;
     button.dataset.last = "1";
     try {
@@ -309,6 +310,7 @@ async function playExcerpt(url, button, note) {
         if (!r.ok) throw new Error("Отрывок не загрузился");
         const blob = await r.blob();
         if (turn !== excerptTurn) return;  // нажали другой — звучит последний
+        if (pressedLongAgo(askedAt)) return;
         /* Плеер — на паузу: два звука сразу не сравнить. */
         if (!player.audio.paused) player.audio.pause();
         excerpt = { sound: new Audio(URL.createObjectURL(blob)), button };

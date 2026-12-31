@@ -359,6 +359,19 @@ def test_backfill_asks_only_what_has_no_fresh_answer(monkeypatch):
     assert len(asked) == 4
 
 
+def test_backfill_asks_under_the_name_corrected_on_the_way(monkeypatch):
+    """Обход долгий: поправили название — а он спросил по старому и записал «нет»."""
+    old, new = rows(1), [{**rows(1)[0], "title": "Поправлено"}]
+    monkeypatch.setattr(library, "library_index", lambda: old)
+    monkeypatch.setattr(library, "row_for", lambda path: new[0])
+    asked = []
+    monkeypatch.setattr(
+        lyrics, "_ask", lambda a, title, *_: asked.append(title) or entry("A", title, 9)
+    )
+    lyrics.backfill(pause=0)
+    assert asked == ["Поправлено"]
+
+
 def test_backfill_waits_out_a_refusal_and_goes_on(monkeypatch):
     """Отказ подряд — пауза, а не конец обхода; удачный ответ сбрасывает счёт."""
     monkeypatch.setattr(library, "library_index", lambda: rows(20))
