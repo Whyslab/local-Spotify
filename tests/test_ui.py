@@ -328,6 +328,13 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
     row_action(page, "Loud", "Играть")
     page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0")
     generation = page.evaluate("player.generation")
+    page.evaluate(
+        """async () => {
+            const { path } = player.queue[player.index];
+            player.beforeSmart = { queue: [{ path, title: 'Loud', artist: 'Loud Band' }] };
+            await labIndex();
+        }"""
+    )
     row_action(page, "Loud", "Изменить теги…")
     page.locator("form.edit-tags").get_by_role("button", name="Сохранить").click()
     page.wait_for_function("document.getElementById('playerTitle').textContent === 'Громче'")
@@ -336,6 +343,18 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
         "[navigator.mediaSession.metadata.title, navigator.mediaSession.metadata.album,"
         " document.title, player.audio.paused, player.generation]"
     ) == ["Громче", "25", "Громче — Новый", False, generation]
+    # «Вернуть порядок» и «Слушать» фонотеку берут имя отсюда.
+    assert page.evaluate("player.beforeSmart.queue[0].title") == "Громче"
+    assert page.evaluate(
+        "labIndex(true).then((rows) =>"
+        " rows.find((t) => t.path === player.queue[player.index].path).title)"
+    ) == ("Громче")
+    page.evaluate("player.beforeSmart = null; toggleQueuePanel()")
+    page.evaluate("retagQueue({ ...player.queue[player.index], title: 'Тише' })")
+    assert "Тише" in page.locator("#playQueueRows").inner_text()
+    page.evaluate(
+        "retagQueue({ ...player.queue[player.index], title: 'Громче' }); toggleQueuePanel()"
+    )
     # И «Сейчас играет» на главной.
     page.evaluate("switchView('viewHome')")
     page.locator("#homeBody .is-continue").get_by_text("Громче").wait_for()
@@ -343,6 +362,34 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
     page.locator("#homeBody .is-continue").get_by_text("Ещё громче").wait_for(timeout=3000)
     # И после перезагрузки страницы: очередь сохранена уже с новым.
     page.wait_for_function("(localStorage.getItem(QUEUE_KEY) || '').includes('Ещё громче')")
+
+
+def test_the_remembered_library_follows_what_happens_to_it(page):
+    """Список фонотеки помнится минуту: удалённая песня оставалась в «Слушать» и
+    поиске, а добавленной там не было."""
+    page.route("**/api/library", lambda route: route.fulfill(json={}))  # удаление, не список
+    done = []
+    page.route("**/api/tasks", lambda route: route.fulfill(json=done))
+    page.evaluate("lastDone = null")
+    page.evaluate("labIndex().then(() => tasks())")
+    assert page.evaluate("labTracksAt > 0")
+    done.append({"id": 7, "url": "https://youtu.be/x", "status": "done", "title": "Новая"})
+    page.evaluate("tasks()")
+    assert page.evaluate("labTracksAt") == 0
+    page.evaluate("labIndex().then(() => tasks())")
+    assert page.evaluate("labTracksAt > 0")  # ничего нового — не перечитывать
+
+    has = f"labIndex(true).then((rows) => rows.some((t) => t.path === '{LOUD_PATH}'))"
+    assert page.evaluate(has) is True
+    assert page.evaluate(f"removeTrack({{ path: '{LOUD_PATH}' }})") is None
+    assert page.evaluate(has) is False
+
+    # Изменилась, пока список был в пути, — пришедший уже старый: взять ещё раз.
+    page.evaluate("labIndex()")
+    page.evaluate(
+        "async () => { labTracksAt = 0; const old = labIndex(); labChanged(); await old; }"
+    )
+    assert page.evaluate("labTracksAt") == 0
 
 
 def test_replaygain_turns_a_loud_track_down_but_not_the_slider(page):
@@ -9650,6 +9697,32 @@ def test_handoff_claim_is_not_lost_while_a_report_is_in_flight(page):
     }"""
     )
     assert sent == {"bodies": [False, True], "paused": 0, "due": False}
+
+
+@pytest.mark.parametrize(("to", "again"), [("ноутбуке", True), ("", False)])
+def test_play_after_a_refused_claim_claims_again(page, to, again):
+    """Заявка дошла уже с паузы и не принята: «играть» сразу после этого — снова
+    заявка, иначе служба поставила бы паузу этому устройству."""
+    due = page.evaluate(
+        """async (to) => {
+        const realFetch = window.fetch;
+        window.fetch = async (url, init) => url === '/api/now' && init && init.method === 'PUT'
+            ? new Response(JSON.stringify({yield: false, to})) : realFetch(url, init);
+        player.queue = [{path: 'Loud Band/Singles/Loud.opus', artist: 'Loud Band', title: 'Loud'}];
+        player.index = 0;
+        handoff.claimed = true;
+        handoff.claimDue = true;
+        await handoffReport();
+        const dropped = !handoff.claimDue;
+        handoffReport = async () => {};
+        handoff.lastPlayingAt = Date.now();  // пауза была только что
+        player.audio.dispatchEvent(new Event('play'));
+        window.fetch = realFetch;
+        return [dropped, handoff.claimDue];
+    }""",
+        to,
+    )
+    assert due == [True, again]
 
 
 def test_similar_tracks_under_a_playlist_are_offered_and_added(page, server):

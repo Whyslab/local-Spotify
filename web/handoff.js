@@ -145,7 +145,12 @@ async function handoffReport() {
         if (answer.need_queue) {
             if (sig !== handoff.refusedSig) { handoff.sentStamp = -1; handoff.sentSig = ""; }
             else handoff.claimDue = false;
-        } else if (body.claim) handoff.claimDue = false;
+        } else if (body.claim) {
+            handoff.claimDue = false;
+            /* Заявка пришла уже с паузы, а играют в другом месте: не принята.
+             * Следующее «играть» здесь — снова заявка, сколько бы ни прошло. */
+            if (answer.to) handoff.claimed = false;
+        }
         if (answer.yield && !handoff.claimDue && typeof mixForgetCut === "function") mixForgetCut();
         if (answer.yield && !audioPaused() && !handoff.claimDue) {
             player.pauseReason = "продолжили на другом устройстве";

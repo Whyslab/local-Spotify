@@ -94,6 +94,33 @@ def test_a_claim_without_a_queue_is_not_lost(client):
     assert report(client, PHONE, label="айфоне", stamp=9)["yield"] is True
 
 
+def test_a_late_claim_from_a_silent_phone_does_not_stop_the_laptop(client, monkeypatch):
+    """Телефон играл без связи, встал на паузу и вернулся в сеть: его заявка
+    «слушают здесь» останавливала музыку на ноутбуке."""
+    from adder import handoff
+
+    clock = [1000.0]
+    monkeypatch.setattr(handoff.time, "time", lambda: clock[0])
+    phone = {"label": "айфоне", "claim": True, "queue": QUEUE, "stamp": 9}
+    report(client, LAPTOP, claim=True, queue=QUEUE)
+    assert report(client, PHONE, playing=False, **phone) == {"yield": False, "to": "ноутбуке"}
+    assert report(client, LAPTOP)["yield"] is False
+    assert client.get("/api/now").json()["now"]["device"] == LAPTOP
+    # А «играть» на телефоне забирает, как и раньше.
+    assert report(client, PHONE, **phone)["yield"] is False
+    assert report(client, LAPTOP)["yield"] is True
+
+    # Ноутбук на паузе или давно молчит — место с телефона важнее.
+    report(client, LAPTOP, claim=True, queue=QUEUE)
+    report(client, LAPTOP, playing=False)
+    report(client, PHONE, playing=False, **phone)
+    assert client.get("/api/now").json()["now"]["device"] == PHONE
+    report(client, LAPTOP, claim=True, queue=QUEUE)
+    clock[0] += handoff.SILENT_AFTER + 1
+    report(client, PHONE, playing=False, **phone)
+    assert client.get("/api/now").json()["now"]["device"] == PHONE
+
+
 def test_the_place_of_a_silent_device_is_not_counted_on(client, monkeypatch):
     from adder import handoff
 

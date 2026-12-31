@@ -757,6 +757,12 @@ async function tasks() {
             lastWarned = warned;
             duplicates();
         }
+        /* Песня добавилась — поиск и «Слушать» её видят, а не через минуту. */
+        const done = recent.map(t => t.id).join(",");
+        if (done !== lastDone) {
+            if (lastDone !== null) labChanged();
+            lastDone = done;
+        }
         empty.hidden = queue.length > 0;
         paintSearchTasks(data);
         box.replaceChildren();
@@ -792,6 +798,7 @@ async function tasks() {
 /* ---------------- Похожие треки ---------------- */
 
 let lastWarned = null;
+let lastDone = null;  // последние готовые задачи — по ним видно, что фонотека выросла
 
 function formatBytes(size) {
     return size >= 1048576 ? (size / 1048576).toFixed(1) + " МБ" : Math.round(size / 1024) + " КБ";
@@ -852,6 +859,7 @@ async function resolveDuplicate(task, keep, box) {
         if (!r.ok) throw new Error();
         box.remove();
         lastWarned = null;
+        labChanged();
         await tasks();
     } catch (e) {
         for (const b of box.querySelectorAll("button")) b.disabled = false;
@@ -996,7 +1004,7 @@ async function resolveLibraryDuplicate(paths, keep, card) {
         const left = document.querySelectorAll("#libraryDuplicates .duplicate").length;
         document.getElementById("libraryDuplicatesHead").hidden = left === 0;
         document.getElementById("libraryDuplicatesCount").textContent = left ? String(left) : "";
-        if (typeof labTracksAt !== "undefined") labTracksAt = 0;  // фонотека изменилась
+        labChanged();
     } catch (e) {
         for (const b of card.querySelectorAll("button")) b.disabled = false;
         const note = card.querySelector("p");
@@ -3041,6 +3049,7 @@ function askEdit(card, t, rows) {
             if (body.refetch_cover && data.cover !== "not found") await refreshTrackCover(t.path);
             const updated = { ...t, ...data };
             retagQueue(updated);
+            labChanged(t.path, updated);
             const index = rows.indexOf(t);
             if (index >= 0) rows[index] = updated;
             form.replaceWith(card.again ? card.again(updated) : libraryRow(updated, rows));
@@ -3111,7 +3120,7 @@ async function removeTrack(t) {
             headers: { ...headers(), "Content-Type": "application/json" },
             body: JSON.stringify({ path: t.path }),
         });
-        if (r.ok) return null;
+        if (r.ok) { labChanged(t.path); return null; }
         const err = await r.json().catch(() => ({}));
         return err.detail || ("Не удалось удалить: " + r.status);
     } catch (e) {

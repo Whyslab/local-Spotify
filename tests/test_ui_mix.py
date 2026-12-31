@@ -1870,7 +1870,7 @@ def test_falling_asleep_during_a_transition_stops_both_tracks(opened):
 
 
 # Ответ на просьбу «включи» приходит через slept секунд, телефон уже в кармане.
-LATE_ANSWER = """([what, slept, how]) => {
+LATE_ANSWER = """async ([what, slept, how]) => {
     const tracks = player.queue.map((t) => ({ ...t }));
     const real = Date.now.bind(Date);
     let answer;
@@ -1878,6 +1878,16 @@ LATE_ANSWER = """([what, slept, how]) => {
     const json = (data) => ({ ok: true, status: 200, json: async () => data });
     if (what === 'deck') {
         fetchDeck = late({ key: 'k', round: 1, order: tracks.map((t) => t.path) });
+    } else if (/whole|downloads/.test(what)) {
+        fetchDeck = async () => { throw new Error('колода молчит'); };
+        const web = fetchWithin;
+        fetchWithin = async (url, ...rest) => {
+            if (/api.shuffle/.test(url)) throw new Error('нет связи');
+            return web(url, ...rest);
+        };
+        serverReachable = async () => false;
+        downloadedTracks = late(tracks);
+        if (what === 'whole, downloads') offline.paths = new Set(['x']);
     } else {
         const web = fetchWithin;
         const slow = late(json(what === 'outside' || what === 'weekly' ? { status: {} } : { queue: tracks, artist: 'А' }));
@@ -1889,9 +1899,14 @@ LATE_ANSWER = """([what, slept, how]) => {
         const web = window.fetch;
         window.fetch = (url, ...rest) => /outside.status/.test(url) ? late(json({}))() : web(url, ...rest);
     }
-    if (how !== 'music') player.audio.pause();
+    if (how !== 'music') {
+        player.audio.pause();
+        heardAt = 0;  // на паузе давно: решает только время нажатия
+    }
     if (what === 'deck') playFromDeck(tracks, { kind: 'library' }, null);
-    else if (what === 'smart') loadShuffle('smart');
+    else if (what === 'smart' || what === 'smart, downloads') loadShuffle('smart');
+    else if (what === 'whole') shuffleWhole(late(tracks), '', null);
+    else if (what === 'whole, downloads') shuffleWhole(async () => [], '', null);
     else if (what === 'radio') startRadio({ artist: 'А' });
     else if (what === 'library') playWholeLibrary();
     else if (what === 'weekly') playWeekly(tracks.map((t) => ({ ...t, state: 'ready' })), 0, document.body);
@@ -1904,26 +1919,68 @@ LATE_ANSWER = """([what, slept, how]) => {
     }
     if (how !== 'watching') __show(false);
     Date.now = () => real() + slept * 1000;
+    if (how === 'self-start') {
+        await new Promise((ok) => setTimeout(ok, 100));  // «пауза» дошла — как за три часа
+        const started = new Promise((ok) => player.audio.addEventListener('play', ok, { once: true }));
+        __system(player.audio).catch(() => {});
+        await started;
+    }
     if (how === 'music') heardAt = Date.now();  // всё это время играло — и не спало
     else if (how !== 'watching') __show(true);
     // Открыли и коснулись экрана раньше, чем пришёл ответ.
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     window.__before = player.generation;
+    while (!answer) await new Promise((ok) => setTimeout(ok, 10));
     answer();
 }"""
 
 
-@pytest.mark.parametrize("what", ["deck", "smart", "radio", "outside", "weekly", "library"])
-def test_an_answer_that_slept_does_not_start_the_music(pocket, what):
+@pytest.mark.parametrize(
+    ("what", "how"),
+    [(what, "away") for what in ("deck", "smart", "radio", "outside", "weekly", "library")]
+    + [(what, "away") for what in ("whole", "whole, downloads", "smart, downloads")]
+    # В то же открытие трек включил сам WebKit: это не «музыка только что звучала».
+    + [("smart", "self-start")],
+)
+def test_an_answer_that_slept_does_not_start_the_music(pocket, what, how):
     """«Перемешать», телефон в карман, через три часа открыли — заиграло само."""
     page, _ = pocket
-    page.evaluate(LATE_ANSWER, [what, 10800, "away"])
+    page.evaluate(LATE_ANSWER, [what, 10800, how])
     wait(page, "player.generation > window.__before && !player.switching", timeout=10)
     page.wait_for_timeout(700)
     assert page.evaluate("deck.every((el) => el.paused)")
     page.evaluate("togglePlay()")
     wait(page, "!player.audio.paused && player.audio.currentTime > 0.2", timeout=10)
+
+
+@pytest.mark.parametrize(("slept", "sounds"), [(5, True), (10800, False)])
+def test_an_excerpt_that_slept_does_not_sound(pocket, slept, sounds):
+    """Отрывок в «Чистке»: нажали, убрали телефон, открыли через три часа."""
+    page, _ = pocket
+    page.evaluate(
+        """async (slept) => {
+            player.audio.pause();
+            const sound = await (await fetch(player.audio.src)).blob();
+            const real = Date.now.bind(Date);
+            const web = window.fetch;
+            let answer;
+            window.fetch = (url, ...rest) => url === '/отрывок'
+                ? new Promise((ok) => { answer = () => ok(new Response(sound)); }) : web(url, ...rest);
+            const box = document.createElement('div');
+            const button = document.createElement('button');
+            box.append(button);
+            window.__excerpt = playExcerpt('/отрывок', button, document.createElement('p'));
+            __show(false);
+            Date.now = () => real() + slept * 1000;
+            __show(true);
+            answer();
+            await window.__excerpt;
+        }""",
+        slept,
+    )
+    assert page.evaluate("Boolean(excerpt)") is sounds
+    page.evaluate("stopExcerpt()")
 
 
 def test_a_track_that_did_not_start_is_reported_as_silence(pocket):

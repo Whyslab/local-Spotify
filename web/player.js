@@ -176,6 +176,7 @@ function watchSelfStart(el) {
         }
         if (!ownPause && Date.now() - pausedAt < SELF_START_EARLY_MS) { ownStarts.add(el); return; }
         el.selfStartedAt = Date.now();
+        el.heardBefore = heardAt;
         if (document.hidden || Date.now() - pageShownAt > SELF_START_MS) return;
         event.stopImmediatePropagation();
         stopSelfStart(el);
@@ -194,6 +195,7 @@ function stopSelfStart(el) {
         handoff.lastPlayingAt = 0;    // а нажмут «играть» сразу — заявить (иначе «Продолжили на…»)
     }
     player.pauseReason = "включилась сама при открытии";
+    heardAt = el.heardBefore;  // этот миг — не «музыка только что звучала» (pressedLongAgo)
     el.pause();
 }
 
@@ -3586,9 +3588,8 @@ function retagQueue(updated) {
     const same = [...player.queue, ...before].filter(t => t && t.path === updated.path);
     if (!same.length) return;
     for (const track of same) Object.assign(track, { title: updated.title, artist: updated.artist, album: updated.album });
-    saveQueueSoon();
     renderPlayer();
-    renderQueuePanel();
+    renderQueuePanel();  // и сохранит очередь
     const now = player.queue[player.index];
     if (now && now.path === updated.path) announceTrack(now);
 }

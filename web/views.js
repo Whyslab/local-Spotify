@@ -166,6 +166,16 @@ function mainArtist(t) {
 let labTracks = null;
 let labTracksAt = 0;
 let labTracksPromise = null;
+let labVersion = 0;
+
+/* Фонотека изменилась. Поправленное (row) или удалённое — в списке сразу,
+ * остальное возьмёт следующий labIndex. Прежний список не выбрасываем: без
+ * сети он единственный. */
+function labChanged(path = "", row = null) {
+    labVersion += 1;
+    labTracksAt = 0;
+    if (labTracks && path) labTracks = labTracks.flatMap((t) => (t.path !== path ? [t] : row ? [{ ...t, ...row }] : []));
+}
 
 /* stale: индекс старше минуты отдать сразу, а свежий качать в фоне. Так —
  * только поиску: после минуты простоя первая буква ждала всю фонотеку
@@ -174,11 +184,12 @@ let labTracksPromise = null;
 function labIndex(stale = false) {
     if (labTracks && Date.now() - labTracksAt < 60000) return Promise.resolve(labTracks);
     if (labTracksPromise) return stale && labTracks ? Promise.resolve(labTracks) : labTracksPromise;
+    const version = labVersion;
     labTracksPromise = fetch("/api/library?limit=100000&sort=new", { headers: headers() })
         .then((r) => (r.ok ? r.json() : labTracks || []))
         .then((rows) => {
             labTracks = rows;
-            labTracksAt = Date.now();
+            labTracksAt = version === labVersion ? Date.now() : 0;  // менялась в пути — взять ещё раз
             return rows;
         })
         .catch(() => labTracks || [])
