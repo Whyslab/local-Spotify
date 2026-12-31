@@ -7,7 +7,8 @@
  * получает «yield» и встаёт на паузу — как в Spotify.
  *
  * «Чьё сейчас» решает последнее нажатие «играть»: claim — play после паузы
- * дольше HANDOFF_CLAIM_GAP_MS (или первое за сеанс). Переход к следующему
+ * дольше HANDOFF_CLAIM_GAP_MS (или первое за сеанс, или первое после ответа
+ * «слушают в другом месте»). Переход к следующему
  * треку сам по себе не claim: иначе ноутбук, которому сказали остановиться,
  * успевал бы перейти к следующему треку и забрать музыку обратно.
  *
@@ -31,6 +32,7 @@ const handoff = {
     refusedSig: "",    // такую сервер не взял (больше 2 МБ) — не слать снова
     lastSent: 0,
     lastPlayingAt: 0,  // когда последний раз видели «играет»
+    pressedAt: 0,      // когда последний раз включили (не сам пошёл следующий трек)
     claimed: false,    // этот сеанс уже нажимал «играть»
     claimDue: false,   // «слушают здесь» ещё не дошло до службы
     again: false,      // пока шёл отчёт, понадобился ещё один
@@ -119,7 +121,7 @@ async function handoffReport() {
     if (queue) body.queue = queue;
     const json = JSON.stringify(body);
     handoff.busy = true;
-    handoff.lastSent = Date.now();
+    const sentAt = handoff.lastSent = Date.now();
     try {
         const r = await fetch("/api/now", {
             method: "PUT",
@@ -145,15 +147,15 @@ async function handoffReport() {
         if (answer.need_queue) {
             if (sig !== handoff.refusedSig) { handoff.sentStamp = -1; handoff.sentSig = ""; }
             else handoff.claimDue = false;
-        } else if (body.claim) {
-            /* Заявка пришла уже с паузы, а играют в другом месте: не принята (to).
-             * Нажали «играть», пока шёл ответ, — заявить тут же; нет — заявкой
-             * будет следующее «играть», сколько бы ни прошло. */
-            const refused = Boolean(answer.to);
-            handoff.claimDue = refused && !audioPaused();
-            if (handoff.claimDue) handoff.again = true;
-            else if (refused) handoff.claimed = false;
-        }
+        } else if (answer.yield || answer.to) {
+            /* Слушают в другом месте. «Играть» нажали уже после этого отчёта —
+             * заявить тут же; нет — заявкой будет следующее «играть», сколько бы
+             * ни длилась пауза (HANDOFF_CLAIM_GAP_MS — когда об этом не знали). */
+            handoff.claimDue = !audioPaused() && handoff.pressedAt >= sentAt;
+            if (!handoff.claimDue) handoff.claimed = false;
+            /* Включилась сама (watchSelfStart) — заявит чуть позже, как «play» ниже. */
+            else if (ownStarts.has(player.audio)) handoff.again = true;
+        } else if (body.claim) handoff.claimDue = false;
         if (answer.yield && !handoff.claimDue && typeof mixForgetCut === "function") mixForgetCut();
         if (answer.yield && !audioPaused() && !handoff.claimDue) {
             player.pauseReason = "продолжили на другом устройстве";
@@ -183,10 +185,12 @@ onAudio("play", () => {
      * следующий грузился дольше HANDOFF_CLAIM_GAP_MS. */
     const advanced = handoff.advancing;
     handoff.advancing = false;
-    const claim = !handoff.claimed || (gap > HANDOFF_CLAIM_GAP_MS && !advanced);
-    handoff.claimed = true;
     handoff.lastPlayingAt = Date.now();
     hideHandoffOffer();
+    if (advanced) return;
+    handoff.pressedAt = Date.now();
+    const claim = !handoff.claimed || gap > HANDOFF_CLAIM_GAP_MS;
+    handoff.claimed = true;
     if (!claim) return;
     handoff.claimDue = true;
     /* Включили не мы (watchSelfStart в player.js): может быть, это открывают

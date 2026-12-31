@@ -315,6 +315,15 @@ def test_tags_are_edited_in_place(page, server):
     assert (tags["title"], tags["album"]) == ("Quiet Storm", "Night")
 
 
+def home_is_built(page):
+    """Главная дорисовывается сама и берёт фонотеку (labIndex) — посреди теста
+    она подменила бы проверяемое."""
+    page.wait_for_function(
+        "homeRendered !== null && homeLoading === null"
+        " && labTracks !== null && labTracksPromise === null"
+    )
+
+
 def test_a_corrected_name_shows_in_the_player_at_once(page):
     """Поправили название играющего трека — а в плеере и на экране блокировки до
     следующего включения висело старое."""
@@ -324,6 +333,7 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
             json={"title": "Громче", "artist": "Новый", "album": "25", "cover": "kept"}
         ),
     )
+    home_is_built(page)
     open_library(page)
     row_action(page, "Loud", "Играть")
     page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0")
@@ -364,57 +374,115 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
     page.wait_for_function("(localStorage.getItem(QUEUE_KEY) || '').includes('Ещё громче')")
 
 
+def answer_in_page(page, answers):
+    """Ответы службы — прямо в странице: {"GET /api/tasks": {"body": …, "saved": …}}.
+    page.route не видит запросов sw.js, а страницу он берёт когда успеет — на
+    медленной машине посреди теста."""
+    page.evaluate(
+        """(answers) => {
+            if (window.__answers) { window.__answers = answers; return; }
+            window.__answers = answers;
+            const realFetch = window.fetch;
+            window.fetch = async (url, init) => {
+                const method = (init && init.method) || 'GET';
+                const answer = window.__answers[`${method} ${String(url).split('?')[0]}`];
+                if (!answer) return realFetch(url, init);
+                const headers = answer.saved ? { 'X-Saved-Copy': '1' } : {};
+                return new Response(JSON.stringify(answer.body), { headers });
+            };
+        }""",
+        answers,
+    )
+
+
 def test_the_remembered_library_follows_what_happens_to_it(page):
     """Список фонотеки помнится минуту: удалённая песня оставалась в «Слушать» и
     поиске, а добавленной там не было."""
-    page.route("**/api/library", lambda route: route.fulfill(json={}))  # удаление, не список
-    done = []
-    page.route("**/api/tasks", lambda route: route.fulfill(json=done))
-    page.evaluate("lastDone = null")
-    page.evaluate("labIndex().then(() => tasks())")
-    assert page.evaluate("labTracksAt > 0")
-    done.append({"id": 7, "url": "https://youtu.be/x", "status": "done", "title": "Новая"})
-    page.evaluate("tasks()")
-    assert page.evaluate("labTracksAt") == 0
-    page.evaluate("labIndex().then(() => tasks())")
-    assert page.evaluate("labTracksAt > 0")  # ничего нового — не перечитывать
+    home_is_built(page)
+    song = {"path": LOUD_PATH, "title": "Loud", "artist": "Loud Band"}
+    added = {"id": 7, "url": "https://youtu.be/x", "status": "done", "title": "Новая"}
+    library = {"GET /api/library": {"body": [song]}, "DELETE /api/library": {"body": {}}}
+    heard = "async () => { await tasks(); return labTracksAt > 0; }"
 
-    has = f"labIndex(true).then((rows) => rows.some((t) => t.path === '{LOUD_PATH}'))"
-    assert page.evaluate(has) is True
-    assert page.evaluate(f"removeTrack({{ path: '{LOUD_PATH}' }})") is None
-    assert page.evaluate(has) is False
+    answer_in_page(page, {**library, "GET /api/tasks": {"body": []}})
+    page.evaluate(
+        "async () => { labTracksAt = 0; lastDone = null; await tasks(); await labIndex(); }"
+    )
+    assert page.evaluate(heard) is True  # ничего нового — не перечитывать
+    answer_in_page(page, {**library, "GET /api/tasks": {"body": [added]}})
+    assert page.evaluate(heard) is False
+    page.evaluate("labIndex()")
+    assert page.evaluate(heard) is True
+
+    gone = page.evaluate(
+        """async (path) => {
+            const has = async () => (await labIndex(true)).some((t) => t.path === path);
+            return [await has(), await removeTrack({ path }), await has()];
+        }""",
+        LOUD_PATH,
+    )
+    assert gone == [True, None, False]
 
     # Изменилась, пока список был в пути, — пришедший уже старый: взять ещё раз.
-    page.evaluate("labIndex()")
-    page.evaluate(
-        "async () => { labTracksAt = 0; const old = labIndex(); labChanged(); await old; }"
+    again = page.evaluate(
+        """async () => {
+            await labIndex();
+            labTracksAt = 0;
+            const old = labIndex();
+            labChanged();
+            await old;
+            return labTracksAt;
+        }"""
     )
-    assert page.evaluate("labTracksAt") == 0
+    assert again == 0
 
 
 def test_an_edit_survives_the_copy_saved_before_it(page):
     """Без сети список фонотеки отдаёт sw.js — снятый до правки: в «Слушать»
     возвращались прежнее имя и удалённая песня."""
+    home_is_built(page)
     quiet = "Quiet/Singles/Quiet.m4a"
-    copy = {"headers": {"X-Saved-Copy": "1"}}
-    rows = [{"path": LOUD_PATH, "title": "Loud"}, {"path": quiet, "title": "Quiet"}]
-    page.route("**/api/library?limit=100000*", lambda route: route.fulfill(json=rows, **copy))
+
+    def library(title, saved):
+        rows = [{"path": LOUD_PATH, "title": title}, {"path": quiet, "title": "Quiet"}]
+        answer_in_page(page, {"GET /api/library": {"body": rows, "saved": saved}})
+
     titles = "async () => { labTracksAt = 0; return (await labIndex()).map((t) => t.title); }"
+    library("Loud", saved=True)
     # Правили раньше, чем список понадобился, и правили дважды.
-    page.evaluate("labTracks = null")
-    page.evaluate(f"labChanged('{LOUD_PATH}', {{ title: 'Громче', album: '25' }})")
-    page.evaluate(f"labChanged('{LOUD_PATH}', {{ title: 'Ещё громче' }})")
-    page.evaluate(f"labChanged('{quiet}')")
+    page.evaluate(
+        """([loud, quiet]) => {
+            labTracks = null;
+            labChanged(loud, { title: 'Громче', album: '25' });
+            labChanged(loud, { title: 'Ещё громче' });
+            labChanged(quiet);
+        }""",
+        [LOUD_PATH, quiet],
+    )
     assert page.evaluate(titles) == ["Ещё громче"]
     assert page.evaluate("labTracks[0].album") == "25"
     assert page.evaluate(titles) == ["Ещё громче"]  # и во второй раз
 
     # Служба ответила сама — верна она, а не то, что помнит страница.
-    copy.clear()
-    rows[0]["title"] = "С другого устройства"
+    library("С другого устройства", saved=False)
     assert page.evaluate(titles) == ["С другого устройства", "Quiet"]
-    copy["headers"] = {"X-Saved-Copy": "1"}
+    library("С другого устройства", saved=True)
     assert page.evaluate(titles) == ["С другого устройства", "Quiet"]
+
+    # Поправили, пока ответ службы был в пути: он ещё без правки — и копия тоже.
+    library("С другого устройства", saved=False)
+    edited = page.evaluate(
+        """async (path) => {
+            labTracksAt = 0;
+            const old = labIndex();
+            labChanged(path, { title: 'В пути' });
+            return (await old)[0].title;
+        }""",
+        LOUD_PATH,
+    )
+    assert edited == "В пути"
+    library("С другого устройства", saved=True)
+    assert page.evaluate(titles) == ["В пути", "Quiet"]
 
 
 @pytest.mark.parametrize(
@@ -423,12 +491,26 @@ def test_an_edit_survives_the_copy_saved_before_it(page):
 def test_a_removed_double_is_not_remembered_for_a_minute(page, resolve):
     """Решили, какой из двух одинаковых оставить, — «Слушать» и поиск берут
     фонотеку заново."""
-    page.route("**/api/duplicates/**/resolve", lambda route: route.fulfill(json={}))
-    page.route("**/api/duplicates/resolve", lambda route: route.fulfill(json={}))
-    page.evaluate("async () => { await tasks(); await labIndex(); }")
-    assert page.evaluate("labTracksAt > 0")
-    page.evaluate(resolve + "document.body.appendChild(document.createElement('div')))")
-    assert page.evaluate("labTracksAt") == 0
+    home_is_built(page)
+    answer_in_page(
+        page,
+        {
+            "GET /api/tasks": {"body": []},
+            "GET /api/library": {"body": []},
+            "POST /api/duplicates/resolve": {"body": {}},
+            "POST /api/duplicates/library/resolve": {"body": {}},
+        },
+    )
+    remembered = page.evaluate(
+        """async () => {
+            await tasks();
+            await labIndex();
+            const before = labTracksAt > 0;
+            await RESOLVE document.body.appendChild(document.createElement('div')));
+            return [before, labTracksAt];
+        }""".replace("RESOLVE", resolve)
+    )
+    assert remembered == [True, 0]
 
 
 def test_replaygain_turns_a_loud_track_down_but_not_the_slider(page):
@@ -9730,8 +9812,9 @@ def test_handoff_claim_is_not_lost_while_a_report_is_in_flight(page):
         player.audio.pause = () => { paused += 1; };
         audioPaused = () => false;
         const first = handoffReport();      // обычный отчёт
-        handoff.claimDue = true;            // в это время нажали «играть»
-        handoffReport();
+        handoff.claimed = false;            // в это время нажали «играть»
+        ownStarts.add(player.audio);
+        player.audio.dispatchEvent(new Event('play'));
         release();
         await first;
         await new Promise(r => setTimeout(r, 200));
@@ -9742,11 +9825,23 @@ def test_handoff_claim_is_not_lost_while_a_report_is_in_flight(page):
     assert sent == {"bodies": [False, True], "paused": 0, "due": False}
 
 
-def test_play_pressed_while_a_claim_is_being_refused_is_not_lost(page):
-    """Нажали «играть», пока шёл отказ на прежнюю заявку: нажатие терялось, и
-    через миг здесь вставала пауза «Продолжили на ноутбуке»."""
+@pytest.mark.parametrize(
+    ("claimed", "how", "claims"),
+    [
+        (True, "pressed", [[True, False], [True, True]]),
+        (False, "pressed", [[False, False], [True, True]]),
+        (True, "self-start", [[True, False]]),
+        (False, "next track", [[False, False]]),
+    ],
+)
+def test_play_pressed_while_the_answer_is_on_its_way_is_not_lost(page, claimed, how, claims):
+    """Отчёт ушёл с паузы, ответ — «слушают на ноутбуке», а пока он шёл, здесь
+    нажали «играть»: нажатие терялось, и через миг здесь вставала пауза
+    «Продолжили на ноутбуке». Включилась сама при открытии — заявлять не сразу:
+    через миг её остановят, и замолчат оба. Сам пошёл следующий трек — не
+    заявлять вовсе: музыку уже забрали."""
     sent = page.evaluate(
-        """async () => {
+        """async ([claimed, how]) => {
         const realFetch = window.fetch;
         const claims = [];
         let answer;
@@ -9755,24 +9850,31 @@ def test_play_pressed_while_a_claim_is_being_refused_is_not_lost(page):
             const { claim, playing } = JSON.parse(init.body);
             claims.push([claim, playing]);
             if (claims.length === 1) await new Promise((ok) => { answer = ok; });
-            return new Response(JSON.stringify({yield: !playing ? false : !claim, to: playing ? '' : 'ноутбуке'}));
+            return new Response(JSON.stringify({yield: false, to: playing ? '' : 'ноутбуке'}));
         };
         player.queue = [{path: 'Loud Band/Singles/Loud.opus', artist: 'Loud Band', title: 'Loud'}];
         player.index = 0;
         let paused = true;
         audioPaused = () => paused;
-        handoff.claimDue = true;
+        handoff.claimed = true;
+        handoff.claimDue = claimed;
         const first = handoffReport();
         while (!answer) await new Promise((ok) => setTimeout(ok, 10));
-        paused = false;  // нажали «играть»
+        handoff.lastPlayingAt = Date.now();  // пауза была только что
+        if (how === 'pressed') ownStarts.add(player.audio);
+        if (how === 'next track') player.audio.dispatchEvent(new Event('ended'));
+        paused = false;
+        /* Раньше watchSelfStart: элемент здесь на паузе, и сторож его не тронет. */
+        player.audio.dispatchEvent(new Event('play'));
         answer();
         await first;
         while (handoff.busy) await new Promise((ok) => setTimeout(ok, 10));
         window.fetch = realFetch;
         return {claims, due: handoff.claimDue};
-    }"""
+    }""",
+        [claimed, how],
     )
-    assert sent == {"claims": [[True, False], [True, True]], "due": False}
+    assert sent == {"claims": claims, "due": how == "self-start"}
 
 
 @pytest.mark.parametrize(("to", "again"), [("ноутбуке", True), ("", False)])
@@ -9799,6 +9901,38 @@ def test_play_after_a_refused_claim_claims_again(page, to, again):
         to,
     )
     assert due == [True, again]
+
+
+def test_play_right_after_yielding_takes_the_music_back(page):
+    """Встала сама («Продолжили на телефоне»), и сразу нажали «играть»: это не
+    считалось заявкой — секунд десять звучали оба, и здесь снова вставала пауза."""
+    open_library(page)
+    row_action(page, "Loud", "Играть")
+    page.wait_for_function("!player.audio.paused && player.audio.currentTime > 0")
+    result = page.evaluate(
+        """async () => {
+        const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        while (handoff.busy) await wait(10);
+        const realFetch = window.fetch;
+        let taken = false;
+        window.fetch = async (url, init) => {
+            if (url !== '/api/now' || !init || init.method !== 'PUT') return realFetch(url, init);
+            const { claim, playing } = JSON.parse(init.body);
+            taken = taken || (claim && playing);
+            const stop = playing && !claim;
+            return new Response(JSON.stringify({yield: stop, to: stop ? 'телефоне' : ''}));
+        };
+        handoff.claimDue = false;
+        await handoffReport();
+        const stopped = player.audio.paused;
+        await wait(400);
+        togglePlay();
+        for (let i = 0; i < 150 && !taken; i += 1) await wait(10);
+        window.fetch = realFetch;
+        return [stopped, taken, player.audio.paused];
+    }"""
+    )
+    assert result == [True, True, False]
 
 
 def test_similar_tracks_under_a_playlist_are_offered_and_added(page, server):
