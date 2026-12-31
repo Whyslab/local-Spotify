@@ -184,7 +184,11 @@ ROWS_LAID_OUT = """(() => {
 
 @pytest.fixture()
 def page(server, browser, request):
-    context = browser.new_context()
+    # Свой sw.js берёт страницу, когда успеет — на медленной машине посреди теста, —
+    # и page.route с этой минуты не видит её запросов: отвечает настоящая служба, и
+    # тест падает через раз. Кому нужен он сам — @pytest.mark.service_worker.
+    worker = request.node.get_closest_marker("service_worker") is not None
+    context = browser.new_context(service_workers="allow" if worker else "block")
     if request.node.get_closest_marker("rows_as_live") is None:
         context.add_init_script(ROWS_LAID_OUT)
     context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
@@ -378,8 +382,8 @@ def test_a_corrected_name_shows_in_the_player_at_once(page):
 
 def answer_in_page(page, answers):
     """Ответы службы — прямо в странице: {"GET /api/tasks": {"body": …, "saved": …}}.
-    page.route не видит запросов sw.js, а страницу он берёт когда успеет — на
-    медленной машине посреди теста."""
+    page.route не видит запросов sw.js — здесь ответ свой и с ним (отметка
+    service_worker), а «это сохранённая копия» ставится одним словом."""
     page.evaluate(
         """(answers) => {
             if (window.__answers) { window.__answers = answers; return; }
@@ -784,8 +788,20 @@ def _why_no_text(locator):
     )
 
 
+def _worker_ready(page):
+    """Со сроком: без отметки service_worker обещание ready не выполнится никогда."""
+    page.evaluate(
+        """() => Promise.race([
+            navigator.serviceWorker.ready.then(() => true),
+            new Promise((_, fail) => setTimeout(
+                () => fail(new Error('нет sw.js: нужна отметка service_worker?')), 30000)),
+        ])"""
+    )
+
+
 def _controlled_by_worker(page):
-    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+    """sw.js отвечает, только когда взял страницу: с первого раза — после перезагрузки."""
+    _worker_ready(page)
     if not page.evaluate("!!navigator.serviceWorker.controller"):
         page.reload()
         page.wait_for_function(
@@ -794,6 +810,7 @@ def _controlled_by_worker(page):
     return page.context.service_workers[0]
 
 
+@pytest.mark.service_worker
 def test_sw_answers_before_caching(page):
     """The worker hands the answer over first and writes its copy after: the
     page waited for the cache write (and the old-copy sweep) on every list.
@@ -1502,16 +1519,11 @@ def test_finds_covers_share_the_cover_limit(page, missed_before):
     assert finds_seen["findsPeak"] <= 2 and finds_seen["peak"] <= 4, finds_seen
 
 
+@pytest.mark.service_worker
 def test_a_downloaded_track_plays_and_seeks_without_a_network(page):
     open_library(page)
     assert page.evaluate("offline.supported") is True
-    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
-    # The page must be controlled by the worker before it can answer offline.
-    if not page.evaluate("!!navigator.serviceWorker.controller"):
-        page.reload()
-        page.wait_for_function(
-            "typeof switchView === 'function' && !!navigator.serviceWorker.controller"
-        )
+    _controlled_by_worker(page)
     page.evaluate(
         "downloadTrack({path: 'Loud Band/Singles/Loud.opus', title: 'Loud', artist: 'Loud Band',"
         " duration: 12})"
@@ -1543,10 +1555,11 @@ def test_a_downloaded_track_plays_and_seeks_without_a_network(page):
     assert page.evaluate("isDownloaded('Loud Band/Singles/Loud.opus')") is False
 
 
+@pytest.mark.service_worker
 def test_next_track_offline_without_network(page):
     """Plan 4a.3: in airplane mode the next downloaded track starts by itself."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     page.context.set_offline(True)
     try:
@@ -1586,7 +1599,7 @@ def _offline_edit(page, server, name):
     with contextlib.suppress(Exception):
         _api(server, "DELETE", "/api/playlists/" + name)
     _api(server, "POST", "/api/playlists", {"name": name, "paths": [LOUD_PATH, QUIET_PATH]})
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"openPlaylist('{name}')")
     page.context.set_offline(True)
     assert page.evaluate(f"savePlaylist(['{QUIET_PATH}', '{LOUD_PATH}'])") is True
@@ -1598,6 +1611,7 @@ def _offline_edit(page, server, name):
     )
 
 
+@pytest.mark.service_worker
 def test_offline_playlist_edit_applies_on_reconnect(page, server):
     name = "Offline edit"
     _offline_edit(page, server, name)
@@ -1611,6 +1625,7 @@ def test_offline_playlist_edit_applies_on_reconnect(page, server):
     _api(server, "DELETE", "/api/playlists/" + name)
 
 
+@pytest.mark.service_worker
 def test_offline_playlist_edit_conflict_is_shown(page, server):
     name = "Offline clash"
     _offline_edit(page, server, name)
@@ -1638,6 +1653,7 @@ def test_offline_playlist_edit_conflict_is_shown(page, server):
         _api(server, "DELETE", "/api/playlists/" + name)
 
 
+@pytest.mark.service_worker
 def test_an_edit_online_over_a_clashing_offline_one_asks_too(page, server):
     """The network is back but the waiting edit has not gone yet, and the next
     edit meets the other device's change: the choice, not a reload loop."""
@@ -1678,6 +1694,7 @@ def _back_online(page):
     page.evaluate("window.dispatchEvent(new Event('online'))")
 
 
+@pytest.mark.service_worker
 def test_an_edit_for_a_playlist_deleted_elsewhere_is_dropped_and_said(page, server):
     name = "Offline gone"
     _offline_edit(page, server, name)
@@ -1692,6 +1709,7 @@ def test_an_edit_for_a_playlist_deleted_elsewhere_is_dropped_and_said(page, serv
     )
 
 
+@pytest.mark.service_worker
 def test_a_refused_flush_keeps_the_edit(page, server):
     """401 (token changed) or 500 is no reason to throw the edit away."""
     name = "Offline refused"
@@ -1719,6 +1737,7 @@ def test_a_refused_flush_keeps_the_edit(page, server):
         _api(server, "DELETE", "/api/playlists/" + name)
 
 
+@pytest.mark.service_worker
 def test_an_edit_made_while_the_flush_is_on_its_way_is_kept(page, server):
     name = "Offline newer"
     _offline_edit(page, server, name)
@@ -1771,6 +1790,7 @@ def test_an_edit_waits_out_a_sleeping_server(page, server):
         _api(server, "DELETE", "/api/playlists/" + name)
 
 
+@pytest.mark.service_worker
 def test_an_edit_that_already_arrived_is_no_clash(page, server):
     """The save reached the server but its answer was lost: the next send
     meets a 'changed' playlist that is in fact this very edit."""
@@ -1794,6 +1814,7 @@ def test_an_edit_that_already_arrived_is_no_clash(page, server):
         _api(server, "DELETE", "/api/playlists/" + name)
 
 
+@pytest.mark.service_worker
 def test_a_save_over_an_edit_that_already_arrived_goes_through(page, server):
     """The waiting edit reached the server (its answer was lost), and the next
     save comes before any flush: it goes on top, it is no clash."""
@@ -1845,6 +1866,7 @@ def test_a_save_that_waits_for_the_flush_stays_with_its_playlist(page, server):
                 _api(server, "DELETE", "/api/playlists/" + n)
 
 
+@pytest.mark.service_worker
 def test_a_failed_keep_mine_says_why(page, server):
     name = "Offline clash 3"
     _offline_edit(page, server, name)
@@ -1884,6 +1906,7 @@ def test_a_playlist_named_like_an_object_key_opens(page, server):
         _api(server, "DELETE", "/api/playlists/" + name)
 
 
+@pytest.mark.service_worker
 def test_a_save_refreshes_the_copy_kept_for_offline(page, server):
     """Otherwise the phone, offline, shows the playlist without its own last
     edit, and the next offline edit clashes with itself."""
@@ -1892,7 +1915,7 @@ def test_a_save_refreshes_the_copy_kept_for_offline(page, server):
         _api(server, "DELETE", "/api/playlists/" + name)
     _api(server, "POST", "/api/playlists", {"name": name, "paths": [LOUD_PATH, QUIET_PATH]})
     try:
-        _controlled(page)
+        _controlled_by_worker(page)
         page.evaluate(f"openPlaylist('{name}')")
         assert page.evaluate(f"savePlaylist(['{QUIET_PATH}', '{LOUD_PATH}'])") is True
         # Playwright's offline mode does not reach the worker's own fetches, so
@@ -1969,11 +1992,12 @@ NET_JS = """() => {
 }"""
 
 
+@pytest.mark.service_worker
 def test_smart_shuffle_without_network_uses_downloads(page):
     """Plan 4a.4: no network, no server shuffle -- the downloads are shuffled
     here instead, and the note says so."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD}).then(() => downloadTrack({QUIET}))")
     evil = f"{{path: '{EVIL_PATH}', title: 'evil', artist: 'Evil', duration: 12}}"
     page.evaluate(NET_JS)
@@ -2046,6 +2070,7 @@ def test_a_phone_lock_screen_keeps_next_and_previous_track(server, browser):
         device_scale_factor=3,
         is_mobile=True,
         has_touch=True,
+        service_workers="block",
         user_agent=(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
             " (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -2404,19 +2429,10 @@ def test_play_queue_follows_the_server_not_the_network_flag(page):
 LOUD = "{path: 'Loud Band/Singles/Loud.opus', title: 'Loud', artist: 'Loud Band', duration: 12}"
 
 
-def _controlled(page):
-    """The offline worker answers only once it controls the page."""
-    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
-    if not page.evaluate("!!navigator.serviceWorker.controller"):
-        page.reload()
-        page.wait_for_function(
-            "typeof switchView === 'function' && !!navigator.serviceWorker.controller"
-        )
-
-
+@pytest.mark.service_worker
 def test_the_page_is_saved_for_offline_on_the_very_first_visit(page):
     open_library(page)
-    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+    _worker_ready(page)
     page.wait_for_function(
         "caches.open('shell-v1').then(c => c.keys()).then(k => window.shellKeys = k.map(r => new URL(r.url).pathname))"
         " && window.shellKeys && window.shellKeys.includes('/static/player.js')",
@@ -2426,9 +2442,10 @@ def test_the_page_is_saved_for_offline_on_the_very_first_visit(page):
     assert "/" in keys and "/static/offline.js" in keys and "/static/style.css" in keys
 
 
+@pytest.mark.service_worker
 def test_an_unreachable_server_skips_to_a_downloaded_track(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     # Online as far as the phone knows, but the server does not answer.
     page.evaluate(
@@ -2464,9 +2481,10 @@ def test_a_failed_load_does_not_leave_the_previous_track_playing(page):
     assert page.evaluate("player.audio.paused") is True
 
 
+@pytest.mark.service_worker
 def test_removing_a_download_drops_its_prepared_next_link(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     page.evaluate(
         "nextStream = {path: 'Loud Band/Singles/Loud.opus', url: '/api/stream?sig=offline',"
@@ -2476,9 +2494,10 @@ def test_removing_a_download_drops_its_prepared_next_link(page):
     assert page.evaluate("nextStream") is None
 
 
+@pytest.mark.service_worker
 def test_remove_all_during_a_download_keeps_it_removed(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"window.pending = downloadTrack({LOUD}); removeAllDownloads()")
     page.evaluate("pending.catch(() => {})")
     assert page.evaluate("isDownloaded('Loud Band/Singles/Loud.opus')") is False
@@ -2486,9 +2505,10 @@ def test_remove_all_during_a_download_keeps_it_removed(page):
     assert keys == 0
 
 
+@pytest.mark.service_worker
 def test_a_download_brings_its_covers_and_a_library_search_is_not_kept(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     # Give it words, so there is something to keep besides the audio.
     page.evaluate(
         "fetch('/api/lyrics/custom', {method: 'POST', headers: {...headers(),"
@@ -2565,10 +2585,11 @@ def _library_answer(page, drop=(), extra=0, only=None):
     )
 
 
+@pytest.mark.service_worker
 def test_a_download_whose_file_changed_on_the_server_is_fetched_again(page):
     """A copy kept before the stamp existed: its size is compared, once."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     # As if the library file had been replaced since (a new version, Opus).
     _set_meta(page, {"size": 1, "stamp": None})
@@ -2578,9 +2599,10 @@ def test_a_download_whose_file_changed_on_the_server_is_fetched_again(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_reconcile_uses_one_library_diff(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD}).then(() => downloadTrack({QUIET}))")
     seen = []
     page.on("request", lambda r: seen.append(r.url))
@@ -2595,9 +2617,10 @@ def test_reconcile_uses_one_library_diff(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_reconcile_localstorage_writes_batched(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD}).then(() => downloadTrack({QUIET}))")
     page.evaluate("localStorage.removeItem('offlineChecked')")  # every copy is due
     _library_answer(page, drop={LOUD_PATH, "Quiet/Singles/Quiet.m4a"}, extra=40)
@@ -2637,9 +2660,10 @@ def _fake_downloads(page, paths, stamp="old"):
     )
 
 
+@pytest.mark.service_worker
 def test_removed_track_leaves_after_grace(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     _library_answer(page, drop={LOUD_PATH}, extra=40)
     _server_says_gone(page, {LOUD_PATH})
@@ -2653,11 +2677,12 @@ def test_removed_track_leaves_after_grace(page):
     assert page.evaluate(f"isDownloaded('{LOUD_PATH}')") is False
 
 
+@pytest.mark.service_worker
 def test_a_track_the_server_still_has_is_not_removed(page):
     """Missing from the list (unreadable tags, an odd suffix) is not missing on
     disk: removal needs the server's own 404 for that very path."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     page.evaluate("localStorage.setItem('offlineLibraryCount', '42')")
     _library_answer(page, drop={LOUD_PATH}, extra=40)
@@ -2670,10 +2695,11 @@ def test_a_track_the_server_still_has_is_not_removed(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_the_first_pass_only_learns(page):
     """No count from an earlier pass: whatever the answer, nothing is removed yet."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     _library_answer(page, drop={LOUD_PATH}, extra=40)
     _server_says_gone(page, {LOUD_PATH})
@@ -2688,9 +2714,10 @@ def test_the_first_pass_only_learns(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_an_unhealthy_library_touches_nothing(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     page.evaluate("localStorage.setItem('offlineLibraryCount', '42')")
     _library_answer(page, drop={LOUD_PATH}, extra=40)
@@ -2710,10 +2737,11 @@ def test_an_unhealthy_library_touches_nothing(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_at_most_ten_removals_per_pass(page):
     gone = [f"Gone/Singles/{i}.m4a" for i in range(14)]
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _fake_downloads(page, gone)
     page.evaluate("localStorage.setItem('offlineLibraryCount', '43')")
     _library_answer(page, extra=40)
@@ -2729,10 +2757,11 @@ def test_at_most_ten_removals_per_pass(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_a_library_that_really_shrank_is_believed_after_a_while(page):
     """Otherwise, after a big clean-up, removals would stop for good."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate("localStorage.setItem('offlineLibraryCount', '50')")
     _library_answer(page, extra=10)  # 13 of 50
     page.evaluate("localStorage.removeItem('offlineLibraryLowerSince')")
@@ -2745,12 +2774,13 @@ def test_a_library_that_really_shrank_is_believed_after_a_while(page):
     assert page.evaluate("localStorage.getItem('offlineLibraryCount')") == "13"
 
 
+@pytest.mark.service_worker
 def test_changed_copies_are_refetched_a_few_per_pass(page):
     """Restoring a backup touches every file's ctime: the phone must not pull
     the whole library again at once, 15 s after opening the app."""
     pad = [f"Pad/Singles/{i}.m4a" for i in range(30)]
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _fake_downloads(page, pad, stamp="old")  # the library answers stamp "x"
     page.evaluate("localStorage.setItem('offlineLibraryCount', '33')")
     _library_answer(page, extra=30)
@@ -2764,9 +2794,10 @@ def test_changed_copies_are_refetched_a_few_per_pass(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_partial_library_answer_removes_nothing(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(f"downloadTrack({LOUD})")
     page.evaluate("localStorage.setItem('offlineLibraryCount', '50')")
     _library_answer(page, drop={LOUD_PATH}, extra=10)  # 12 of 50: a library half gone
@@ -2779,9 +2810,10 @@ def test_partial_library_answer_removes_nothing(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_replaced_file_redownloaded_by_stamp(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(LOUD_ROW)
     before = _meta(page)
     assert before["stamp"]
@@ -2792,13 +2824,14 @@ def test_replaced_file_redownloaded_by_stamp(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_same_size_retag_detected(page, server):
     import os
 
     from mutagen.oggopus import OggOpus
 
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate(LOUD_ROW)
     before = _meta(page)
     path = server["root"] / LOUD_PATH
@@ -2843,9 +2876,10 @@ def _library_done(page):
 ALL_PATHS = {LOUD_PATH, "Quiet/Singles/Quiet.m4a", "Evil/Singles/evil.m4a"}
 
 
+@pytest.mark.service_worker
 def test_whole_library_download_and_resume(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _storage(page)
     page.evaluate("switchView('viewService')")
     page.evaluate("document.getElementById('offlineCard').open = true")
@@ -2988,9 +3022,10 @@ def test_blind_comparison_card_plays_both_sides_and_records_a_choice(page):
         page.unroute("**/api/shuffle/blind**")
 
 
+@pytest.mark.service_worker
 def test_whole_library_needs_kept_storage(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _storage(page, kept=False)
     page.evaluate("switchView('viewService')")
     page.evaluate("document.getElementById('offlineCard').open = true")
@@ -2999,9 +3034,10 @@ def test_whole_library_needs_kept_storage(page):
     assert "«Домой»" in page.locator("#offlineLibraryNote").inner_text()
 
 
+@pytest.mark.service_worker
 def test_quota_checked_before_start(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     sizes = page.evaluate(
         "fetch('/api/library?limit=100000&fresh=1', {headers: headers()}).then(r => r.json())"
         ".then(rows => rows.map(r => r.size))"
@@ -3022,9 +3058,10 @@ def test_quota_checked_before_start(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_quota_error_stops_without_deleting(page):
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _storage(page)
     page.evaluate(LOUD_ROW)
     page.evaluate(
@@ -3042,10 +3079,11 @@ def test_quota_error_stops_without_deleting(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_offline_marks_batched(page):
     """B17: rows are re-marked once per ten tracks, not after every one."""
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _storage(page)
     _library_answer(page, extra=27)  # 30 rows; the made-up ones fail fast (404)
     marks = page.evaluate(
@@ -3060,10 +3098,11 @@ def test_offline_marks_batched(page):
     page.evaluate("removeAllDownloads()")
 
 
+@pytest.mark.service_worker
 def test_storage_state_shown(page):
     """Plan 4a.2: whether the browser may wipe the downloads is always on the card,
     with what to do about it when it may."""
-    _controlled(page)
+    _controlled_by_worker(page)
     _storage(page, kept=False)
     page.evaluate("switchView('viewService')")
     page.evaluate("document.getElementById('offlineCard').open = true")
@@ -3077,12 +3116,13 @@ def test_storage_state_shown(page):
     assert "Домой" not in kept.inner_text()
 
 
+@pytest.mark.service_worker
 def test_storage_state_from_the_home_screen_is_told_straight(page):
     """iOS may refuse "persistent" even to the player opened from the Home
     Screen (WebKit bug 271401). The card then must not send the user to the
     Home Screen they already use (seen on the phone, 10.10), and it does not
     repeat the advice or show a file path from the repo."""
-    _controlled(page)
+    _controlled_by_worker(page)
     _storage(page, kept=False)
     page.evaluate(
         "Object.defineProperty(navigator, 'standalone', {configurable: true, value: true})"
@@ -3124,11 +3164,12 @@ def test_storage_state_from_the_home_screen_is_told_straight(page):
         page.evaluate("delete navigator.standalone; setLibraryNote('')")
 
 
+@pytest.mark.service_worker
 def test_no_button_is_left_in_the_browser_grey(page):
     """`button` sets white text but no background: a button without a class got
     the browser's own light grey under it, and its label could not be read
     («Вся фонотека на телефон», seen on the phone, 10.10)."""
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate("switchView('viewService')")
     page.wait_for_function("!document.getElementById('offlineCard').hidden")
     page.evaluate("document.querySelectorAll('.settings-fold').forEach(d => { d.open = true; })")
@@ -6692,7 +6733,10 @@ def test_a_long_press_on_a_queue_row_does_not_play_it(page):
 
 def test_list_rows_are_not_text_on_a_phone_but_their_fields_are(server, browser):
     context = browser.new_context(
-        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+        viewport={"width": 390, "height": 844},
+        has_touch=True,
+        is_mobile=True,
+        service_workers="block",
     )
     try:
         context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
@@ -7371,7 +7415,7 @@ def test_stats_fit_a_phone_and_their_buttons_are_not_grey(page):
 
 def _fresh_page(server, browser, storage: dict, route=None):
     """Страница со своим localStorage до первого скрипта — запуск «как с иконки»."""
-    context = browser.new_context()
+    context = browser.new_context(service_workers="block")
     setup = "".join(
         f"localStorage.setItem({json.dumps(k)}, {json.dumps(v)});" for k, v in storage.items()
     )
@@ -7661,6 +7705,7 @@ def test_a_smart_playlist_without_a_cover_costs_no_404_and_shows_no_star(page, s
         (server["root"] / "★ Звезда.m3u").unlink()
 
 
+@pytest.mark.service_worker
 def test_a_cold_start_on_a_slow_network_opens_the_saved_page_at_once(page):
     # Видео 23.10: запуск с иконки — 2–4 с чёрного экрана. Страницу worker
     # брал сначала из сети и ждал до 6 с, а туннель Tailscale после сна
@@ -7713,7 +7758,10 @@ def test_a_long_playlist_is_drawn_whole_on_a_touch_phone(server, browser, page):
     (server["root"] / "Длинная.m3u").write_text("Quiet/Singles/Quiet.m4a\n" * 30, encoding="utf-8")
     skipped = "[...document.querySelectorAll('#playlistTracks .track')].filter((r) => getComputedStyle(r).contentVisibility === 'auto').length"
     context = browser.new_context(
-        viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
+        viewport={"width": 390, "height": 844},
+        is_mobile=True,
+        has_touch=True,
+        service_workers="block",
     )
     try:
         page.evaluate("openPlaylist('Длинная')")
@@ -7823,6 +7871,7 @@ def test_returns_to_the_page_without_the_library_do_not_use_up_the_measurement(p
     assert len(startups) == 2 and '"detail":"resume paint' in startups[1], startups
 
 
+@pytest.mark.service_worker
 def test_the_library_opens_from_the_saved_copy_while_the_network_is_slow(page):
     """25.10.2026 на айфоне строки ждали ответа сети ещё 1,2 с после открытия
     страницы, а при плохой сети worker держит запрос до шести секунд. Копия
@@ -7881,6 +7930,7 @@ _SLOW_NETWORK = """([part, ms]) => {
 }"""
 
 
+@pytest.mark.service_worker
 def test_lyrics_of_a_downloaded_track_open_without_the_network(page):
     """Текст скачанного трека offline.js кладёт к обложкам (offline-covers-v1):
     без сети worker обязан найти его и там, даже если онлайн текст не открывали."""
@@ -7905,6 +7955,7 @@ def test_lyrics_of_a_downloaded_track_open_without_the_network(page):
     assert body == {"found": True, "plain": "saved words"}
 
 
+@pytest.mark.service_worker
 def test_a_slow_copy_of_a_page_file_is_not_replaced_by_another_version(page):
     """После выкатки сервер отдаёт старый ?v= с новым содержимым и no-cache.
     Медленное хранилище не повод взять его: страница собралась бы из файлов
@@ -7919,6 +7970,7 @@ def test_a_slow_copy_of_a_page_file_is_not_replaced_by_another_version(page):
     assert text == "// saved copy"
 
 
+@pytest.mark.service_worker
 def test_a_page_file_comes_from_the_network_when_the_storage_is_slow(page):
     """Айфон 25.11: хранилище при запуске отвечало дольше 300 мс, сеть — за 20,
     и каждый файл страницы ждал фору копии. Подтверждённая версия из сети
@@ -7946,6 +7998,7 @@ def test_a_page_file_comes_from_the_network_when_the_storage_is_slow(page):
     assert worker.evaluate("self.__puts") == 0
 
 
+@pytest.mark.service_worker
 def test_a_late_answer_beats_a_slow_copy_of_a_list(page):
     """Сеть не успела за 2,5 с, а поиск копии в хранилище идёт ещё дольше:
     пришедший за это время свежий ответ лучше старой копии."""
@@ -7968,6 +8021,7 @@ def test_a_late_answer_beats_a_slow_copy_of_a_list(page):
     assert answer["ms"] < 5000, answer["ms"]  # через копию было бы 2,5 + 4 с
 
 
+@pytest.mark.service_worker
 def test_a_list_from_the_copy_is_marked_and_an_edit_waits_for_the_network(page):
     """Главная из копии помечена (app.js перечитает её, когда сеть проснётся);
     чтение перед правкой подборки (X-Fresh) копию через 2,5 с не берёт."""
@@ -7995,6 +8049,7 @@ def test_a_list_from_the_copy_is_marked_and_an_edit_waits_for_the_network(page):
     assert edit["saved"] is None and "stale" not in edit["body"], edit
 
 
+@pytest.mark.service_worker
 def test_a_saved_copy_with_old_tags_gives_way_to_the_server(page):
     """Пути в копии те же, а теги на ноутбуке переписаны: сравнение по путям
     оставило бы старые названия до следующего добавленного трека. И замер
@@ -8065,12 +8120,13 @@ REPAIR_LOUD = "Loud Band/Singles/Loud.opus"
 REPAIR_QUIET = "Quiet Band/Singles/Quiet.m4a"
 
 
+@pytest.mark.service_worker
 def test_copies_the_server_named_as_replaced_skip_the_per_pass_limit(page):
     """«Починка» заменила звук на том же пути: такая копия перекачивается сразу,
     а не ждёт своей двадцатки — предел только для восстановления из бэкапа."""
     pad = [f"Pad/Singles/{i}.m4a" for i in range(30)]
     open_library(page)
-    _controlled(page)
+    _controlled_by_worker(page)
     _fake_downloads(page, pad, stamp="old")
     page.evaluate("localStorage.setItem('offlineLibraryCount', '33')")
     _library_answer(page, extra=30)
@@ -8164,7 +8220,10 @@ def test_a_smart_queue_from_a_page_is_honest_about_itself(page):
 
 def _phone(server, browser):
     context = browser.new_context(
-        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+        viewport={"width": 390, "height": 844},
+        has_touch=True,
+        is_mobile=True,
+        service_workers="block",
     )
     context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
     phone = context.new_page()
@@ -8609,9 +8668,10 @@ def test_a_missing_artist_photo_answered_204_is_a_miss_not_a_broken_picture(page
     assert url is None
 
 
+@pytest.mark.service_worker
 def test_offline_card_says_nothing_is_downloaded_yet(page):
     """Аудит 19.11, п. 17: «Скачано треков: 0 · занято 0.00 ГБ» выглядело поломкой."""
-    _controlled(page)
+    _controlled_by_worker(page)
     page.evaluate("switchView('viewService')")
     page.wait_for_function("!document.getElementById('offlineCard').hidden")
     page.evaluate("renderOfflineCard()")
@@ -9518,6 +9578,7 @@ def test_a_playlist_put_on_while_shuffle_is_lit_goes_by_the_deck(page):
     }
 
 
+@pytest.mark.service_worker
 def test_removing_one_downloaded_playlist_leaves_what_another_needs(page):
     """Ревью 25.12: трек из двух скачанных подборок стирался вместе с первой убранной."""
     entries = {
@@ -9526,7 +9587,7 @@ def test_removing_one_downloaded_playlist_leaves_what_another_needs(page):
     }
     for name, rows in entries.items():
         playlists.create(name, [row["path"] for row in rows])
-    _controlled(page)
+    _controlled_by_worker(page)
     put = "async ([name, entries]) => { player.playlist = {name, entries}; await FN(); }"
     try:
         for name, rows in entries.items():
@@ -9545,13 +9606,14 @@ def test_removing_one_downloaded_playlist_leaves_what_another_needs(page):
             playlists.playlist_path(name).unlink()
 
 
+@pytest.mark.service_worker
 def test_a_playlist_downloaded_before_the_list_was_kept_is_not_robbed(page):
     """Скачанное до 25.12 нигде не записано: «убрать» у другой подборки стирало
     общие треки и у неё, без слова."""
     tracks = [{"path": LOUD_PATH, "title": "Loud"}, {"path": QUIET_PATH, "title": "Quiet"}]
     playlists.create("Ранняя", [t["path"] for t in tracks])
     playlists.create("Новая", [LOUD_PATH])
-    _controlled(page)
+    _controlled_by_worker(page)
     try:
         page.evaluate(
             "async (rows) => { player.playlist = {name: 'Ранняя', entries: rows};"
@@ -9570,10 +9632,11 @@ def test_a_playlist_downloaded_before_the_list_was_kept_is_not_robbed(page):
             playlists.playlist_path(name).unlink()
 
 
+@pytest.mark.service_worker
 def test_what_is_new_in_a_downloaded_playlist_downloads_itself(page):
     """25.12: ♥ ставит трек в начало «Любимого», и без сети не играл именно он."""
     playlists.create("Своя", [LOUD_PATH])
-    _controlled(page)
+    _controlled_by_worker(page)
     top_up = "async () => { toppedUpAt = 0; await topUpPlaylists(); }"
     have = f"[isDownloaded('{LOUD_PATH}'), isDownloaded('{QUIET_PATH}')]"
     quiet = f"{{path: '{QUIET_PATH}', title: 'Quiet'}}"
@@ -10289,6 +10352,7 @@ SAVED_PAGE = """caches.open('shell-v1').then(async (c) => {
 })"""
 
 
+@pytest.mark.service_worker
 def test_a_new_page_is_never_saved_without_its_files(page):
     """Обновление при сонном туннеле: новая «/» ложилась в хранилище без своего
     app.js?v=новый, и следующий запуск без сети вставал белым."""
@@ -10332,6 +10396,7 @@ def test_a_new_page_is_never_saved_without_its_files(page):
     assert page.evaluate(SAVED_PAGE)["missing"] == []
 
 
+@pytest.mark.service_worker
 def test_an_unchanged_page_is_not_written_again(page):
     worker = _controlled_by_worker(page)
     page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length && !s.missing.length)")
@@ -10348,6 +10413,7 @@ def test_an_unchanged_page_is_not_written_again(page):
     assert worker.evaluate("() => self.__puts") == 0
 
 
+@pytest.mark.service_worker
 def test_a_downloaded_track_is_read_from_the_store_once(page):
     """Айфон просит трек десятками кусков, и на каждый файл читался целиком."""
     open_library(page)
@@ -10399,6 +10465,7 @@ HOME_FROM_COPY = """(answer) => {
 }"""
 
 
+@pytest.mark.service_worker
 def test_home_is_drawn_from_the_last_copy_while_the_network_sleeps(page):
     _controlled_by_worker(page)
     page.evaluate("switchView('viewHome')")
@@ -10413,6 +10480,7 @@ def test_home_is_drawn_from_the_last_copy_while_the_network_sleeps(page):
     assert page.evaluate("[window.__home.draws, homeCacheAt > 0]") == [1, True]
 
 
+@pytest.mark.service_worker
 def test_a_failed_home_keeps_the_copy(page):
     _controlled_by_worker(page)
     page.evaluate("switchView('viewHome')")
@@ -10480,6 +10548,7 @@ def test_links_for_two_more_tracks_wait_ready(page):
     assert got["c"] is None  # просроченная ссылка не годится
 
 
+@pytest.mark.service_worker
 def test_links_of_removed_downloads_do_not_stay_ready(page, server):
     """Скачанное удалили, а ссылка sig=offline на трек через один оставалась:
     сервер её не принимает, и «дальше» проскакивало этот трек."""
@@ -10530,6 +10599,7 @@ def test_a_later_link_is_taken_again_when_it_no_longer_lasts(page):
     assert asked == [1, 2, True]
 
 
+@pytest.mark.service_worker
 def test_home_waits_for_the_hand_and_keeps_the_shelf_where_it_was(page, server):
     _controlled_by_worker(page)
     page.set_viewport_size({"width": 390, "height": 844})
@@ -10566,6 +10636,7 @@ def test_home_waits_for_the_hand_and_keeps_the_shelf_where_it_was(page, server):
     assert state["was"] > 100 and abs(state["left"] - state["was"]) < 3, state
 
 
+@pytest.mark.service_worker
 def test_an_incomplete_saved_page_is_completed_by_the_next_worker(page):
     """Прежний worker мог оставить «/» без файла; та же страница из сети чинит её."""
     worker = _controlled_by_worker(page)
@@ -10583,6 +10654,7 @@ def test_an_incomplete_saved_page_is_completed_by_the_next_worker(page):
     page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length && !s.missing.length)")
 
 
+@pytest.mark.service_worker
 def test_one_missing_file_does_not_leave_the_install_without_fonts(page):
     worker = _controlled_by_worker(page)
     page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")
@@ -10792,6 +10864,7 @@ def test_the_cover_flight_leaves_nothing_behind(page, calm):
     assert page.evaluate("sheetOpen()") is False
 
 
+@pytest.mark.service_worker
 def test_a_file_frozen_halfway_does_not_hold_the_saving(page):
     """Файл отдал начало и замолчал: замок сохранения держался бы без срока, и
     следующий worker не встал бы."""
@@ -10822,6 +10895,7 @@ def test_a_file_frozen_halfway_does_not_hold_the_saving(page):
     assert got == ["failed", True]
 
 
+@pytest.mark.service_worker
 def test_without_its_new_file_the_page_takes_the_previous_one(page):
     """Прежний sw.js мог сохранить новую «/» без скриптов: без сети — белый экран."""
     worker = _controlled_by_worker(page)
@@ -10840,6 +10914,7 @@ def test_without_its_new_file_the_page_takes_the_previous_one(page):
     assert text == [True, "нет"]
 
 
+@pytest.mark.service_worker
 def test_new_page_rules_reach_the_saved_copy(page):
     worker = _controlled_by_worker(page)
     page.wait_for_function(f"{SAVED_PAGE}.then(s => s.files.length > 5 && !s.missing.length)")

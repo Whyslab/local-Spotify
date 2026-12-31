@@ -18,6 +18,9 @@ os.environ.setdefault("API_TOKEN", "test-secret")
 # умолчанию тоже не настоящая: пустая папка, которой никто не создавал.
 os.environ["ADDER_ENV_FILE"] = os.devnull
 os.environ.setdefault("LIBRARY_PATH", str(Path(tempfile.gettempdir()) / "local-spotify-no-library"))
+# Рабочий стол — не часть теста: играющий браузер виден ему как плеер (MPRIS), и
+# клавиша «стоп» или наушники останавливали музыку посреди теста (31.12.2026).
+os.environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
 
 PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 if PROJECT_ROOT not in sys.path:
@@ -50,6 +53,9 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "sound: сборка переходов, минуты счёта")
     config.addinivalue_line(
         "markers", "rows_as_live: строки вне экрана пропускаются, как у человека (test_ui.py)"
+    )
+    config.addinivalue_line(
+        "markers", "service_worker: страницу берёт настоящий sw.js, как у человека (test_ui.py)"
     )
 
 

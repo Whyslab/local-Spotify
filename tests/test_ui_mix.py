@@ -222,7 +222,7 @@ document.addEventListener("securitypolicyviolation", (e) =>
 
 
 def _open(server, browser, init: str = ""):
-    context = browser.new_context()
+    context = browser.new_context(service_workers="block")
     context.add_init_script(f"localStorage.setItem('token', '{TOKEN}');")
     context.add_init_script(CSP_WATCH)
     if init:
@@ -772,6 +772,23 @@ def test_a_seek_that_lands_a_third_of_a_second_behind_still_docks(server, browse
         context.close()
 
 
+# Через сколько секунд после перемотки B плеер впервые узнал звук: {номер: с}.
+# 1 — перемотка A в самом тесте, 2 — первая постановка B, 3 — первая поправка.
+HEARD_AFTER_A_SEEK = """() => {
+    const hold = mixHoldBack;
+    const find = locate;
+    let seek = 0;
+    let at = 0;
+    window.__heard = {};
+    mixHoldBack = (el, by) => { if (by === 0) { seek += 1; at = mix.ctx.currentTime; } return hold(el, by); };
+    locate = (...args) => {
+        const found = find(...args);
+        if (found.score >= MIX_MATCH) window.__heard[seek] ??= mix.ctx.currentTime - at;
+        return found;
+    };
+}"""
+
+
 def test_the_sound_from_before_a_seek_is_not_taken_for_the_new_one(server, browser):
     """Вторая перемотка доходит вдвое дольше первой: в замер попадает звук,
     который играл до неё, — с тем же промахом. Это не новый промах: ждать, а не
@@ -781,16 +798,27 @@ def test_the_sound_from_before_a_seek_is_not_taken_for_the_new_one(server, brows
     assert late in init
     # Две первые перемотки в счёте — свои: к связке (A) и первая у B.
     init = init.replace("window.__seeks = 0;", "window.__seeks = 3;")
-    context, page, errors, _, _ = _open(server, browser, init)
-    try:
-        start_and_reach_the_bridge(page)
-        wait(page, "player.index === 1 && mix.last", timeout=40)
-        last = page.evaluate("mix.last")
-        assert last["docked"] is True and abs(last["delta"]) <= 0.0005, str(last)
-        assert last["seeks"] <= 2 and last["stale"] >= 1, str(last)
-        assert errors == []
-    finally:
-        context.close()
+    for _ in range(3):
+        context, page, errors, _, _ = _open(server, browser, init)
+        try:
+            page.evaluate(HEARD_AFTER_A_SEEK)
+            start_and_reach_the_bridge(page)
+            wait(page, "player.index === 1 && mix.last", timeout=40)
+            last = page.evaluate("mix.last")
+            assert last["docked"] is True and abs(last["delta"]) <= 0.0005, str(last)
+            assert errors == []
+            # Компьютер замер, и замер пришёл позже MIX_STALE — плеер вправе мотать снова.
+            overdue = page.evaluate("window.__heard[3] - MIX_STALE") + last["trace"][0][0] / 1000
+            if overdue > -0.05:
+                continue
+            assert last["seeks"] <= 2 and last["stale"] >= 1, str(last)
+            return
+        finally:
+            context.close()
+    pytest.fail(
+        f"замер трижды опоздал на {overdue:.2f} с сверх MIX_STALE: перегружен компьютер"
+        f" или плеер стал ждать дольше; {last}"
+    )
 
 
 # ---------------- Ровная громкость (18.12.2026) ----------------
