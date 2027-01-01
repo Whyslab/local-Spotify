@@ -298,7 +298,7 @@ function reportPlay(finished) {
          * сервером), а не сыгран подряд. Раньше тасовка в плеере писалась
          * просто «manual» — вместе с игрой подборки по порядку, и повторы
          * перемешивания по журналу было не отличить (разбор 19.11.2026). */
-        shuffled: Boolean(player.shuffle) || ["smart", "plain", "blind"].includes(player.playingMode || player.queueMode),
+        shuffled: Boolean(player.shuffle) || ["smart", "plain"].includes(player.playingMode || player.queueMode),
         /* Когда трек начал звучать, по часам устройства. Прослушивание без
          * сети уходит позже (offline.js), и время отправки соврало бы. */
         heard_at: Math.floor(Date.now() / 1000 - played),
@@ -1661,8 +1661,8 @@ function playShuffled(tracks, source = null, say = null, mode = "plain", askedAt
         return true;
     }
     player.shuffle = "plain";
-    /* mode «plain» — как и прежнее перемешивание с сервера: по нему
-     * /api/plays/stats сравнивает пропуски обычного и умного. */
+    /* mode «plain»: по нему журнал отличает обычное перемешивание от
+     * умного (stats.smart_skips). */
     playQueue(list, Math.floor(Math.random() * list.length), mode, source, { askedAt });
     renderPlayerModes();
     if (say) say(cut ? `Без сети — перемешал скачанное: ${list.length}` : "");
@@ -3040,7 +3040,7 @@ function playQueue(tracks, startAt = 0, mode = "manual", source = null, options 
 
 /* `paths` — перемешать любой набор треков (альбом, выдачу) умно: он станет
  * костяком очереди так же, как подборка. */
-async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = null, ordered = null) {
+async function loadShuffle(playlist = "", noteId = "shuffleNote", paths = null, ordered = null) {
     const note = document.getElementById(noteId);
     if (note) note.textContent = "Собираю очередь…";
     const say = text => { if (note) note.textContent = text; };
@@ -3049,8 +3049,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
     const ticket = player.smartTicket;
     const askedAt = Date.now();
     try {
-        const url = `/api/shuffle?size=50&mode=${mode}`
-            + (playlist ? `&playlist=${encodeURIComponent(playlist)}` : "");
+        const url = "/api/shuffle?size=50" + (playlist ? `&playlist=${encodeURIComponent(playlist)}` : "");
         let r = null;
         try {
             r = paths
@@ -3076,10 +3075,10 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
         renderPlayerModes();
         /* Подборку перемешали — очередь всё равно из неё: «показать, откуда
          * играет» должно вести в подборку, а не в фонотеку. */
-        playQueue(data.queue, 0, mode, playlist ? { kind: "playlist", name: playlist } : null, { askedAt });
+        playQueue(data.queue, 0, "smart", playlist ? { kind: "playlist", name: playlist } : null, { askedAt });
         /* «Вернуть порядок» значком перемешивания — к исходному набору (он
          * бывает и обещанием: фонотека ещё грузится). */
-        if (mode === "smart" && ordered) {
+        if (ordered) {
             const epoch = player.queueEpoch;
             const ticket = player.smartTicket;
             Promise.resolve(ordered).then(list => {
@@ -3097,7 +3096,6 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
             }).catch(() => { /* порядок неизвестен — значок вернёт эту же очередь прямо */ });
         }
 
-        if (mode !== "smart") { say(""); return; }
         renderPlayerModes();
         const summary = smartSummary(data);
         setPlayerNote(summary);
@@ -3118,7 +3116,7 @@ async function loadShuffle(mode, playlist = "", noteId = "shuffleNote", paths = 
 /* «По порядку» после умной очереди фонотеки — в порядке списка, как
  * выбран («По имени»), а не всегда «свежие сверху» (просьба 20.11). */
 function playSmartShuffle() {
-    loadShuffle("smart", "", "shuffleNote", null, typeof labIndex === "function" ? labIndex(true).then(libraryInListOrder) : null);
+    loadShuffle("", "shuffleNote", null, typeof labIndex === "function" ? labIndex(true).then(libraryInListOrder) : null);
 }
 function playPlainShuffle() {
     const note = document.getElementById("shuffleNote");
@@ -3128,7 +3126,7 @@ function playPlainShuffle() {
 /* Умно перемешать альбом (или любой другой набор треков). */
 function shuffleTracks(tracks, noteId) {
     const paths = (tracks || []).map(t => t.path).filter(Boolean);
-    if (paths.length) loadShuffle("smart", "", noteId, paths, tracks);
+    if (paths.length) loadShuffle("", noteId, paths, tracks);
 }
 
 function togglePlay() {
@@ -6833,33 +6831,6 @@ document.addEventListener("DOMContentLoaded", loadFavourites);
 
 function playFromLibrary(track, rows) {
     playQueue(rows, rows.findIndex(r => r.path === track.path), "manual", { kind: "library" });
-}
-
-/* ---------------- Desktop shell bridge ---------------- */
-
-/* The GTK shell registers a "mpris" message handler and mirrors whatever
- * arrives here onto the session bus, which is what makes the laptop's media
- * keys work. In a plain browser tab window.webkit is absent and every call
- * below is a no-op, so the page behaves identically either way. */
-function notifyShell() {
-    const handler = window.webkit && window.webkit.messageHandlers
-        && window.webkit.messageHandlers.mpris;
-    if (!handler) return;
-    const track = player.queue[player.index];
-    handler.postMessage(JSON.stringify({
-        status: !track ? "stopped" : (audioPaused() ? "paused" : "playing"),
-        path: track ? track.path : "",
-        title: track ? (track.title || track.path) : "",
-        artist: track ? (track.artist || "") : "",
-        album: track ? (track.album || "") : "",
-        outside: Boolean(track && isOutside(track)),
-        position: player.audio.currentTime || 0,
-        duration: player.audio.duration || (track ? track.duration : 0) || 0,
-    }));
-}
-
-for (const event of ["play", "pause", "ended", "loadedmetadata"]) {
-    onAudio(event, notifyShell);
 }
 
 /* Кнопки должны показывать своё состояние сразу, а не после первого нажатия. */

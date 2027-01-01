@@ -519,12 +519,6 @@ def test_shuffle_endpoint_returns_a_queue_and_its_numbers(client):
     assert body["analysed"] == 0  # nothing measured yet in this fixture
 
 
-def test_plain_mode_is_available_for_comparison(client):
-    body = client.get("/api/shuffle", params={"size": 5, "mode": "plain"}).json()
-    assert body["mode"] == "plain"
-    assert len(body["queue"]) == 5
-
-
 def test_mixing_in_is_off_until_switched_on_and_is_stored(client, monkeypatch):
     """«Подмешивать новое» (разбор 19.11.2026): по умолчанию выключено, и
     умное перемешивание подборки не берёт ни нового, ни своего со стороны."""
@@ -574,63 +568,10 @@ def test_shuffling_a_playlist_that_is_not_there_is_a_404(client):
     assert client.get("/api/shuffle", params={"playlist": "Нет такой"}).status_code == 404
 
 
-def test_plain_mode_of_a_playlist_stays_inside_it(client):
-    """Ровное перемешивание — то, с чем сравнивают; подмешивать в него нечего."""
-    (config.LIBRARY / "Вечер.m3u").write_text(
-        "\n".join(f"A{i}/Singles/t{i}.m4a" for i in range(4)), encoding="utf-8"
-    )
-
-    body = client.get(
-        "/api/shuffle", params={"size": 12, "mode": "plain", "playlist": "Вечер"}
-    ).json()
-
-    assert len(body["queue"]) == 4
-    assert body["outside"] == 0
-
-
-@pytest.fixture()
-def sound(monkeypatch):
-    """Слепое сравнение с 19.11.2026 — новое умное против старого, и без
-    звучания оно не начинается. Здесь проверяется сама механика сравнения:
-    «новая» сторона — та же сборка по темпу с другим зерном."""
-    from adder import sonic
-
-    monkeypatch.setattr(
-        api_shuffle, "_sonic_space", lambda pool, force=False: object() if force else None
-    )
-    monkeypatch.setattr(api_shuffle, "_sonic_lessons", lambda space: sonic.Lessons())
-    monkeypatch.setattr(
-        sonic,
-        "build_session",
-        lambda pool, space, meta, size=50, seed=None, **kw: shuffle.build_queue(
-            pool, size=size, seed=7
-        ),
-    )
-
-
-def test_a_blind_trial_does_not_leak_which_side_is_which(client, sound):
-    body = client.post("/api/shuffle/blind", params={"size": 6}).json()
-
-    assert set(body) == {"trial", "A", "B"}
-    assert "smart" not in str(body).lower()
-    assert "sonic" not in str(body).lower()
-    assert len(body["A"]) == 6 and len(body["B"]) == 6
-
-
-def test_a_blind_trial_records_one_answer(client, sound):
-    trial = client.post("/api/shuffle/blind", params={"size": 4}).json()["trial"]
-
-    assert client.post(f"/api/shuffle/blind/{trial}", json={"choice": "A"}).status_code == 200
-    # A second answer to the same trial would be a second vote for one listen.
-    assert client.post(f"/api/shuffle/blind/{trial}", json={"choice": "B"}).status_code == 409
-    assert client.post(f"/api/shuffle/blind/{trial}", json={"choice": "C"}).status_code == 400
-
-
-def test_blind_plays_keep_their_label_and_skips_reach_the_queue(client, sound):
-    """A blind queue's plays are neither smart nor plain in the journal, and a
-    skip is read back by the queue builder (plan 4c.4)."""
-
-    path = client.post("/api/shuffle/blind", params={"size": 4}).json()["A"][0]["path"]
+def test_a_late_play_of_the_removed_blind_comparison_is_still_recorded(client):
+    """Сравнение вслепую убрано 01.01.2027, но телефон шлёт отложенные без сети
+    прослушивания когда угодно: такое не теряется, а пропуск доходит до очереди."""
+    path = "A1/Singles/t1.m4a"
     response = client.post(
         "/api/plays",
         json={"path": path, "played_seconds": 3, "duration": 180, "skipped": True, "mode": "blind"},
@@ -640,21 +581,6 @@ def test_blind_plays_keep_their_label_and_skips_reach_the_queue(client, sound):
 
     tracks = {t.path: t for t in api_shuffle._shuffle_tracks()}
     assert shuffle.taste_weight(tracks[path]) < 1.0
-
-
-def test_blind_results_apply_the_stated_threshold(client, monkeypatch, sound):
-    """Criterion 27: the smart queue chosen in at least 7 of 10."""
-    for _ in range(10):
-        trial = client.post("/api/shuffle/blind", params={"size": 4}).json()
-        side = db.db_query("SELECT smart_side FROM blind_trials WHERE id = ?", (trial["trial"],))[
-            0
-        ]["smart_side"]
-        client.post(f"/api/shuffle/blind/{trial['trial']}", json={"choice": side})
-
-    results = client.get("/api/shuffle/blind/results").json()
-    assert results["decided"] == 10
-    assert results["smart_chosen"] == 10
-    assert results["passes"] is True
 
 
 def test_an_unmeasured_queue_reports_no_jump_rather_than_a_zero_one():

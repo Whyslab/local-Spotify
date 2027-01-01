@@ -227,7 +227,9 @@ def main() -> int:
             shuffle.build_queue(tracks, size=50, seed=s, use_taste=False)
             for s in range(args.queues)
         ],
-        "обычное": [shuffle.plain_shuffle(tracks, size=50, seed=s) for s in range(args.queues)],
+        "обычное": [
+            random.Random(s).sample(tracks, min(50, len(tracks))) for s in range(args.queues)
+        ],
     }
     print("\nоценка по расстоянию переходов (если пропуск зависит только от него):")
     for name, queues in kinds.items():

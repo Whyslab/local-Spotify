@@ -504,11 +504,6 @@ def test_smart_shuffle_mixes_in_about_a_third_of_new_tracks(client, plenty):
     assert outside.status(outside.track_key(new[0]["path"])) == "wanted"
 
 
-def test_plain_shuffle_never_gets_new_tracks(client, plenty):
-    body = client.get("/api/shuffle", params={"size": 30, "mode": "plain"}).json()
-    assert body["external"] == 0
-
-
 def test_without_deezer_the_queue_is_whole_and_ours(client):
     """conftest глушит подбор: так выглядит очередь без сети."""
     body = client.get("/api/shuffle", params={"size": 30}).json()

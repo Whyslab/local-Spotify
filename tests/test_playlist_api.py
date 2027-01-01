@@ -128,7 +128,7 @@ def test_health_reports_playlists_and_journal(client):
     assert "navidrome_pending" not in payload
 
 
-def test_play_journal_records_and_summarises(client):
+def test_play_journal_records_what_was_played_and_skipped(client):
     client.post(
         "/api/plays",
         json={"path": "A.m4a", "played_seconds": 180.0, "duration": 180.0, "skipped": False},
@@ -138,11 +138,11 @@ def test_play_journal_records_and_summarises(client):
         json={"path": "B.m4a", "played_seconds": 4.0, "duration": 200.0, "skipped": True},
     )
 
-    stats = client.get("/api/plays/stats").json()
-    assert stats["plays"] == 2
-    assert stats["skipped"] == 1
-    assert stats["skip_rate"] == 0.5
-    assert stats["distinct_tracks"] == 2
+    rows = db.db_query("SELECT path, played_seconds, skipped FROM plays ORDER BY id")
+    assert [(r["path"], r["played_seconds"], r["skipped"]) for r in rows] == [
+        ("A.m4a", 180.0, 0),
+        ("B.m4a", 4.0, 1),
+    ]
 
 
 def test_a_play_sent_twice_is_recorded_once(client, monkeypatch):

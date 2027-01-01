@@ -147,7 +147,7 @@ done
 echo ""
 echo "=== Backup Summary ==="
 echo "Music Library = primary data (backed up separately)"
-echo "SQLite DBs = adder.db (tasks, audio measurements, blind trials) and journal.db (play journal), backed up above"
+echo "SQLite DBs = adder.db (tasks, audio measurements) and journal.db (play journal), backed up above"
 echo "Playlist covers and history, playlists (.m3u) = backed up above"
 echo ".env = configuration/secrets (backed up above)"
 echo ""

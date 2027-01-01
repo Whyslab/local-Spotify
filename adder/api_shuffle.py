@@ -1,7 +1,6 @@
-"""Маршруты перемешивания: умное, колода, радио, треки со стороны, сравнение вслепую."""
+"""Маршруты перемешивания: умное, колода, радио, треки со стороны."""
 
 import logging
-import secrets
 import time
 from contextvars import ContextVar
 from typing import Annotated, Any, Literal
@@ -77,14 +76,13 @@ _LESSONS: dict[str, Any] = {"space": None, "at": 0.0, "lessons": None}
 _LESSONS_TTL = 600
 
 
-def _sonic_space(pool: list[shuffle.Track], force: bool = False) -> sonic.Space | None:
+def _sonic_space(pool: list[shuffle.Track]) -> sonic.Space | None:
     """Пространство звучания, если новое умное может строить очередь из ``pool``.
 
     None — старое умное: выбрано в настройках, ночной расчёт ещё не прошёл
     набор (меньше sonic.MIN_COVERAGE) или пространство не собралось.
-    ``force`` — не смотреть на настройку (слепое сравнение).
     """
-    if not force and sonic.engine_level() != "sonic":
+    if sonic.engine_level() != "sonic":
         return None
     try:
         space = sonic.load_space(library.library_index())
@@ -144,18 +142,14 @@ def _engine_queue(
     previous: shuffle.Track | None = None,
     seed: int | None = None,
     focus_artist: str = "",
-    engine: str = "",
 ) -> list[shuffle.Track]:
     """Своя часть умной очереди — новым движком или старым.
 
     ``core`` — подборка: новое умное перемешивает только её; старое, как и
     раньше, доигрывает из ``tracks``, когда подборка кончилась.
-    ``engine`` — «sonic» или «classic» насильно (слепое сравнение).
     """
     pool = [t for t in tracks if t.path in core] if core is not None else tracks
-    space = None
-    if engine != "classic":
-        space = _sonic_space(pool, force=engine == "sonic")
+    space = _sonic_space(pool)
     if space is not None:
         try:
             meta = {row["path"]: row for row in library.library_index()}
@@ -238,14 +232,10 @@ def _queue_payload(queue: list[shuffle.Track], core: set[str] | None = None) -> 
 @router.get("/api/shuffle")
 def smart_shuffle(
     size: int = 50,
-    mode: str = "smart",
     playlist: str = "",
     authenticated: bool = Depends(verify_token),
 ):
     """Build a queue: neighbours that follow each other, and the shelf covered.
-
-    ``mode=plain`` is uniform random, kept as the thing the smart one is
-    measured against rather than as a feature.
 
     ``playlist`` — перемешать подборку, не забывая про остальную фонотеку:
     подборка остаётся костяком очереди, и примерно треть мест достаётся
@@ -256,7 +246,7 @@ def smart_shuffle(
     size = min(max(size, 1), 200)
     tracks = _shuffle_tracks()
     if not tracks:
-        return {"mode": mode, "queue": [], "report": {}, "analysed": 0}
+        return {"mode": "smart", "queue": [], "report": {}, "analysed": 0}
 
     core: set[str] | None = None
     if playlist:
@@ -265,27 +255,20 @@ def smart_shuffle(
         known = {track.path for track in tracks}
         core &= known
 
-    if mode == "plain":
-        # Ровно то, с чем сравнивают: равномерно и только из подборки, если её
-        # назвали. Подмешивать сюда сторону нельзя — иначе сравнение сломано.
-        pool = [t for t in tracks if t.path in core] if core else tracks
-        queue = shuffle.plain_shuffle(pool, size=size)
-        body = _shuffle_body(mode, tracks, queue, _queue_payload(queue))
-    else:
-        queue, payload = _smart_queue(tracks, size, core)
-        body = _shuffle_body(mode, tracks, queue, _stamp(payload))
-        # Какое умное собрало очередь на самом деле: новое (по звучанию) или
-        # старое — выбранное, или пока звучание набора не посчитано.
-        body["engine"] = _engine_used()
+    queue, payload = _smart_queue(tracks, size, core)
+    body = _shuffle_body(tracks, queue, _stamp(payload))
+    # Какое умное собрало очередь на самом деле: новое (по звучанию) или
+    # старое — выбранное, или пока звучание набора не посчитано.
+    body["engine"] = _engine_used()
     if core is not None:
         body["playlist"] = playlist
         body["core"] = len(core)
     return body
 
 
-def _shuffle_body(mode: str, tracks: list, queue: list, payload: list[dict]) -> dict:
+def _shuffle_body(tracks: list, queue: list, payload: list[dict]) -> dict:
     return {
-        "mode": mode,
+        "mode": "smart",
         "queue": payload,
         "report": shuffle.queue_report(queue),
         "analysed": sum(1 for track in tracks if track.tempo),
@@ -592,7 +575,7 @@ def smart_shuffle_of(req: SmartShuffleRequest, authenticated: bool = Depends(ver
         if not core:
             raise HTTPException(status_code=404, detail="Этих треков нет в фонотеке")
     queue, payload = _smart_queue(tracks, size, core)
-    body = _shuffle_body("smart", tracks, queue, _stamp(payload))
+    body = _shuffle_body(tracks, queue, _stamp(payload))
     body["engine"] = _engine_used()
     if core is not None:
         body["core"] = len(core)
@@ -769,95 +752,3 @@ def outside_ban(key: str, authenticated: bool = Depends(verify_token)):
         raise HTTPException(status_code=400, detail="Bad outside track key")
     outside.ban(key)
     return {"banned": key}
-
-
-# Что сравнивает /api/shuffle/blind сейчас (см. blind_trials.kind в db.py).
-BLIND_KIND = "sonic"
-
-
-@router.post("/api/shuffle/blind")
-def start_blind_trial(size: int = 30, authenticated: bool = Depends(verify_token)):
-    """Two queues, one of each kind, without saying which is which.
-
-    The only honest way to answer "is it actually better". Which side got the
-    smart queue is recorded here and not returned, so the answer cannot be
-    read off the response.
-    """
-    size = min(max(size, 4), 100)
-    tracks = _shuffle_tracks()
-    if len(tracks) < 4:
-        raise HTTPException(status_code=400, detail="Not enough tracks to compare")
-
-    # С 19.11.2026 сравниваются новое умное (по звучанию) и старое (по темпу):
-    # старое против обычного уже выиграно. Без звучания сравнивать нечего.
-    if _sonic_space(tracks, force=True) is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Звучание фонотеки ещё не посчитано — сравнивать пока нечего",
-        )
-    smart = _engine_queue(tracks, size, engine="sonic")
-    plain = _engine_queue(tracks, size, engine="classic")
-    smart_side = secrets.choice(["A", "B"])
-
-    cur = db.db_exec(
-        "INSERT INTO blind_trials(smart_side, kind) VALUES(?, ?)", (smart_side, BLIND_KIND)
-    )
-
-    def blind(queue: list) -> list[dict]:
-        # Без темпа: по нему умную сторону видно сразу — у неё он ровный.
-        return [
-            {key: value for key, value in entry.items() if key != "tempo"}
-            for entry in _queue_payload(queue)
-        ]
-
-    return {
-        "trial": cur.lastrowid,
-        "A": blind(smart if smart_side == "A" else plain),
-        "B": blind(plain if smart_side == "A" else smart),
-    }
-
-
-class BlindChoiceRequest(BaseModel):
-    choice: str
-
-
-@router.post("/api/shuffle/blind/{trial_id}")
-def finish_blind_trial(
-    trial_id: int,
-    req: BlindChoiceRequest,
-    authenticated: bool = Depends(verify_token),
-):
-    choice = (req.choice or "").strip().upper()
-    if choice not in {"A", "B"}:
-        raise HTTPException(status_code=400, detail="Choice must be A or B")
-
-    rows = db.db_query("SELECT smart_side, choice FROM blind_trials WHERE id = ?", (trial_id,))
-    if not rows:
-        raise HTTPException(status_code=404, detail="No such trial")
-
-    # Условие — в самом UPDATE: два одновременных ответа не запишут оба.
-    cur = db.db_exec(
-        "UPDATE blind_trials SET choice = ?, decided_at = datetime('now','localtime') "
-        "WHERE id = ? AND choice IS NULL",
-        (choice, trial_id),
-    )
-    if cur.rowcount == 0:
-        raise HTTPException(status_code=409, detail="This trial already has an answer")
-    return {"trial": trial_id, "recorded": choice}
-
-
-@router.get("/api/shuffle/blind/results")
-def blind_results(authenticated: bool = Depends(verify_token)):
-    """How the comparison stands. Acceptance is 7 of 10 or better."""
-    rows = db.db_query(
-        "SELECT smart_side, choice FROM blind_trials WHERE choice IS NOT NULL AND kind = ?",
-        (BLIND_KIND,),
-    )
-    decided = len(rows)
-    smart_chosen = sum(1 for row in rows if row["choice"] == row["smart_side"])
-    return {
-        "decided": decided,
-        "smart_chosen": smart_chosen,
-        "share": round(smart_chosen / decided, 3) if decided else None,
-        "passes": decided >= 10 and smart_chosen / decided >= 0.7,
-    }

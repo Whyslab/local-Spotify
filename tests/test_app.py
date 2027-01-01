@@ -1321,12 +1321,6 @@ def test_an_outside_play_goes_to_its_own_journal_and_not_to_listenbrainz(
         (key, "Чужой", "Песня", 1, "smart"),
         (key, "Чужой", "Песня", 0, "smart"),
     ]
-    # Своё в умном — 1 из 1 дослушан; вместе с чужими — 1 пропуск из 3.
-    play("A/Singles/B.m4a", played_seconds=200)
-    stats = client.get("/api/plays/stats", headers=auth_headers()).json()
-    assert stats["by_mode"]["smart"]["skip_rate"] == 0
-    assert stats["outside"]["plays"] == 2
-    assert stats["outside"]["smart_with_outside_skip_rate"] == round(1 / 3, 4)
 
 
 def test_do_not_offer_is_remembered(client):

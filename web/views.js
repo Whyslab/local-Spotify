@@ -1697,7 +1697,7 @@ function openPlaylistShuffle(anchor) {
             const entries = player.playlist.entries;
             shuffleWhole(() => entries, name, (text) => { if (note) note.textContent = text; });
         },
-        () => loadShuffle("smart", name, "playlistNote", null, player.playlist.entries.slice()));
+        () => loadShuffle(name, "playlistNote", null, player.playlist.entries.slice()));
 }
 
 syncNav();

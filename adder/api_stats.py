@@ -78,10 +78,11 @@ class PlayRequest(BaseModel):
     duration: float | None = Field(default=None, ge=0, le=86400, allow_inf_nan=False)
     skipped: bool = False
     source: Literal["player"] = "player"
-    # Which kind of queue this track came out of. Criterion 26 is a comparison
-    # of skip rates between the two, and that comparison needs the label at the
+    # Which kind of queue this track came out of: the skip rates of the smart
+    # shuffle and the plain one (stats.smart_skips) need the label at the
     # moment the track is played -- it cannot be reconstructed afterwards.
-    # blind — очередь слепого сравнения: какая она, клиент не знает.
+    # blind — очередь слепого сравнения (убрано 01.01.2027): такой очереди уже
+    # не начать, но телефон может прислать прослушивание, отложенное без сети.
     mode: Literal["manual", "smart", "plain", "radio", "blind"] = "manual"
     # When listening started, by the client's clock (epoch seconds) -- the
     # same moment ListenBrainz calls listened_at. The phone sends plays heard
@@ -367,73 +368,3 @@ def wrapped_stats(
     до 15 января — прошлого года."""
     today = datetime.date.today()
     return stats.wrapped(year or stats.wrapped_year(today), library.library_index(), today)
-
-
-@router.get("/api/plays/stats")
-def play_stats(authenticated: bool = Depends(verify_token)):
-    """Skip rate overall and per queue kind -- the numbers criterion 26 is stated in.
-
-    ``ready`` says whether there is enough of a journal to read anything into
-    the difference: 200 plays on each side, or a fortnight. Below that the two
-    numbers are noise, and reporting them as a result would be worse than
-    reporting nothing.
-    """
-    overall = db.db_query(
-        "SELECT COUNT(*) AS total, SUM(skipped) AS skipped, "
-        "COUNT(DISTINCT path) AS distinct_tracks FROM plays"
-    )[0]
-    total = overall["total"] or 0
-    skipped = overall["skipped"] or 0
-
-    by_mode: dict[str, dict[str, Any]] = {}
-    for row in db.db_query(
-        "SELECT mode, COUNT(*) AS total, SUM(skipped) AS skipped FROM plays GROUP BY mode"
-    ):
-        mode_total = row["total"] or 0
-        mode_skipped = row["skipped"] or 0
-        by_mode[row["mode"] or "manual"] = {
-            "plays": mode_total,
-            "skipped": mode_skipped,
-            "skip_rate": round(mode_skipped / mode_total, 4) if mode_total else None,
-        }
-
-    smart, plain = by_mode.get("smart", {}), by_mode.get("plain", {})
-    ready = min(smart.get("plays", 0), plain.get("plays", 0)) >= 200
-    difference = None
-    if smart.get("skip_rate") is not None and plain.get("skip_rate") is not None:
-        difference = round(plain["skip_rate"] - smart["skip_rate"], 4)
-
-    # Треки со стороны — отдельно и вместе со своими в умном: доля пропусков
-    # умного без них была лучше настоящей (разбор 19.11.2026).
-    out = db.db_query("SELECT COUNT(*) AS total, SUM(skipped) AS skipped FROM outside_plays")[0]
-    out_total, out_skipped = out["total"] or 0, out["skipped"] or 0
-    out_smart = db.db_query(
-        "SELECT COUNT(*) AS total, SUM(skipped) AS skipped FROM outside_plays WHERE mode = 'smart'"
-    )[0]
-    smart_all = smart.get("plays", 0) + (out_smart["total"] or 0)
-    smart_all_skipped = smart.get("skipped", 0) + (out_smart["skipped"] or 0)
-
-    return {
-        "plays": total,
-        "skipped": skipped,
-        "skip_rate": round(skipped / total, 4) if total else None,
-        "distinct_tracks": overall["distinct_tracks"] or 0,
-        "by_mode": by_mode,
-        "outside": {
-            "plays": out_total,
-            "skipped": out_skipped,
-            "skip_rate": round(out_skipped / out_total, 4) if out_total else None,
-            "banned": len(outside.banned()),
-            # Умное вместе с его чужими (радио не в счёт).
-            "smart_with_outside_skip_rate": (
-                round(smart_all_skipped / smart_all, 4) if smart_all else None
-            ),
-        },
-        "comparison": {
-            "ready": ready,
-            "difference": difference,
-            # Criterion 26: five percentage points, on one listener, so
-            # indicative rather than significant.
-            "passes": bool(ready and difference is not None and difference >= 0.05),
-        },
-    }

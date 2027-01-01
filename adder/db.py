@@ -231,7 +231,7 @@ def db_init():
     #   shuffle: вкус и давность (_shuffle_tracks)   — нет, чужих в фонотеке нет;
     #   «Недавно слушали» (shelves)                  — нет;
     #   бэктест (scripts/backtest_shuffle.py)        — нет, пока не накопятся;
-    #   /api/plays/stats                             — да, блок «outside».
+    #   stats.smart_skips (доля пропусков умного)    — да, вместе со своими.
     db_exec("""CREATE TABLE IF NOT EXISTS outside_plays(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         key TEXT NOT NULL,
@@ -281,20 +281,6 @@ def db_init():
         tempo REAL, energy REAL, brightness REAL,
         music_key TEXT, mode TEXT,
         analyzed_at TEXT DEFAULT (datetime('now','localtime')))""")
-
-    # Blind comparisons: two queues, one of each kind, and which one was
-    # preferred without knowing which was which.
-    db_exec("""CREATE TABLE IF NOT EXISTS blind_trials(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        created_at TEXT DEFAULT (datetime('now','localtime')),
-        smart_side TEXT NOT NULL,
-        choice TEXT,
-        decided_at TEXT)""")
-    # Что сравнивали. NULL — до 19.11.2026: старое умное против обычного.
-    # «sonic» — новое умное (по звучанию) против старого; smart_side — сторона
-    # нового.
-    with suppress(sqlite3.OperationalError):
-        db_exec("ALTER TABLE blind_trials ADD COLUMN kind TEXT")
 
     # Звучание треков (scripts/embed_audio.py, adder/sonic.py): служба читает
     # таблицу и до первого расчёта.

@@ -8,7 +8,7 @@ from here, so the names come from the data repo's README table instead.
 
 For each library track whose artist, title and length match an entry, this
 downloads the uncensored copy and compares the two with ``adder.censor`` (the
-same quarter-second voice/bass comparison studio_audit uses). A voice muted in
+same quarter-second voice/bass comparison the service uses). A voice muted in
 the file and present in the uncensored copy makes it "censored". Nothing is
 replaced during the check: the report has a "yours, then theirs" clip of every
 place found, and ``--apply`` swaps only what the owner has listened to (or all

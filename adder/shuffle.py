@@ -306,8 +306,8 @@ def build_queue(
 def queue_report(queue: list[Track]) -> dict:
     """The numbers the acceptance criteria are stated in.
 
-    Kept next to the builder rather than in the tests, because it is also what
-    the blind comparison and the skip-rate measurement report on.
+    Kept next to the builder rather than in the tests, because ``/api/shuffle``
+    reports it with every queue.
     """
     if len(queue) < 2:
         return {
@@ -403,11 +403,3 @@ def tracks_from_rows(
 def _heard_through(play: dict) -> bool:
     played, duration = play.get("played_seconds"), play.get("duration")
     return bool(played and duration and played >= taste.HEARD_SHARE * duration)
-
-
-def plain_shuffle(tracks: list[Track], size: int = 50, seed: int | None = None) -> list[Track]:
-    """Uniform random, for the comparison to have something to be compared against."""
-    rng = random.Random(seed)
-    pool = list(tracks)
-    rng.shuffle(pool)
-    return pool[:size]

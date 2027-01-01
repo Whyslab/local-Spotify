@@ -1,4 +1,4 @@
-"""Новое умное в службе: /api/shuffle, настройка, радио, слепое сравнение,
+"""Новое умное в службе: /api/shuffle, настройка, радио,
 подборки по настроению, статистика, расчёт звучания новых треков."""
 
 import sqlite3
@@ -160,21 +160,6 @@ def test_radio_goes_through_the_same_engine(client, monkeypatch):
     assert calls and calls[0] == "Артист0_0"
 
 
-def test_blind_compares_new_and_old_and_counts_only_that(client):
-    assert client.post("/api/shuffle/blind").status_code == 409
-    _store_sound()
-    db.db_exec(
-        "INSERT INTO blind_trials(smart_side, choice) VALUES('A', 'A')"
-    )  # старое: умное/обычное
-    trial = client.post("/api/shuffle/blind", params={"size": 20}).json()
-    rows = db.db_query("SELECT kind FROM blind_trials WHERE id = ?", (trial["trial"],))
-    assert rows[0]["kind"] == "sonic"
-    assert len(trial["A"]) == 20 and len(trial["B"]) == 20
-    assert client.get("/api/shuffle/blind/results").json()["decided"] == 0
-    client.post(f"/api/shuffle/blind/{trial['trial']}", json={"choice": "B"})
-    assert client.get("/api/shuffle/blind/results").json()["decided"] == 1
-
-
 def test_home_moods_come_from_sound(client):
     # Сама полка «Под настроение»: остальная главная ходит в Deezer.
 
@@ -242,24 +227,6 @@ def test_without_models_only_tempo_is_measured(monkeypatch, tmp_path):
     )
     analysis._run("/lib/a.m4a")
     assert len(commands) == 1
-
-
-def test_old_blind_table_gets_the_kind_column(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "old.db")
-    con = sqlite3.connect(runtime.DB_PATH)
-    con.execute(
-        "CREATE TABLE blind_trials(id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, "
-        "smart_side TEXT NOT NULL, choice TEXT, decided_at TEXT)"
-    )
-    con.execute("INSERT INTO blind_trials(smart_side, choice) VALUES('A', 'B')")
-    con.commit()
-    con.close()
-    db.db_init()
-    cols = [
-        r[1] for r in sqlite3.connect(runtime.DB_PATH).execute("PRAGMA table_info(blind_trials)")
-    ]
-    assert "kind" in cols
-    assert db.db_query("SELECT kind FROM blind_trials")[0]["kind"] is None
 
 
 def test_partial_model_set_does_not_run_the_embedding(monkeypatch, tmp_path):

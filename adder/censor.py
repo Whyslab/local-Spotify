@@ -6,8 +6,8 @@
 где-то тише, — поэтому ``judge`` верит ему, только когда на том же месте строка
 синхронного текста со словом из ``censor_words``.
 
-Раньше это жило в scripts/studio_audit.py; теперь им пользуется и служба
-(подмена клипа студийной при добавлении), а скрипты берут отсюда.
+Этим пользуются и служба (подмена клипа студийной при добавлении), и скрипты
+(fcensor_audit.py, old_clips.py).
 numpy/scipy — ленивые импорты: без них ``available()`` = False, и служба
 качает как раньше, с пометкой «не сверено».
 """
@@ -47,7 +47,7 @@ LAG_LIMIT_SECONDS = 300
 SAME_MIX = 0.75
 LINE_SLACK = 1.0
 LAST_LINE_SECONDS = 8.0
-LONGER_CLIP = 1.6  # как WRONG_RATIO аудита: длиннее — у клипа сцены
+LONGER_CLIP = 1.6  # длиннее во столько раз — у клипа сцены
 
 
 def available() -> bool:
@@ -84,7 +84,7 @@ def find_lag(a: np.ndarray, b: np.ndarray, limit: int, rate: int = LAG_RATE) -> 
     return int(lags[int(np.argmax(values))])
 
 
-def compare(old: Path, new: Path, decode=None) -> dict:
+def compare(old: Path, new: Path) -> dict:
     """How the file differs from the studio recording, aligned.
 
     ``head``/``tail``: seconds the file has before and after the song;
@@ -94,8 +94,7 @@ def compare(old: Path, new: Path, decode=None) -> dict:
     import numpy as np
     from scipy.signal import butter, sosfiltfilt
 
-    decode = decode or (lambda path: decode_mono(path, RATE))
-    a, b = decode(old), decode(new)
+    a, b = decode_mono(old), decode_mono(new)
     result: dict = {
         "file_seconds": round(len(a) / RATE, 1),
         "studio_seconds": round(len(b) / RATE, 1),

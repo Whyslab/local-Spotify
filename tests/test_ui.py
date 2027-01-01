@@ -2004,7 +2004,7 @@ def test_smart_shuffle_without_network_uses_downloads(page):
     page.evaluate("window.__net = {'/api/shuffle': 'offline'}")
     page.context.set_offline(True)
     try:
-        page.evaluate("loadShuffle('smart')")
+        page.evaluate("loadShuffle()")
         assert set(page.evaluate("player.queue.map(t => t.path)")) == {LOUD_PATH, QUIET_PATH}
         assert "без сети" in page.locator("#shuffleNote").inner_text().lower()
         # Not "plain": a hand-picked set is skipped less, and the smart-vs-plain
@@ -2036,9 +2036,7 @@ def test_smart_shuffle_without_network_uses_downloads(page):
         # A server that is down (the proxy answers 503) counts the same as no network.
         page.context.set_offline(False)
         page.evaluate("window.__net = {'/api/shuffle': 'down'}")
-        page.evaluate(
-            "document.getElementById('shuffleNote').textContent = ''; loadShuffle('plain')"
-        )
+        page.evaluate("document.getElementById('shuffleNote').textContent = ''; loadShuffle()")
         page.wait_for_function(
             "/без сети/i.test(document.getElementById('shuffleNote').textContent)"
         )
@@ -2047,9 +2045,7 @@ def test_smart_shuffle_without_network_uses_downloads(page):
         # A shuffle that never answers, and meanwhile something else is put on:
         # when it gives up, it does not take over.
         page.evaluate("window.__net = {'/api/shuffle': 'silent'}")  # no answer at all
-        page.evaluate(
-            f"SHUFFLE_TIMEOUT_MS = 400; loadShuffle('plain'); playQueue([{evil}], 0); true"
-        )
+        page.evaluate(f"SHUFFLE_TIMEOUT_MS = 400; loadShuffle(); playQueue([{evil}], 0); true")
         page.wait_for_timeout(1200)
         assert page.evaluate("player.queue.map(t => t.path)") == [EVIL_PATH]
         assert "Собираю" not in page.locator("#shuffleNote").inner_text()
@@ -2959,67 +2955,6 @@ def test_sound_check_says_what_is_bad_and_returns_the_old_version(page):
     assert posted == [("sound/search", ""), ("repairs/undo", QUIET_PATH)]
     line.get_by_role("button", name="Свернуть").click()
     assert page.locator("#soundChecks").is_hidden()
-
-
-def test_blind_comparison_card_plays_both_sides_and_records_a_choice(page):
-    """Plan 4c.4 (Q6): the blind comparison has a way in from «Сервис». The test
-    library is too small for the service to build a trial, so the routes are
-    stubbed; the routes themselves are covered in test_shuffle.py."""
-    answers = []
-    side = [{"path": QUIET_PATH, "artist": "Quiet", "title": "Quiet", "duration": 1}]
-    other = [{"path": LOUD_PATH, "artist": "Loud", "title": "Loud", "duration": 1}]
-
-    def blind(route):
-        url, method = route.request.url, route.request.method
-        if url.endswith("/results"):
-            decided = len(answers)
-            body = {"decided": decided, "smart_chosen": decided, "share": None, "passes": False}
-        elif method == "POST" and url.endswith("/api/shuffle/blind"):
-            body = {"trial": 41, "A": side, "B": other}
-        else:
-            answers.append((url.rsplit("/", 1)[1], route.request.post_data_json["choice"]))
-            body = {"trial": 41, "recorded": answers[-1][1]}
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-
-    page.route("**/api/shuffle/blind**", blind)
-    try:
-        page.evaluate("switchView('viewService')")
-        card = page.locator("#blindCard")
-        card.locator("summary").click()
-        page.wait_for_function(
-            "document.getElementById('blindScore').textContent.includes('не было')"
-        )
-        assert card.get_by_role("button", name="Лучше A").is_hidden()
-
-        card.get_by_role("button", name="Начать сравнение").click()
-        card.get_by_role("button", name="Слушать B").click()
-        assert page.evaluate("player.queueMode") == "blind"
-        assert page.evaluate("player.queue.map(t => t.path)") == [LOUD_PATH]
-        assert page.evaluate("player.shuffle") is False
-
-        # A started trial is not thrown away by one click on «Начать заново».
-        card.get_by_role("button", name="Начать заново").click()
-        assert "ещё раз" in page.locator("#blindNote").inner_text()
-        assert page.evaluate("JSON.parse(localStorage.getItem('blindTrial')).trial") == 41
-
-        # The trial outlives a reload: both queues take a while to hear.
-        page.reload()
-        page.evaluate("switchView('viewService')")
-        card.locator("summary").click()
-        # A double click is one answer, and the note says it was recorded.
-        card.get_by_role("button", name="Лучше A").dblclick()
-        page.wait_for_function(
-            "document.getElementById('blindNote').textContent.includes('Записано')"
-        )
-        assert answers == [("41", "A")]
-        assert card.get_by_role("button", name="Лучше A").is_hidden()
-        page.wait_for_function(
-            "document.getElementById('blindScore').textContent.includes('Сравнений: 1')"
-        )
-        assert page.locator("#blindBrief").inner_text() == "1 из 10"
-    finally:
-        page.evaluate("localStorage.removeItem('blindTrial')")
-        page.unroute("**/api/shuffle/blind**")
 
 
 @pytest.mark.service_worker
@@ -4017,7 +3952,7 @@ def test_a_shuffled_playlist_shows_its_track_in_the_playlist(page, server):
     page.evaluate("openPlaylist('Откуда')")
     page.wait_for_selector("#playlistTracks .playlist-track")
     # «Перемешать» собирает очередь на сервере — она всё равно из подборки.
-    page.evaluate("loadShuffle('plain', 'Откуда', 'playlistNote')")
+    page.evaluate("loadShuffle('Откуда', 'playlistNote')")
     page.wait_for_function("player.queueSource && player.queueSource.name === 'Откуда'")
     page.evaluate("switchView('viewHome')")
 
@@ -4316,7 +4251,7 @@ def test_plain_shuffle_puts_the_whole_playlist_in_and_a_new_round_differs(page, 
         assert page.evaluate("new Set(player.queue.map(t => t.path)).size") == 300
         assert page.evaluate("player.order.length") == 300
         assert page.evaluate("player.shuffle") == "plain"
-        # mode «plain»: по нему /api/plays/stats сравнивает пропуски с умным.
+        # mode «plain»: по нему журнал отличает обычное от умного.
         assert page.evaluate("player.queueMode") == "plain"
         assert page.evaluate("player.queueSource.name") == "Колода"
         assert page.locator("#playerShuffle.is-on").count() == 1
@@ -4882,14 +4817,13 @@ def test_an_outside_track_has_labelled_keep_and_do_not_offer(page):
         assert keep.inner_text() == "♥ В фонотеку"
         assert ban.inner_text() == "Не предлагать"
         page.evaluate("playAt = async (i) => { player.index = i; return true; }; true")
-        ban.click()
+        with page.expect_response(lambda r: r.url.endswith(f"/api/outside/{key}/ban")) as answer:
+            ban.click()
+        assert answer.value.ok
         page.wait_for_function("player.index === 1")
         assert page.evaluate("player.order") == [0, 1]  # копия дальше в очереди — прочь
         assert page.evaluate("[...player.dropped]") == [2]  # и новый круг её не вернёт
-        page.wait_for_function(
-            "fetch('/api/plays/stats', {headers: headers()}).then(r => r.json())"
-            ".then(d => d.outside.banned === 1)"
-        )
+        assert key in outside.banned()
         page.evaluate("renderKeepButton()")
         assert not keep.is_visible() and not ban.is_visible()  # своё — без них
     finally:
@@ -6020,8 +5954,6 @@ SWEEP_SKIP_SELECTORS = {
     "label.file-button, label.drop-zone, input[type=file]": "выбор файлов",
     ".handle, [role=separator]": "ручки перетаскивания (край рельсы и т. п.)",
     'a[target="_blank"]': "ссылки, уводящие со страницы",
-    '[onclick^="startBlind"]': "«Начать сравнение» — пишет строку в blind_trials, а для трёх треков"
-    " тестовой фонотеки служба честно отвечает 400; карточку проверяет свой тест",
 }
 # Строки и карточки одного списка (треки, полка главной, подборки в рельсе,
 # очередь) рисует один код: нажимаются кнопки первых SWEEP_ROWS строк каждого
@@ -8456,7 +8388,7 @@ def test_a_late_library_does_not_hang_the_old_order_on_a_queue_already_back_in_o
     open_library(page)
     page.evaluate(
         "window.__late = null; const p = new Promise(r => { window.__late = r; });"
-        " loadShuffle('smart', '', 'shuffleNote', null, p); true"
+        " loadShuffle('', 'shuffleNote', null, p); true"
     )
     page.wait_for_function("player.queueMode === 'smart'")
     page.locator("#playerShuffle").click()
@@ -8786,7 +8718,7 @@ def test_in_order_after_a_smart_library_queue_follows_the_chosen_sort(page):
         labIndex = () => Promise.resolve([
             {path: 'b', artist: 'Бета', title: '1'}, {path: 'a', artist: 'Альфа', title: '2'},
             {path: 'c', artist: 'Гамма', title: '3'}]);
-        loadShuffle = (mode, playlist, note, list, order) => { ordered = order; };
+        loadShuffle = (playlist, note, list, order) => { ordered = order; };
         librarySort = 'name';
         try {
             playSmartShuffle();

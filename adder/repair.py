@@ -56,7 +56,9 @@ DIR = runtime.PROJECT / "repair"
 BACKUP_DIR = runtime.PROJECT / "repair-backup"
 
 POLL_SECONDS = 60
-PAUSE_SECONDS = 15.0  # как studio_audit.PAUSE_SECONDS
+# Между скачиваниями. С 3 с YouTube закрыл загрузки на час после ~370 роликов
+# за 50 минут (06.11.2026).
+PAUSE_SECONDS = 15.0
 DOWNLOADS_PER_HOUR = 150
 MAX_CANDIDATES = 3
 UPLOAD_SLACK = 5.0  # чужая загрузка той же длины, что студийная, ±5 с

@@ -137,11 +137,13 @@ def test_shuffle_size_is_clamped(client, monkeypatch):
         library,
         "library_index",
         lambda: [
-            {"path": f"t{i}.m4a", "artist": f"A{i}", "title": "T", "duration": 1} for i in range(10)
+            {"path": f"t{i}.m4a", "artist": f"A{i}", "title": "T", "duration": 1}
+            for i in range(210)
         ],
     )
-    body = client.get("/api/shuffle", headers=AUTH, params={"size": -1, "mode": "plain"}).json()
-    assert len(body["queue"]) == 1
+    for size, got in ((-1, 1), (1000, 200)):
+        body = client.get("/api/shuffle", headers=AUTH, params={"size": size}).json()
+        assert len(body["queue"]) == got, size
 
 
 def _api_routes():

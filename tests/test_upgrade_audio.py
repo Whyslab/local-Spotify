@@ -222,7 +222,7 @@ def test_the_analysis_row_follows_the_new_file(dirs, tmp_path):
 
 
 def test_a_different_recording_drops_the_analysis_row(dirs, tmp_path):
-    """Студийная вместо клипа (studio_audit): темп и переходы клипа к ней не относятся."""
+    """Другая запись вместо клипа (fcensor_audit): темп и переходы клипа к ней не относятся."""
     from adder import loudness
 
     old = _library_track(dirs)

@@ -1167,7 +1167,7 @@ let libraryHealthRunning = false;
 const serviceFailed = new Set();
 
 function loadServiceLists() {
-    libraryHealth(); blindScore(); loadShelfPlaylists(); loadServiceDuplicates(); loadClean(); loadSoundChecks();
+    libraryHealth(); loadShelfPlaylists(); loadServiceDuplicates(); loadClean(); loadSoundChecks();
 }
 
 /* Строка видна, пока хоть один список не загрузился в последний раз: опрос
@@ -1274,133 +1274,6 @@ async function startLibraryFix(what) {
         return;
     }
     await libraryHealth();
-}
-
-/* ---------------- Слепое сравнение перемешиваний ---------------- */
-
-/* Начатое сравнение переживает перезагрузку страницы: обе очереди слушают
- * долго, и потерять их на середине обидно. Какая умная — здесь не знают. */
-const BLIND_KEY = "blindTrial";
-
-function blindTrial() {
-    try { return JSON.parse(localStorage.getItem(BLIND_KEY) || "null"); } catch (e) { return null; }
-}
-
-function keepBlindTrial(trial) {
-    try {
-        if (trial) localStorage.setItem(BLIND_KEY, JSON.stringify(trial));
-        else localStorage.removeItem(BLIND_KEY);
-    } catch (e) { /* приватное окно: сравнение живёт до перезагрузки */ }
-    blindView(trial);
-}
-
-let blindInMemory = null;
-/* Пока идёт запрос, кнопки карточки не нажимаются: второй щелчок по
- * «Лучше A» получал 409 и затирал «Записано» словами «уже закрыто». */
-let blindBusy = false;
-/* «Начать заново» выбрасывает недослушанное сравнение — только со второго
- * нажатия, пока не истекло это время. */
-let blindRestartUntil = 0;
-const BLIND_RESTART_MS = 5000;
-
-function blindView(trial) {
-    blindInMemory = trial;
-    document.getElementById("blindTrialRow").hidden = !trial;
-    document.getElementById("blindStart").textContent = trial ? "Начать заново" : "Начать сравнение";
-    for (const button of document.querySelectorAll("#blindCard button")) button.disabled = blindBusy;
-}
-
-function blindDetail(data, status) {
-    /* У 422 detail — список ошибок, а не строка. */
-    return typeof data.detail === "string" ? humanError(data.detail) : ("Ошибка " + status);
-}
-
-async function blindRequest(work) {
-    if (blindBusy) return;
-    blindBusy = true;
-    blindView(blindTrial() || blindInMemory);
-    try {
-        await work();
-    } finally {
-        blindBusy = false;
-        blindView(blindTrial() || blindInMemory);
-    }
-}
-
-async function blindScore() {
-    blindView(blindTrial() || blindInMemory);
-    const box = document.getElementById("blindScore");
-    try {
-        const r = await fetch("/api/shuffle/blind/results", { headers: headers() });
-        if (!r.ok) { serviceLoadFailed("blindScore"); return; }
-        serviceLoaded("blindScore");
-        const data = await r.json();
-        document.getElementById("blindBrief").textContent = data.decided ? `${data.decided} из 10` : "";
-        box.textContent = data.decided
-            ? `Сравнений: ${data.decided}, новую выбрали ${data.smart_chosen}`
-                + (data.decided >= 10 ? (data.passes ? " — новая лучше." : " — пока не лучше.") : ".")
-            : "Сравнений пока не было.";
-    } catch (e) { serviceLoadFailed("blindScore"); /* без сети счёт подождёт */ }
-}
-
-async function startBlind() {
-    const note = document.getElementById("blindNote");
-    if ((blindTrial() || blindInMemory) && Date.now() > blindRestartUntil) {
-        blindRestartUntil = Date.now() + BLIND_RESTART_MS;
-        note.textContent = "Начатое сравнение пропадёт без ответа. Нажмите «Начать заново» ещё раз.";
-        return;
-    }
-    blindRestartUntil = 0;
-    await blindRequest(async () => {
-        note.textContent = "Собираю две очереди…";
-        try {
-            const r = await fetch("/api/shuffle/blind", { method: "POST", headers: headers() });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok) { note.textContent = blindDetail(data, r.status); return; }
-            keepBlindTrial({ trial: data.trial, A: data.A || [], B: data.B || [] });
-            note.textContent = "Готово. Послушайте A и B, потом выберите.";
-        } catch (e) {
-            note.textContent = "Нет связи с сервером";
-        }
-    });
-}
-
-function playBlind(side) {
-    const trial = blindTrial() || blindInMemory;
-    if (!trial || !(trial[side] || []).length) return;
-    /* Порядок очереди и есть то, что сравнивают: перемешивание поверх него
-     * испортило бы сравнение. */
-    offShuffleForRadio();
-    playQueue(trial[side].map(t => ({ ...t })), 0, "blind", { kind: "blind", side });
-    document.getElementById("blindNote").textContent = `Играет очередь ${side}`;
-}
-
-async function chooseBlind(side) {
-    const trial = blindTrial() || blindInMemory;
-    if (!trial) return;
-    await blindRequest(() => sendBlindChoice(trial, side));
-}
-
-async function sendBlindChoice(trial, side) {
-    const note = document.getElementById("blindNote");
-    try {
-        const r = await fetch("/api/shuffle/blind/" + encodeURIComponent(trial.trial), {
-            method: "POST",
-            headers: { ...headers(), "Content-Type": "application/json" },
-            body: JSON.stringify({ choice: side }),
-        });
-        const data = await r.json().catch(() => ({}));
-        /* 409 — ответ уже записан (с другого устройства или второй щелчок). */
-        if (!r.ok && r.status !== 409 && r.status !== 404) {
-            note.textContent = blindDetail(data, r.status);
-            return;
-        }
-        keepBlindTrial(null);
-        note.textContent = r.ok ? `Записано: лучше ${side}` : "Это сравнение уже закрыто";
-        blindScore();
-    } catch (e) {
-        note.textContent = "Нет связи с сервером — выбор не записан";
-    }
 }
 
 function fact(label, value, bad) {

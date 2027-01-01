@@ -1936,7 +1936,7 @@ LATE_ANSWER = """async ([what, slept, how]) => {
         heardAt = 0;  // на паузе давно: решает только время нажатия
     }
     if (what === 'deck') playFromDeck(tracks, { kind: 'library' }, null);
-    else if (what === 'smart' || what === 'smart, downloads') loadShuffle('smart');
+    else if (what === 'smart' || what === 'smart, downloads') loadShuffle();
     else if (what === 'whole') shuffleWhole(late(tracks), '', null);
     else if (what === 'whole, downloads') shuffleWhole(async () => [], '', null);
     else if (what === 'radio') startRadio({ artist: 'А' });
